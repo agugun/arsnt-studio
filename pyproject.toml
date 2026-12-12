@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arsnt-studio"
+version = "0.1.0.dev0"
+description = "Local desktop study workbench for ARSNT reservoir simulation"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+dependencies = ["PySide6>=6.7,<7"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-qt>=4.4"]
+
+[project.scripts]
+arsnt-studio = "arsnt_studio.app:main"
+
+[tool.setuptools.packages.find]
+include = ["arsnt_studio*"]
