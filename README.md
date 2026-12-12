@@ -12,7 +12,7 @@ Development preview 0.1.0.dev0. This supersedes the ResInsight-fork plan. Studio
 
 The database reader opens SQLite in `mode=ro`, applies `query_only`, and takes a read transaction. No engineering writes, approvals, or model builds are implemented. The optional CLI inventory action is different: ARSNT's own connection can automatically migrate an old database (with its normal backup process). Studio warns before invoking it. Inventory is loaded-data readiness, not a live check of the raw inbox.
 
-The database schema adapter is provisional and must be verified against the exact installed ARSNT version. It is based on source review at commit `9b791192310decf88d4cad3f88166cea3fc97344`, not a real study execution. See docs/BASELINE.md.
+The database schema adapter is provisional. It has been exercised against ARSNT 1.1.0 on a disposable SPE1 workspace. See [the baseline](docs/BASELINE.md) and [the S01 handover](docs/handover/S01.md) for the tested schema and environment.
 
 ## First run on Ubuntu / WSL2
 
@@ -45,8 +45,8 @@ Adjust the config path to your workspace. ARSNT should remain on PATH for the op
 
 ## Validation status
 
-Seven backend tests passed against a synthetic SQLite fixture, and Python compilation passed, before repository initialization. PySide6 was unavailable in the generation environment, so the GUI has not been launched and no actual SPE1 or other real study was tested. CI and real integration evidence must be verified separately. This is not a production release.
+The test suite covers the adapter and offscreen Qt behavior with synthetic fixtures. The [S01 handover](docs/handover/S01.md) records the separate native desktop comparison against ARSNT.
 
 ## Next step
 
-Read AGENTS.md, docs/PLAN.md, and docs/BASELINE.md. Use docs/NEXT_PROMPT.md with whichever local AI client has quota. Complete a real read-only smoke test and review the adapter before writing new features. The maintainer should approve architecture and any upstream core interface changes.
+Review the S01 handover and its pull request before starting S02. See [the plan](docs/PLAN.md) for the remaining compatibility work.

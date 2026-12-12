@@ -9,7 +9,7 @@ Python 3.11+ / PySide6 Qt Widgets, local-first, independent repository. ARSNT ag
 | ID | Status | Work | Acceptance criteria |
 |---|---|---|---|
 | S00 | Bootstrap | Establish independent starter and record source baseline | Package files and documented source commit exist; no core changes |
-| S01 | Next | Real backend compatibility and GUI smoke test | Installed version recorded; Qt opens; disposable SPE1 board matches CLI; board refresh and external document opening work; no unintended DB changes |
+| S01 | Awaiting maintainer review | Real backend compatibility and GUI smoke test | Installed version recorded; Qt opens; disposable SPE1 board matches CLI; board refresh and external document opening work; no unintended DB changes |
 | S02 | Proposed | Stable read integration | Schema compatibility check; match study/requests/feedback and readiness to core; fixtures plus real test; old schema fails safely |
 | S03 | Proposed | Artifact catalog | Core-linked model QC, deck, report and run artifact references; missing/stale files labeled; paths and URLs validated; no invented artifacts |
 | S04 | Proposed | Data requirements | Loaded inventory separated from inbox check; data issues grouped by modeler; clear unknown/not checked state; no engineering rule duplication |

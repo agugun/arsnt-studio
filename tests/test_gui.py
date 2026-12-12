@@ -1,6 +1,9 @@
 """Headless Qt smoke tests with synthetic data, not engineering validation."""
+import json
 import sqlite3
+import sys
 from arsnt_studio.app import Studio
+from PySide6.QtCore import QProcess
 from PySide6.QtWidgets import QMessageBox
 from PySide6.QtGui import QDesktopServices
 
@@ -48,7 +51,8 @@ def test_board_refresh_and_document_open(qtbot, workspace, monkeypatch):
     monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.Yes)
     monkeypatch.setattr(QDesktopServices, 'openUrl', lambda url: opened.append(url.toLocalFile()) or True)
     window.launch_file()
-    assert opened == [str(doc)]
+    window.launch_folder()
+    assert opened == [str(doc), f'{window.folder.as_posix()}/']
 
 
 def test_switch_study_clears_inventory(qtbot, workspace):
@@ -96,3 +100,34 @@ def test_empty_workspace(qtbot, workspace):
     assert window.workflow.rowCount() == 0
     assert not window.copy_prompt.isEnabled()
     assert not window.open_folder.isEnabled()
+
+
+def test_inventory_finishing_while_board_is_stale(qtbot, workspace, monkeypatch):
+    window = open_studio(qtbot, workspace)
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.Yes)
+    start = QProcess.start
+    inventory = json.dumps({'ready': {'fluid': True}, 'issues': [], 'datasets': {}, 'all_ready': True})
+
+    def start_inventory(process):
+        start(process, sys.executable, ['-c', f'input(); print({inventory!r})'])
+
+    monkeypatch.setattr(QProcess, 'start', start_inventory)
+    window.read_inventory()
+    process = window.process
+    qtbot.waitUntil(lambda: process.state() == QProcess.Running)
+
+    missing = workspace.database.with_suffix('.missing')
+    workspace.database.rename(missing)
+    try:
+        window.refresh()
+        assert not window.board_fresh
+        process.write(b'finish\n')
+        qtbot.waitUntil(lambda: window.process is None)
+    finally:
+        missing.rename(workspace.database)
+
+    assert 'board became stale' in window.inventory_note.text()
+    assert window.readiness.rowCount() == 0
+    assert not window.check.isEnabled()
+    window.refresh()
+    assert window.check.isEnabled()
