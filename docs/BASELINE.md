@@ -1,6 +1,6 @@
 # Baseline and evidence
 
-Source reviewed: ARSNT agugun/arsnt commit 9b791192310decf88d4cad3f88166cea3fc97344 (main search result). The README previously documented v1.1.1; installed version remains to be checked. Studio is an independent repository, not a change to ARSNT Core.
+The starter adapter was based on ARSNT agugun/arsnt commit `9b791192310decf88d4cad3f88166cea3fc97344`. S01 identified and tested the locally installed ARSNT 1.1.0 release wheel against a fresh schema 24 workspace. See [the S01 handover](handover/S01.md) for the exact release commit and runtime evidence.
 
 ## Source interfaces
 
@@ -11,7 +11,7 @@ Source reviewed: ARSNT agugun/arsnt commit 9b791192310decf88d4cad3f88166cea3fc97
 
 ## Evidence and remaining risks
 
-Fixture tests: 7 passed, rerun before repository bootstrap. Compile check: passed. GUI runtime: not executed (PySide6 unavailable). Real ARSNT database: not executed. Windows/WSL interoperability: not executed. No upstream source was changed.
+Before repository bootstrap, seven fixture tests and the compile check passed. S01 subsequently ran the tests and a native desktop smoke test on Ubuntu Wayland. Windows and WSLg compatibility remain unverified.
 
 The board reader uses SQL derived from the current ARSNT source, not a promised public schema. It is isolated intentionally. Add a version/schema compatibility check and prefer a supported read facade when available. The prototype does not display review approvals, external file-store artifacts, URLs in a dedicated catalog, simulation log tails, or raw inbox completeness. Workspace browsing is limited to the study root; the document opener checks containment. The data inventory is a manual snapshot, not continuously refreshed. Study changes can occur concurrently with CLI inventory; treat these views as observations, not one transactional engineering decision.
 
