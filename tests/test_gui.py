@@ -383,3 +383,58 @@ def test_copy_handover_uses_review_metadata_and_rejects_stale_view(qtbot, collab
     assert not window.handover.toPlainText()
     window.copy_prompt.click()
     assert QApplication.clipboard().text() == 'kept'
+
+
+def test_resinsight_docks_project_tree_and_property_editor(qtbot, collaboration_workspace):
+    window = open_studio(qtbot, collaboration_workspace)
+    assert window.project_dock.isVisible()
+    assert window.property_dock.isVisible()
+    assert window.info_dock.isVisible()
+    assert window.readonly_badge.text() == 'READ-ONLY'
+    assert window.state_badge.text() == 'Connected'
+
+    # Project Tree -> Tab bidirectional navigation (including Data Readiness sub-tabs)
+    raw_inbox_node = window._nav_items[(2, 1)]
+    window.project_tree.setCurrentItem(raw_inbox_node)
+    assert window.tabs.currentIndex() == 2
+    assert window.data_tabs.currentIndex() == 1
+
+    window.tabs.setCurrentIndex(4)
+    assert window.project_tree.currentItem() is window._nav_items[(4, None)]
+
+    # Property Editor reflects Study and dynamically inspects selected row
+    window.tabs.setCurrentIndex(0)
+    window.workflow.selectRow(0)
+    top_groups = [window.property_tree.topLevelItem(i).text(0)
+                  for i in range(window.property_tree.topLevelItemCount())]
+    assert top_groups == ['Workflow Task', 'Study', 'Workspace']
+    selected_group = window.property_tree.topLevelItem(0)
+    assert selected_group.child(0).text(0) == 'Task'
+    assert selected_group.child(0).text(1) == 'data'
+
+    # Feedback selection persists in Property Editor across refresh
+    window.tabs.setCurrentWidget(window.feedback_page)
+    window.feedback.selectRow(0)
+    assert window.property_tree.topLevelItem(0).text(0) == 'Review Feedback'
+    window.refresh()
+    assert window.property_tree.topLevelItem(0).text(0) == 'Review Feedback'
+
+    # Theme switching and layout reset
+    window.set_theme('dark')
+    assert window.theme_name == 'dark'
+    assert window.dark_theme_action.isChecked()
+    window.set_theme('light')
+    assert window.theme_name == 'light'
+    assert window.light_theme_action.isChecked()
+
+    window.project_dock.setVisible(False)
+    window._apply_default_layout()
+    assert window.project_dock.isVisible()
+
+    # Toolbar actions respect stale state
+    window.mark_stale('lock')
+    assert window.state_badge.text() == 'STALE'
+    assert not window.read_loaded_action.isEnabled()
+    assert not window.check_inbox_action.isEnabled()
+    assert not window.copy_handover_action.isEnabled()
+    assert not window.open_folder_action.isEnabled()
