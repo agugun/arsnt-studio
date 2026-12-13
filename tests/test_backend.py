@@ -1,7 +1,8 @@
 import json
 import sqlite3
-from pathlib import Path
+import subprocess
 import pytest
+from arsnt_studio import backend
 from arsnt_studio.backend import Connection, StudyReader, readonly, study_folder, parse_inventory
 
 def test_board_and_scope(workspace):
@@ -39,3 +40,72 @@ def test_cli_args(workspace):
 
 def test_study_missing(workspace):
     with pytest.raises(ValueError): StudyReader(workspace).snapshot(100)
+
+
+@pytest.mark.parametrize('version', [0, 23, 25])
+def test_unsupported_schema_is_unchanged(workspace, version):
+    with sqlite3.connect(workspace.database) as con:
+        con.execute(f'PRAGMA user_version = {version}')
+    before = workspace.database.read_bytes()
+    reader = StudyReader(workspace)
+    with pytest.raises(ValueError, match=f'Unsupported ARSNT database schema {version}'):
+        reader.list_studies()
+    with pytest.raises(ValueError, match=f'Unsupported ARSNT database schema {version}'):
+        reader.snapshot(1)
+    assert workspace.database.read_bytes() == before
+
+
+def test_unverified_database_version(workspace):
+    with sqlite3.connect(workspace.database) as con:
+        con.execute("UPDATE arsnt_meta SET value='1.1.1' WHERE key='schema_by'")
+    with pytest.raises(ValueError, match=r'Unsupported ARSNT database version \(1\.1\.1\)'):
+        StudyReader(workspace).list_studies()
+
+
+@pytest.mark.parametrize('cli_version', ['arsnt 1.1.1', 'arsnt 1.1.0 (main, 3 commits after v1.1.0)'])
+def test_unverified_cli_version(workspace, monkeypatch, cli_version):
+    executable = workspace.working_dir / 'arsnt'
+    monkeypatch.setattr(backend.shutil, 'which', lambda _: str(executable))
+
+    def version(command, **_):
+        assert command == [str(executable), '--version']
+        return subprocess.CompletedProcess(command, 0, stdout=cli_version)
+
+    monkeypatch.setattr(backend.subprocess, 'run', version)
+    with pytest.raises(ValueError, match='Unsupported ARSNT CLI'):
+        StudyReader(workspace).inventory_command('SPE1')
+
+
+def test_compatible_cli_refuses_workspace_with_pending_migrations(workspace, monkeypatch):
+    monkeypatch.setattr(backend.shutil, 'which', lambda _: '/test/arsnt')
+    monkeypatch.setattr(backend.subprocess, 'run', lambda *_, **__: subprocess.CompletedProcess(
+        [], 0, stdout='arsnt 1.1.0\n'))
+    before = workspace.database.read_bytes()
+    with pytest.raises(ValueError, match='pending migrations or is incomplete'):
+        StudyReader(workspace).inventory_command('SPE1')
+    assert workspace.database.read_bytes() == before
+
+
+def test_inventory_refuses_changed_workspace_paths(workspace, monkeypatch):
+    monkeypatch.setattr(backend.shutil, 'which', lambda _: '/test/arsnt')
+    monkeypatch.setattr(backend.subprocess, 'run', lambda *_, **__: subprocess.CompletedProcess(
+        [], 0, stdout='arsnt 1.1.0\n'))
+    new_store = workspace.file_store.with_name('other-store')
+    new_store.mkdir()
+    workspace.config.write_text(workspace.config.read_text().replace(str(workspace.file_store), str(new_store)))
+    with pytest.raises(ValueError, match='Workspace storage paths changed'):
+        StudyReader(workspace).inventory_command('SPE1')
+
+
+@pytest.mark.parametrize('changed', [
+    {'datasets': {'deck': 12}},
+    {'datasets': {'deck': {'rows': '12'}}},
+    {'issues': ['unstructured']},
+    {'ready': {'fluid': 'unknown'}},
+    {'all_ready': True},
+])
+def test_inventory_rejects_malformed_payload(changed):
+    payload = {'ready': {'fluid': False}, 'issues': [], 'datasets': {}, 'all_ready': False}
+    payload.update(changed)
+    with pytest.raises(ValueError, match='Unsupported ARSNT inventory response'):
+        parse_inventory(json.dumps(payload), 2)

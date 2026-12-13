@@ -58,6 +58,8 @@ class Studio(QMainWindow):
         self.tree = QTreeView(); self.tree.setModel(self.model); self.tree.setVisible(False); self.tree.setColumnWidth(0, 400); wl.addWidget(self.tree)
         self.tabs.addTab(work, 'Workspace & outputs')
         self.events = self.table(['At', 'Task', 'Event', 'Actor', 'Detail']); self.tabs.addTab(self.events, 'Activity')
+        self.feedback = self.table(['ID', 'Modeler', 'Model', 'Version ID', 'Severity', 'Item', 'Comment', 'Waiting on'])
+        self.tabs.addTab(self.feedback, 'Open review feedback')
         self.handover = QPlainTextEdit(); self.handover.setReadOnly(True)
         hp = QWidget(); hl = QVBoxLayout(hp); hl.addWidget(QLabel('Copy this handover into an external configured ARSNT AI client. No automatic AI invocation.')); hl.addWidget(self.handover)
         self.copy_prompt = QPushButton('Copy continuation prompt'); self.copy_prompt.clicked.connect(lambda: QApplication.clipboard().setText(self.handover.toPlainText())); hl.addWidget(self.copy_prompt)
@@ -126,6 +128,9 @@ class Studio(QMainWindow):
         self.board_fresh = False
         self.statusBar().showMessage(f'STALE — {reason}')
         self.summary.setText('STALE — refresh failed. The last recorded board is not current.')
+        if self.readiness.rowCount() or self.issues.rowCount() or self.datasets.rowCount():
+            self.reset_inventory()
+            self.inventory_note.setText('Inventory cleared because the study board is stale. Recheck after it refreshes.')
         self.handover.clear()
         self.set_actions(False)
 
@@ -134,11 +139,11 @@ class Studio(QMainWindow):
         study_id = self.selector.currentData()
         if study_id is None:
             self.current = None; self.board_fresh = False; self.folder = None; self.tree.setVisible(False); self.summary.setText('No studies in this workspace.')
-            for t in (self.workflow, self.requests, self.events): self.fill(t, [])
+            for t in (self.workflow, self.requests, self.events, self.feedback): self.fill(t, [])
             self.reset_inventory(); self.handover.clear(); self.set_actions(False); return
         if self.current and self.current['study']['id'] != study_id:
             self.current = None; self.board_fresh = False; self.folder = None; self.tree.setVisible(False); self.reset_inventory()
-            for t in (self.workflow, self.requests, self.events): self.fill(t, [])
+            for t in (self.workflow, self.requests, self.events, self.feedback): self.fill(t, [])
             self.handover.clear()
         try: snap = self.reader.snapshot(study_id)
         except Exception as exc:
@@ -148,6 +153,11 @@ class Studio(QMainWindow):
         self.fill(self.workflow, [[t['task'],t['status'],t.get('depends_on'),t.get('note'),t.get('result_json')] for t in tasks])
         self.fill(self.requests, [[r['id'],r['from_task'],r['to_task'],r['kind'],r['message']] for r in req])
         self.fill(self.events, [[e['at'],e['task'],e['event'],e['actor'],e['detail']] for e in snap['events']])
+        self.fill(self.feedback, [
+            [f['id'], f['model_kind'], f['model_name'], f['version_id'], f['severity'], f['item'], f['comment'],
+             'Modeler' if f['waits_on_modeler'] else 'Reviewer']
+            for f in snap['open_feedback']
+        ])
         try:
             folder = study_folder(self.connection, st['folder'])
             if folder != self.folder or self.tree.isHidden(): self.tree.setRootIndex(self.model.setRootPath(str(folder)))
@@ -179,12 +189,20 @@ class Studio(QMainWindow):
 
     def read_inventory(self):
         if not self.board_fresh or not self.current or self.process is not None: return
-        if QMessageBox.question(self,'Run ARSNT CLI','Run the installed ARSNT data show command? It reads loaded data, but the ARSNT CLI may upgrade an older database with its normal backup and migration process. Continue only if this is intended.') != QMessageBox.Yes: return
-        try: args = self.connection.inventory_args(self.current['study']['name'])
-        except Exception as exc: QMessageBox.warning(self,'Cannot run',str(exc)); return
+        if QMessageBox.question(self, 'Run ARSNT CLI',
+                                'Read the loaded-data inventory using the installed ARSNT CLI?') != QMessageBox.Yes:
+            return
+        if not self.board_fresh:
+            return
+        try:
+            program, args = self.reader.inventory_command(self.current['study']['name'])
+        except Exception as exc:
+            self.reset_inventory()
+            self.inventory_note.setText(f'Inventory unavailable: {exc}')
+            return
         self.reset_inventory(); self.inventory_study = self.current['study']['id']; self.check.setEnabled(False)
         self.inventory_note.setText('Reading loaded data…')
-        p = QProcess(self); self.process = p; p.setWorkingDirectory(str(self.connection.working_dir)); p.setProgram('arsnt'); p.setArguments(args)
+        p = QProcess(self); self.process = p; p.setWorkingDirectory(str(self.connection.working_dir)); p.setProgram(program); p.setArguments(args)
         p.finished.connect(self.inventory_finished); p.errorOccurred.connect(self.inventory_error)
         QTimer.singleShot(60000, lambda: p.kill() if self.process is p else None); p.start()
 

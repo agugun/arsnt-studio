@@ -2,17 +2,17 @@
 
 Development preview 0.1.0.dev0. This supersedes the ResInsight-fork plan. Studio is a native PySide6 desktop pre-processing workbench; ARSNT Core remains the engineering backend, external AI clients remain optional orchestrators, OPM Flow performs simulation, and ResInsight performs post-processing. No new REST API, web server, database, or fork is required.
 
-## Implemented in this starter
+## Features
 
 - Open an existing ARSNT `arsnt.toml` configuration and select a study.
-- Read task status, dependencies, notes, recorded results, open agent requests and the latest 100 events from the existing SQLite study board. Refresh the selected board every five seconds; refresh the study list manually.
+- Read task status, dependencies, notes, recorded results, open agent requests, open review feedback and the latest 100 events from the existing SQLite study board. The selected board refreshes every five seconds. Use **Refresh study list** to look for new studies.
 - Read the loaded-data inventory through the existing `arsnt data show STUDY --json` command, with explicit confirmation; display model readiness, issues and dataset row counts.
 - Browse the selected study directory; explicitly open supported documents or the directory in the default OS application.
 - Copy an external AI continuation prompt based on the recorded board. It is not sent to an AI provider automatically.
 
-The database reader opens SQLite in `mode=ro`, applies `query_only`, and takes a read transaction. No engineering writes, approvals, or model builds are implemented. The optional CLI inventory action is different: ARSNT's own connection can automatically migrate an old database (with its normal backup process). Studio warns before invoking it. Inventory is loaded-data readiness, not a live check of the raw inbox.
+The database reader opens SQLite in `mode=ro`, applies `query_only`, and takes a read transaction. Studio supports schema 24 with ARSNT 1.1.0 recorded in the database metadata. For the optional inventory action, Studio also checks the installed CLI release, verifies the workspace paths and checks the migration markers before launching `data show`. Inventory shows loaded-data readiness from a manual check. Raw inbox completeness is outside this view.
 
-The database schema adapter is provisional. It has been exercised against ARSNT 1.1.0 on a disposable SPE1 workspace. See [the baseline](docs/BASELINE.md) and [the S01 handover](docs/handover/S01.md) for the tested schema and environment.
+The database schema adapter has been exercised with the ARSNT 1.1.0 release on a disposable SPE1 workspace. See [the baseline](docs/BASELINE.md) and [the S02 handover](docs/handover/S02.md) for compatibility details and the integration test.
 
 ## First run on Ubuntu / WSL2
 
@@ -45,8 +45,8 @@ Adjust the config path to your workspace. ARSNT should remain on PATH for the op
 
 ## Validation status
 
-The test suite covers the adapter and offscreen Qt behavior with synthetic fixtures. The [S01 handover](docs/handover/S01.md) records the separate native desktop comparison against ARSNT.
+The default test suite covers the adapter and offscreen Qt behavior with synthetic fixtures. The native desktop comparisons and opt-in Core integration test are documented in the [S01 handover](docs/handover/S01.md) and [S02 handover](docs/handover/S02.md).
 
 ## Next step
 
-Review the S01 handover and its pull request before starting S02. See [the plan](docs/PLAN.md) for the remaining compatibility work.
+Review S02 before starting S03. See [the plan](docs/PLAN.md).

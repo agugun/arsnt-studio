@@ -22,7 +22,7 @@ def test_disconnected_window(qtbot):
     qtbot.addWidget(window)
     window.timer.stop()
     window.show()
-    assert window.tabs.count() == 6
+    assert window.tabs.count() == 7
     assert not window.check.isEnabled()
     assert not window.open_folder.isEnabled()
     assert not window.copy_prompt.isEnabled()
@@ -59,14 +59,17 @@ def test_switch_study_clears_inventory(qtbot, workspace):
     second = workspace.file_store / 'studies' / 'OTHER'
     second.mkdir()
     with sqlite3.connect(workspace.database) as con:
-        con.execute('INSERT INTO studies VALUES(2,?,?,?,?)', ('OTHER','active',str(second),'Other fixture'))
+        con.execute('INSERT INTO studies VALUES(2,?,?,?,?,?)', ('OTHER','active',str(second),'Other fixture','{}'))
     window = open_studio(qtbot, workspace)
     window.selector.setCurrentIndex(window.selector.findData(1))
     window.fill(window.readiness, [['fluid', 'Ready']])
     assert window.requests.rowCount() == 1
+    assert [(window.feedback.item(i, 0).text(), window.feedback.item(i, 7).text())
+            for i in range(window.feedback.rowCount())] == [('1', 'Reviewer'), ('2', 'Modeler'), ('6', 'Modeler')]
     window.selector.setCurrentIndex(window.selector.findData(2))
     assert window.selector.currentText() == 'OTHER'
     assert window.requests.rowCount() == 0
+    assert window.feedback.rowCount() == 0
     assert window.events.rowCount() == 0
     assert window.readiness.rowCount() == 0
     assert window.folder == second
@@ -105,6 +108,7 @@ def test_empty_workspace(qtbot, workspace):
 def test_inventory_finishing_while_board_is_stale(qtbot, workspace, monkeypatch):
     window = open_studio(qtbot, workspace)
     monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.Yes)
+    monkeypatch.setattr(window.reader, 'inventory_command', lambda study: (sys.executable, []))
     start = QProcess.start
     inventory = json.dumps({'ready': {'fluid': True}, 'issues': [], 'datasets': {}, 'all_ready': True})
 
@@ -131,3 +135,45 @@ def test_inventory_finishing_while_board_is_stale(qtbot, workspace, monkeypatch)
     assert not window.check.isEnabled()
     window.refresh()
     assert window.check.isEnabled()
+
+
+def test_unsupported_schema_after_connect_marks_snapshot_stale(qtbot, workspace):
+    window = open_studio(qtbot, workspace)
+    window.fill(window.readiness, [['fluid', 'Ready']])
+    with sqlite3.connect(workspace.database) as con:
+        con.execute('PRAGMA user_version = 25')
+    window.refresh()
+    assert 'STALE' in window.summary.text()
+    assert 'Unsupported ARSNT database schema 25' in window.statusBar().currentMessage()
+    assert not window.check.isEnabled()
+    assert window.readiness.rowCount() == 0
+
+
+def test_inventory_preflight_error_clears_previous_observation(qtbot, workspace, monkeypatch):
+    window = open_studio(qtbot, workspace)
+    window.fill(window.readiness, [['fluid', 'Ready']])
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.Yes)
+
+    def unsupported(_):
+        raise ValueError('Unsupported ARSNT CLI (arsnt 1.2.0).')
+
+    monkeypatch.setattr(window.reader, 'inventory_command', unsupported)
+    window.read_inventory()
+    assert window.readiness.rowCount() == 0
+    assert 'Unsupported ARSNT CLI' in window.inventory_note.text()
+    assert window.process is None
+
+
+def test_inventory_refuses_board_that_became_stale_during_confirmation(qtbot, workspace, monkeypatch):
+    window = open_studio(qtbot, workspace)
+    checks = []
+    monkeypatch.setattr(window.reader, 'inventory_command', checks.append)
+
+    def confirm(*_):
+        window.mark_stale('database unavailable')
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(QMessageBox, 'question', confirm)
+    window.read_inventory()
+    assert not checks
+    assert window.process is None
