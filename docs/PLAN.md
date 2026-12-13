@@ -13,8 +13,8 @@ Python 3.11+ / PySide6 Qt Widgets, local-first, independent repository. ARSNT ag
 | S02 | Accepted in PR #16 | Stable read integration | Schema compatibility check; match study/requests/feedback and readiness to core; fixtures plus real test; old schema fails safely |
 | S03 | Accepted in PR #17 | Artifact catalog | Core-linked model QC, deck, report and run artifact references; missing/stale files labeled; paths and URLs validated; no invented artifacts |
 | S04 | Accepted in PR #18 | Data requirements | Loaded inventory separated from inbox check; data issues grouped by modeler; clear unknown/not checked state; no engineering rule duplication |
-| S05 | Awaiting maintainer review | Human–agent collaboration | Open feedback, pending review and agent requests accurately represented; handover and explicit human-only actions preserve approval checks |
-| S06 | Proposed | First read-only release | SPE1 and SPE9 smoke test; empty, invalid and locked workspace handling; version compatibility docs; GUI regression and review |
+| S05 | Accepted in PR #19 | Human–agent collaboration | Open feedback, pending review and agent requests accurately represented; handover and explicit human-only actions preserve approval checks |
+| S06 | Awaiting release review and approval | First read-only release | SPE1 and SPE9 smoke test; empty, invalid and locked workspace handling; version compatibility docs; GUI regression and review |
 | S10 | Proposed | Manual data manager | Register/import/check through Core; explicit action; existing provenance and audit preserved |
 | S11 | Proposed | Model preparation | Fluid, geo, reservoir and well module forms map to supported specifications; no calculation duplicated; QC and model versions visible |
 | S12 | Proposed | Review and deck building | Existing review and initialization gates enforced; exact version provenance, change and rejection tests |

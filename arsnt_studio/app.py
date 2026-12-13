@@ -360,6 +360,7 @@ class Studio(QMainWindow):
         study_id = self.selector.currentData()
         if study_id is None:
             self.current = None; self.board_fresh = False; self.folder = None; self.tree.setVisible(False); self.summary.setText('No studies in this workspace.')
+            self.statusBar().showMessage('Connected — no studies')
             for t in (self.workflow, self.events): fill_table(t, [])
             self.clear_collaboration()
             self.display_artifacts([])

@@ -14,22 +14,19 @@ Development preview 0.1.0.dev0. This supersedes the ResInsight-fork plan. Studio
 
 The database reader opens SQLite in `mode=ro`, applies `query_only`, and takes a read transaction. Studio supports schema 24 with ARSNT 1.1.0 recorded in the database metadata. Before launching either manual data check, Studio verifies the installed CLI release, workspace paths and migration markers. The raw inbox check uses Core's `data check` command, which may hold a write lock while it evaluates the inbox and rolls back its temporary database changes.
 
-The database schema adapter has been exercised with the ARSNT 1.1.0 release on a disposable SPE1 workspace. See [the baseline](docs/BASELINE.md) and [the S02 handover](docs/handover/S02.md) for compatibility details and the integration test.
+The database adapter has been exercised with ARSNT 1.1.0 on disposable SPE1 and SPE9 workspaces. See the [compatibility and distribution review](docs/COMPATIBILITY.md) for tested versions and release scope.
 
 ## First run on Ubuntu / WSL2
 
 Use the same Linux environment in which ARSNT is installed. On Windows, use WSLg for the first desktop test, rather than native Windows access to the Linux database. Do not edit a live SQLite database over a cross-OS network path.
 
-In your existing ARSNT workspace, confirm the backend and a study exist:
+Check the installed Core release before opening a workspace.
 
 ```bash
-cd ~/ars-agents
 arsnt --version
-arsnt study list
-arsnt study status MyFirstStudy --json
 ```
 
-Replace MyFirstStudy with an existing study. If none exists, create a disposable SPE1 study using the official guide: `arsnt samples fetch --for spe1` and `arsnt study init StudioSPE1 --sample spe1`. These commands download data and create study state, so run only if desired.
+For a trial, use a disposable ARSNT workspace. In that workspace, `arsnt samples fetch --for spe1` fetches the public sample when needed and `arsnt study init StudioSPE1 --sample spe1` creates a study.
 
 Clone the independent repository (not the ARSNT Core repository). In a fresh shell:
 
@@ -39,7 +36,7 @@ cd arsnt-studio
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
-python -m pytest -q
+QT_QPA_PLATFORM=offscreen python -m pytest -q
 arsnt-studio --config ~/ars-agents/arsnt.toml
 ```
 
@@ -47,8 +44,8 @@ Adjust the config path to your workspace. ARSNT should remain on PATH for the op
 
 ## Validation status
 
-The default test suite covers the adapter and offscreen Qt behavior with synthetic fixtures. The [S05 handover](docs/handover/S05.md) records native collaboration verification, and the [S04 handover](docs/handover/S04.md) covers the opt-in Core data comparisons.
+The default test suite covers the adapter and offscreen Qt behavior with synthetic fixtures. The [release-candidate verification](https://github.com/agugun/arsnt-studio/blob/main/docs/handover/S06.md) records the native SPE1 and SPE9 results.
 
 ## Next step
 
-Review S05 before starting S06. See [the plan](docs/PLAN.md).
+The read-only preview awaits independent review and maintainer approval.
