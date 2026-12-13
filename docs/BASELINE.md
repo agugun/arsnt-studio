@@ -15,6 +15,8 @@ Before repository bootstrap, seven fixture tests and the compile check passed. S
 
 S02 gates the board on schema 24 and ARSNT 1.1.0 database metadata. The board uses version-specific SQL. Prefer a supported read facade when one becomes available. The CLI inventory is a separate manual observation. Its compatibility checks run before launch, and Core opens the database again when the command starts. Workspace browsing is scoped to the study directory. [S02 verification](handover/S02.md)
 
+S04 uses Core's `data show` for loaded readiness and `data check` for a separate observation of the raw inbox. Core 1.1.0 evaluates the inbox inside a transaction and rolls it back. [S04 verification](handover/S04.md)
+
 The five existing ARSNT master guides are maintained separately; no edits have been made. Assess guide impact before upstream changes.
 
 ## Repository bootstrap

@@ -8,6 +8,9 @@ from PySide6.QtWidgets import QMessageBox
 from PySide6.QtGui import QDesktopServices
 
 
+READY_INVENTORY = {'ready': {'fluid': True}, 'issues': [], 'datasets': {}, 'all_ready': True}
+
+
 def open_studio(qtbot, workspace):
     window = Studio(None)
     qtbot.addWidget(window)
@@ -23,7 +26,7 @@ def test_disconnected_window(qtbot):
     window.timer.stop()
     window.show()
     assert window.tabs.count() == 8
-    assert not window.check.isEnabled()
+    assert not window.loaded_data.check.isEnabled()
     assert not window.open_folder.isEnabled()
     assert not window.copy_prompt.isEnabled()
 
@@ -62,7 +65,7 @@ def test_switch_study_clears_inventory(qtbot, workspace):
         con.execute('INSERT INTO studies VALUES(2,?,?,?,?,?)', ('OTHER','active',str(second),'Other fixture','{}'))
     window = open_studio(qtbot, workspace)
     window.selector.setCurrentIndex(window.selector.findData(1))
-    window.fill(window.readiness, [['fluid', 'Ready']])
+    window.loaded_data.show_result(READY_INVENTORY)
     assert window.requests.rowCount() == 1
     assert [(window.feedback.item(i, 0).text(), window.feedback.item(i, 7).text())
             for i in range(window.feedback.rowCount())] == [('1', 'Reviewer'), ('2', 'Modeler'), ('6', 'Modeler')]
@@ -71,7 +74,7 @@ def test_switch_study_clears_inventory(qtbot, workspace):
     assert window.requests.rowCount() == 0
     assert window.feedback.rowCount() == 0
     assert window.events.rowCount() == 0
-    assert window.readiness.rowCount() == 0
+    assert window.loaded_data.readiness.rowCount() == 0
     assert window.folder == second
     assert 'PVT' not in window.handover.toPlainText()
 
@@ -85,13 +88,13 @@ def test_stale_board_disables_actions_and_recovers(qtbot, workspace, monkeypatch
     window.refresh()
     assert 'STALE' in window.summary.text()
     assert not window.copy_prompt.isEnabled()
-    assert not window.check.isEnabled()
+    assert not window.loaded_data.check.isEnabled()
     assert not window.open_file.isEnabled()
     assert not window.handover.toPlainText()
     monkeypatch.setattr(window.reader, 'snapshot', original)
     window.refresh()
     assert window.copy_prompt.isEnabled()
-    assert window.check.isEnabled()
+    assert window.loaded_data.check.isEnabled()
     assert 'SPE1' in window.summary.text()
 
 
@@ -108,7 +111,7 @@ def test_empty_workspace(qtbot, workspace):
 def test_inventory_finishing_while_board_is_stale(qtbot, workspace, monkeypatch):
     window = open_studio(qtbot, workspace)
     monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.Yes)
-    monkeypatch.setattr(window.reader, 'inventory_command', lambda study: (sys.executable, []))
+    monkeypatch.setattr(window.reader, 'inventory_command', lambda study, **_: (sys.executable, []))
     start = QProcess.start
     inventory = json.dumps({'ready': {'fluid': True}, 'issues': [], 'datasets': {}, 'all_ready': True})
 
@@ -116,7 +119,7 @@ def test_inventory_finishing_while_board_is_stale(qtbot, workspace, monkeypatch)
         start(process, sys.executable, ['-c', f'input(); print({inventory!r})'])
 
     monkeypatch.setattr(QProcess, 'start', start_inventory)
-    window.read_inventory()
+    window.loaded_data.check.click()
     process = window.process
     qtbot.waitUntil(lambda: process.state() == QProcess.Running)
 
@@ -130,53 +133,120 @@ def test_inventory_finishing_while_board_is_stale(qtbot, workspace, monkeypatch)
     finally:
         missing.rename(workspace.database)
 
-    assert 'board became stale' in window.inventory_note.text()
-    assert window.readiness.rowCount() == 0
-    assert not window.check.isEnabled()
+    assert 'board became stale' in window.loaded_data.note.text()
+    assert window.loaded_data.readiness.rowCount() == 0
+    assert not window.loaded_data.check.isEnabled()
     window.refresh()
-    assert window.check.isEnabled()
+    assert window.loaded_data.check.isEnabled()
 
 
 def test_unsupported_schema_after_connect_marks_snapshot_stale(qtbot, workspace):
     window = open_studio(qtbot, workspace)
-    window.fill(window.readiness, [['fluid', 'Ready']])
+    window.loaded_data.show_result(READY_INVENTORY)
     with sqlite3.connect(workspace.database) as con:
         con.execute('PRAGMA user_version = 25')
     window.refresh()
     assert 'STALE' in window.summary.text()
     assert 'Unsupported ARSNT database schema 25' in window.statusBar().currentMessage()
-    assert not window.check.isEnabled()
-    assert window.readiness.rowCount() == 0
+    assert not window.loaded_data.check.isEnabled()
+    assert window.loaded_data.readiness.rowCount() == 0
 
 
 def test_inventory_preflight_error_clears_previous_observation(qtbot, workspace, monkeypatch):
     window = open_studio(qtbot, workspace)
-    window.fill(window.readiness, [['fluid', 'Ready']])
+    window.loaded_data.show_result(READY_INVENTORY)
     monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.Yes)
 
-    def unsupported(_):
+    def unsupported(*_, **__):
         raise ValueError('Unsupported ARSNT CLI (arsnt 1.2.0).')
 
     monkeypatch.setattr(window.reader, 'inventory_command', unsupported)
-    window.read_inventory()
-    assert window.readiness.rowCount() == 0
-    assert 'Unsupported ARSNT CLI' in window.inventory_note.text()
+    window.loaded_data.check.click()
+    assert window.loaded_data.readiness.rowCount() == 0
+    assert 'Unsupported ARSNT CLI' in window.loaded_data.note.text()
     assert window.process is None
 
 
 def test_inventory_refuses_board_that_became_stale_during_confirmation(qtbot, workspace, monkeypatch):
     window = open_studio(qtbot, workspace)
     checks = []
-    monkeypatch.setattr(window.reader, 'inventory_command', checks.append)
+    monkeypatch.setattr(window.reader, 'inventory_command', lambda *args, **kwargs: checks.append(args))
 
     def confirm(*_):
         window.mark_stale('database unavailable')
         return QMessageBox.Yes
 
     monkeypatch.setattr(QMessageBox, 'question', confirm)
-    window.read_inventory()
+    window.loaded_data.check.click()
     assert not checks
     assert window.process is None
+
+
+def test_inbox_findings_are_grouped_and_independent(qtbot, workspace, monkeypatch):
+    window = open_studio(qtbot, workspace)
+    window.loaded_data.show_result(READY_INVENTORY)
+    inbox = window.raw_inbox
+    assert inbox.note.text().startswith('Not checked')
+    assert inbox.readiness.rowCount() == 0
+    assert inbox.datasets is None
+    findings = [
+        {'modeler': 'geo', 'severity': 'required', 'item': 'tops', 'message': 'Core reports missing tops'},
+        {'modeler': 'data', 'severity': 'warning', 'item': 'deck', 'message': 'Core found a deck'},
+        {'modeler': 'geo', 'severity': 'decision', 'item': 'grid', 'message': 'Core requests grid limits'},
+    ]
+    result = {'ready': {'fluid': False}, 'issues': findings, 'datasets': {}, 'all_ready': False, 'loaded': False}
+    document = json.dumps(result)
+
+    def command(study, *, raw_inbox):
+        assert study == 'SPE1' and raw_inbox
+        return sys.executable, ['-c', f'print({document!r}); raise SystemExit(2)']
+
+    monkeypatch.setattr(window.reader, 'inventory_command', command)
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.Yes)
+    inbox.check.click()
+    qtbot.waitUntil(lambda: inbox.observed)
+    assert inbox.note.text().startswith('Raw inbox checked at')
+    assert [inbox.readiness.item(i, 1).text() for i in range(4)] == ['Not ready', 'Unknown', 'Unknown', 'Unknown']
+    assert inbox.findings.topLevelItemCount() == 2
+    geo = inbox.findings.topLevelItem(0)
+    assert geo.text(0) == 'geo' and geo.childCount() == 2
+    assert [geo.child(i).text(2) for i in range(2)] == [findings[0]['message'], findings[2]['message']]
+    assert inbox.findings.topLevelItem(1).child(0).text(2) == findings[1]['message']
+    assert window.loaded_data.readiness.item(0, 1).text() == 'Ready'
+
+    monkeypatch.setattr(window.reader, 'inventory_command',
+                        lambda *_, **__: (sys.executable, ['-c', 'raise SystemExit(1)']))
+    inbox.check.click()
+    qtbot.waitUntil(lambda: window.process is None)
+    assert inbox.note.text().startswith('Unknown.')
+    assert inbox.findings.topLevelItemCount() == 0
+    assert inbox.readiness.rowCount() == 0
+    assert window.loaded_data.readiness.item(0, 1).text() == 'Ready'
+
+
+def test_inflight_inbox_result_is_discarded_when_switching_study(qtbot, workspace, monkeypatch):
+    second = workspace.file_store / 'studies' / 'OTHER'
+    second.mkdir()
+    with sqlite3.connect(workspace.database) as con:
+        con.execute('INSERT INTO studies VALUES(2,?,?,?,?,?)', ('OTHER', 'active', str(second), 'Other', '{}'))
+    window = open_studio(qtbot, workspace)
+    window.selector.setCurrentIndex(window.selector.findText('SPE1'))
+    payload = json.dumps({**READY_INVENTORY, 'loaded': False})
+    monkeypatch.setattr(window.reader, 'inventory_command', lambda *_, **__: (
+        sys.executable, ['-c', f'input(); print({payload!r})'],
+    ))
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.Yes)
+    window.raw_inbox.check.click()
+    process = window.process
+    qtbot.waitUntil(lambda: process.state() == QProcess.Running)
+    assert not window.loaded_data.check.isEnabled()
+    window.selector.setCurrentIndex(window.selector.findText('OTHER'))
+    window.selector.setCurrentIndex(window.selector.findText('SPE1'))
+    process.write(b'finish\n')
+    qtbot.waitUntil(lambda: window.process is None)
+    assert window.raw_inbox.note.text().startswith('Not checked')
+    assert window.raw_inbox.readiness.rowCount() == 0
+    assert window.loaded_data.check.isEnabled()
 
 
 def test_catalog_opens_only_selected_local_artifact(qtbot, artifact_workspace, monkeypatch):

@@ -36,6 +36,7 @@ def test_inventory_exit_two_valid():
 
 def test_cli_args(workspace):
     assert workspace.inventory_args('SPE1')[-4:]==['data','show','SPE1','--json']
+    assert workspace.inventory_args('SPE1', raw_inbox=True)[-4:] == ['data', 'check', 'SPE1', '--json']
     with pytest.raises(ValueError): workspace.inventory_args('--help')
 
 def test_study_missing(workspace):
@@ -108,4 +109,16 @@ def test_inventory_rejects_malformed_payload(changed):
     payload = {'ready': {'fluid': False}, 'issues': [], 'datasets': {}, 'all_ready': False}
     payload.update(changed)
     with pytest.raises(ValueError, match='Unsupported ARSNT inventory response'):
+        parse_inventory(json.dumps(payload), 2)
+
+
+def test_inbox_requires_check_only_payload():
+    payload = {'ready': {'fluid': False}, 'issues': [], 'datasets': {}, 'all_ready': False}
+    for flag in (True, None):
+        payload['loaded'] = flag
+        with pytest.raises(ValueError, match='did not identify this response as an inbox check'):
+            parse_inventory(json.dumps(payload), 2, raw_inbox=True)
+    payload['loaded'] = False
+    assert parse_inventory(json.dumps(payload), 2, raw_inbox=True) == payload
+    with pytest.raises(ValueError, match='did not return a loaded inventory response'):
         parse_inventory(json.dumps(payload), 2)
