@@ -25,7 +25,7 @@ def test_disconnected_window(qtbot):
     qtbot.addWidget(window)
     window.timer.stop()
     window.show()
-    assert window.tabs.count() == 9
+    assert window.tabs.count() == 8
     assert not window.loaded_data.check.isEnabled()
     assert not window.open_folder.isEnabled()
     assert not window.copy_prompt.isEnabled()
@@ -362,7 +362,7 @@ def test_collaboration_displays_history_and_threads(qtbot, collaboration_workspa
     window.feedback_filter.setCurrentIndex(0)
     assert not window.review_thread.toPlainText()
 
-    window.tabs.setCurrentWidget(window.pending_reviews)
+    window.tabs.setCurrentWidget(window.reviews_page)
     assert window.pending_reviews.rowCount() == 3
     assert [window.pending_reviews.item(i, 4).text() for i in range(3)] == ['102', '10', '9']
 
@@ -438,3 +438,64 @@ def test_resinsight_docks_project_tree_and_property_editor(qtbot, collaboration_
     assert not window.check_inbox_action.isEnabled()
     assert not window.copy_handover_action.isEnabled()
     assert not window.open_folder_action.isEnabled()
+
+
+def test_unified_reviews_page_interactive_controls(qtbot, collaboration_workspace, monkeypatch):
+    window = open_studio(qtbot, collaboration_workspace)
+    window.tabs.setCurrentWidget(window.reviews_page)
+    assert window.pending_reviews.rowCount() == 3
+    assert window.feedback.rowCount() == 4
+    assert not window.add_review_comment_btn.isEnabled()
+    assert not window.approve_review_btn.isEnabled()
+    assert not window.send_reply_btn.isEnabled()
+
+    # Selecting a Model QC pending review enables comment, approve, reject, and workbench copy
+    window.pending_reviews.selectRow(0)
+    assert window.add_review_comment_btn.isEnabled()
+    assert window.approve_review_btn.isEnabled()
+    assert window.reject_review_btn.isEnabled()
+    assert window.open_workbench_btn.isEnabled()
+    window.open_workbench_btn.click()
+    assert 'review open fluid 102' in QApplication.clipboard().text()
+
+    # Selecting an Initial state deck row disables model-only controls but enables accept/reject
+    window.pending_reviews.selectRow(1)
+    assert not window.add_review_comment_btn.isEnabled()
+    assert not window.open_workbench_btn.isEnabled()
+    assert window.approve_review_btn.isEnabled()
+    assert window.reject_review_btn.isEnabled()
+
+    # Submit a comment and a thread reply through the verified CLI hook
+    calls = []
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.Yes)
+
+    def fake_comment(kind, version_id, text, *, item=None, severity='change'):
+        calls.append(('comment', kind, version_id, text, item, severity))
+        return sys.executable, ['-c', 'print("Recorded comment")']
+
+    def fake_reply(feedback_id, reply):
+        calls.append(('reply', feedback_id, reply))
+        return sys.executable, ['-c', 'print("Recorded reply")']
+
+    monkeypatch.setattr(window.reader, 'review_comment_command', fake_comment)
+    monkeypatch.setattr(window.reader, 'review_reply_command', fake_reply)
+
+    window.submit_review_comment('geo', 102, 'Check layer 5 porosity', item='PORO L5', severity='change')
+    qtbot.waitUntil(lambda: window.process is None)
+    assert calls[-1] == ('comment', 'geo', 102, 'Check layer 5 porosity', 'PORO L5', 'change')
+
+    window.feedback.selectRow(0)
+    window.reply_input.setText('Please check W2 as well')
+    assert window.send_reply_btn.isEnabled()
+    window.send_reply_btn.click()
+    qtbot.waitUntil(lambda: window.process is None)
+    assert calls[-1] == ('reply', 1, 'Please check W2 as well')
+    assert window.reply_input.text() == ''
+
+    # Stale board disables all review controls
+    window.mark_stale('database locked')
+    assert not window.add_review_comment_btn.isEnabled()
+    assert not window.approve_review_btn.isEnabled()
+    assert not window.reject_review_btn.isEnabled()
+    assert not window.open_workbench_btn.isEnabled()
+    assert not window.send_reply_btn.isEnabled()

@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 import os
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -10,8 +11,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .artifacts import read_catalog
+from .artifacts import MODEL_KINDS, read_catalog
 from .collaboration import TASK_ORDER, read_reviews
+
+REVIEW_SEVERITIES = ('change', 'question', 'note')
 
 CORE_VERSION = '1.1.0'
 SCHEMA_VERSION = 24
@@ -64,6 +67,63 @@ class Connection:
         if not study or study.startswith('-'):
             raise ValueError('Unsupported study name for CLI invocation.')
         return ['--config', str(self.config), 'data', 'check' if raw_inbox else 'show', study, '--json']
+
+    def review_comment_args(self, kind: str, version_id: int, text: str, *,
+                            item: str | None = None, severity: str = 'change') -> list[str]:
+        if kind not in MODEL_KINDS:
+            raise ValueError(f'Unsupported model kind: {kind}')
+        if type(version_id) is not int or version_id <= 0:
+            raise ValueError('Model version ID must be a positive integer.')
+        if severity not in REVIEW_SEVERITIES:
+            raise ValueError(f'Unsupported review severity: {severity}')
+        clean_text = text.strip()
+        if not clean_text:
+            raise ValueError('Review comment cannot be empty.')
+        args = ['--config', str(self.config), 'review', 'comment', kind, str(version_id),
+                clean_text, '--severity', severity]
+        if item and item.strip():
+            args.extend(['--item', item.strip()])
+        return args
+
+    def review_reply_args(self, feedback_id: int, reply: str) -> list[str]:
+        if type(feedback_id) is not int or feedback_id <= 0:
+            raise ValueError('Feedback ID must be a positive integer.')
+        clean_reply = reply.strip()
+        if not clean_reply:
+            raise ValueError('Reply message cannot be empty.')
+        return ['--config', str(self.config), 'review', 'thread', str(feedback_id), '--reply', clean_reply]
+
+    def review_decision_args(self, review_type: str, kind: str, target_id: int, action: str, *,
+                             comment: str | None = None) -> list[str]:
+        if type(target_id) is not int or target_id <= 0:
+            raise ValueError('Review target ID must be a positive integer.')
+        clean_comment = (comment or '').strip()
+        if review_type == 'Model QC':
+            if kind not in MODEL_KINDS:
+                raise ValueError(f'Unsupported model kind: {kind}')
+            if action not in ('approve', 'reject'):
+                raise ValueError(f'Unsupported model decision: {action}')
+            if action == 'reject' and not clean_comment:
+                raise ValueError('Rejecting a model version requires a comment.')
+            args = ['--config', str(self.config), 'review', action, kind, str(target_id)]
+        elif review_type == 'Initial state':
+            if action not in ('accept-init', 'reject-init'):
+                raise ValueError(f'Unsupported initial-state decision: {action}')
+            if action == 'reject-init' and not clean_comment:
+                raise ValueError('Rejecting an initial state requires a comment.')
+            args = ['--config', str(self.config), 'review', action, str(target_id)]
+        else:
+            raise ValueError(f'Unsupported review type: {review_type}')
+        if clean_comment:
+            args.extend(['--comment', clean_comment])
+        return args
+
+    def review_workbench_args(self, kind: str, version_id: int) -> list[str]:
+        if kind not in MODEL_KINDS:
+            raise ValueError(f'Unsupported model kind: {kind}')
+        if type(version_id) is not int or version_id <= 0:
+            raise ValueError('Model version ID must be a positive integer.')
+        return ['--config', str(self.config), 'review', 'open', kind, str(version_id)]
 
 @contextmanager
 def readonly(path: Path):
@@ -129,7 +189,7 @@ class StudyReader:
                 snapshot['reviews'] = read_reviews(con, study[0], tasks, spec, feedback_id)
             return snapshot
 
-    def inventory_command(self, study: str, *, raw_inbox: bool = False) -> tuple[str, list[str]]:
+    def _verified_cli(self) -> str:
         executable = shutil.which('arsnt')
         if executable is None:
             raise ValueError('ARSNT CLI was not found on PATH.')
@@ -145,14 +205,19 @@ class StudyReader:
                              f'Studio supports the ARSNT {CORE_VERSION} release.')
 
         if Connection.load(self.connection.config) != self.connection:
-            raise ValueError('Workspace storage paths changed. Reopen the configuration before checking inventory.')
+            raise ValueError('Workspace storage paths changed. Reopen the configuration before running ARSNT CLI.')
         with readonly(self.connection.database) as con:
             check_schema(con)
             missing = MIGRATION_MARKERS - {row['name'] for row in con.execute('SELECT name FROM sqlite_schema')}
             if missing:
                 raise ValueError('ARSNT database has pending migrations or is incomplete. '
-                                 'Studio cannot read inventory from this workspace.')
-            if raw_inbox:
+                                 'Studio cannot run ARSNT CLI against this workspace.')
+        return executable
+
+    def inventory_command(self, study: str, *, raw_inbox: bool = False) -> tuple[str, list[str]]:
+        executable = self._verified_cli()
+        if raw_inbox:
+            with readonly(self.connection.database) as con:
                 row = con.execute('SELECT folder FROM studies WHERE name = ?', (study,)).fetchone()
                 if row is None:
                     raise ValueError('Study no longer exists. Refresh the study list.')
@@ -160,6 +225,24 @@ class StudyReader:
                 if not (folder / 'inbox').is_dir():
                     raise ValueError('The study inbox is unavailable.')
         return executable, self.connection.inventory_args(study, raw_inbox=raw_inbox)
+
+    def review_comment_command(self, kind: str, version_id: int, text: str, *,
+                               item: str | None = None, severity: str = 'change') -> tuple[str, list[str]]:
+        executable = self._verified_cli()
+        return executable, self.connection.review_comment_args(kind, version_id, text, item=item, severity=severity)
+
+    def review_reply_command(self, feedback_id: int, reply: str) -> tuple[str, list[str]]:
+        executable = self._verified_cli()
+        return executable, self.connection.review_reply_args(feedback_id, reply)
+
+    def review_decision_shell_command(self, review_type: str, kind: str, target_id: int, action: str, *,
+                                      comment: str | None = None) -> str:
+        args = self.connection.review_decision_args(review_type, kind, target_id, action, comment=comment)
+        return shlex.join(['arsnt', *args])
+
+    def review_workbench_shell_command(self, kind: str, version_id: int) -> str:
+        args = self.connection.review_workbench_args(kind, version_id)
+        return shlex.join(['arsnt', *args])
 
 
 def study_folder(connection: Connection, value: str) -> Path:

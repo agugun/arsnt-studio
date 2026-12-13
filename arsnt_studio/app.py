@@ -10,9 +10,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QTabWidget, QTableWidget, QTableWidgetItem, QPlainTextEdit,
     QFileDialog, QMessageBox, QTreeView, QFileSystemModel, QAbstractItemView, QHeaderView,
     QTreeWidget, QTreeWidgetItem, QSplitter, QDockWidget, QToolBar, QFrame,
+    QLineEdit, QDialog, QDialogButtonBox, QFormLayout,
 )
 from .artifacts import inspect_artifact
-from .backend import Connection, StudyReader, study_folder, parse_inventory
+from .backend import Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory
 from .collaboration import continuation_prompt
 from .theme import apply_theme, make_icon, status_colors
 
@@ -166,7 +167,9 @@ class Studio(QMainWindow):
         self.folder = None
         self.process = None
         self.pending_observation = None
+        self.pending_review_action = None
         self.review_thread_id = None
+        self.pending_review_rows = []
         self.config = config
         self.catalog = []
         self._syncing_nav = False
@@ -298,42 +301,108 @@ class Studio(QMainWindow):
         self.events.itemSelectionChanged.connect(lambda: self._inspect_table_row('Activity Event', self.events))
         self.tabs.addTab(self.events, make_icon('activity'), 'Activity')
 
-        # 5: Review feedback
-        self.feedback_page = QWidget()
-        feedback_layout = QVBoxLayout(self.feedback_page)
-        feedback_layout.setContentsMargins(8, 8, 8, 8)
-        feedback_layout.setSpacing(6)
+        # 5: Unified Reviews (Pending reviews + Review feedback + interactive Core review controls)
+        self.reviews_page = QWidget()
+        self.feedback_page = self.reviews_page
+        reviews_layout = QVBoxLayout(self.reviews_page)
+        reviews_layout.setContentsMargins(8, 8, 8, 8)
+        reviews_layout.setSpacing(6)
+
+        reviews_splitter = QSplitter(Qt.Vertical)
+
+        # Top pane: Pending reviews queue + human review controls
+        pending_pane = QWidget()
+        pending_layout = QVBoxLayout(pending_pane)
+        pending_layout.setContentsMargins(0, 0, 0, 4)
+        pending_layout.setSpacing(5)
+        pend_bar = QHBoxLayout()
+        pend_bar.setSpacing(6)
+        pend_title = QLabel('Pending reviews')
+        pend_title.setStyleSheet('font-weight: 700;')
+        pend_bar.addWidget(pend_title)
+        self.add_review_comment_btn = QPushButton('Add comment…')
+        self.add_review_comment_btn.setIcon(make_icon('feedback'))
+        self.add_review_comment_btn.clicked.connect(self.open_add_comment_dialog)
+        pend_bar.addWidget(self.add_review_comment_btn)
+        self.approve_review_btn = QPushButton('Approve / Accept…')
+        self.approve_review_btn.setIcon(make_icon('pending'))
+        self.approve_review_btn.clicked.connect(lambda: self.open_decision_dialog(reject=False))
+        pend_bar.addWidget(self.approve_review_btn)
+        self.reject_review_btn = QPushButton('Reject…')
+        self.reject_review_btn.clicked.connect(lambda: self.open_decision_dialog(reject=True))
+        pend_bar.addWidget(self.reject_review_btn)
+        self.open_workbench_btn = QPushButton('Copy workbench command')
+        self.open_workbench_btn.setIcon(make_icon('handover'))
+        self.open_workbench_btn.clicked.connect(self.copy_workbench_command)
+        pend_bar.addWidget(self.open_workbench_btn)
+        pend_bar.addStretch()
+        pending_layout.addLayout(pend_bar)
+
+        self.pending_reviews = make_table(['Review', 'Kind', 'Name', 'Version', 'Core ID', 'State'])
+        self.pending_reviews.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.pending_reviews.itemSelectionChanged.connect(self._on_pending_review_selected)
+        pending_layout.addWidget(self.pending_reviews, 1)
+        reviews_splitter.addWidget(pending_pane)
+
+        # Bottom pane: Review feedback table + thread + reply composer
+        feedback_pane = QWidget()
+        feedback_layout = QVBoxLayout(feedback_pane)
+        feedback_layout.setContentsMargins(0, 4, 0, 0)
+        feedback_layout.setSpacing(5)
         fb_bar = QHBoxLayout()
+        fb_bar.setSpacing(6)
+        fb_title = QLabel('Review feedback')
+        fb_title.setStyleSheet('font-weight: 700;')
+        fb_bar.addWidget(fb_title)
         fb_bar.addWidget(QLabel('Filter:'))
         self.feedback_filter = QComboBox()
         self.feedback_filter.addItems(['Open feedback', 'All feedback'])
-        self.feedback_filter.setMinimumWidth(160)
+        self.feedback_filter.setMinimumWidth(150)
         self.feedback_filter.currentIndexChanged.connect(self.refresh)
         fb_bar.addWidget(self.feedback_filter)
+        fb_hint = QLabel('Select a comment to inspect or reply in its Core review thread.')
+        fb_hint.setObjectName('sectionHint')
+        fb_bar.addWidget(fb_hint)
         fb_bar.addStretch()
         feedback_layout.addLayout(fb_bar)
+
         thread_splitter = QSplitter(Qt.Vertical)
         self.feedback = make_table(['ID', 'Modeler', 'Model', 'Version ID', 'Severity', 'Item', 'Comment',
                                     'Waiting on', 'Status'])
         self.feedback.setSelectionMode(QAbstractItemView.SingleSelection)
         self.feedback.itemSelectionChanged.connect(self.select_thread)
         thread_splitter.addWidget(self.feedback)
+
+        thread_box = QWidget()
+        thread_box_layout = QVBoxLayout(thread_box)
+        thread_box_layout.setContentsMargins(0, 0, 0, 0)
+        thread_box_layout.setSpacing(4)
         self.review_thread = QPlainTextEdit()
         self.review_thread.setReadOnly(True)
         self.review_thread.setPlaceholderText('Select feedback to read its recorded thread.')
-        thread_splitter.addWidget(self.review_thread)
-        thread_splitter.setSizes([280, 180])
+        thread_box_layout.addWidget(self.review_thread, 1)
+
+        reply_bar = QHBoxLayout()
+        reply_bar.setSpacing(6)
+        self.reply_input = QLineEdit()
+        self.reply_input.setPlaceholderText('Write a reviewer reply to the selected thread…')
+        self.reply_input.textChanged.connect(self.update_review_actions)
+        reply_bar.addWidget(self.reply_input, 1)
+        self.send_reply_btn = QPushButton('Send reply')
+        self.send_reply_btn.setIcon(make_icon('feedback'))
+        self.send_reply_btn.clicked.connect(self.send_thread_reply)
+        reply_bar.addWidget(self.send_reply_btn)
+        thread_box_layout.addLayout(reply_bar)
+
+        thread_splitter.addWidget(thread_box)
+        thread_splitter.setSizes([180, 150])
         feedback_layout.addWidget(thread_splitter, 1)
-        self.tabs.addTab(self.feedback_page, make_icon('feedback'), 'Review feedback')
+        reviews_splitter.addWidget(feedback_pane)
+        reviews_splitter.setSizes([180, 340])
+        reviews_layout.addWidget(reviews_splitter, 1)
+        self.tabs.addTab(self.reviews_page, make_icon('feedback'), 'Reviews')
 
-        # 6: Pending reviews
-        self.pending_reviews = make_table(['Review', 'Kind', 'Name', 'Version', 'Core ID', 'State'])
-        self.pending_reviews.itemSelectionChanged.connect(
-            lambda: self._inspect_table_row('Pending Review', self.pending_reviews)
-        )
-        self.tabs.addTab(self.pending_reviews, make_icon('pending'), 'Pending reviews')
-
-        # 7: Artifacts
+        # 6: Artifacts
         self.artifact_page = QWidget()
         artifact_layout = QVBoxLayout(self.artifact_page)
         artifact_layout.setContentsMargins(8, 8, 8, 8)
@@ -357,7 +426,7 @@ class Studio(QMainWindow):
         artifact_layout.addWidget(self.artifact_table, 1)
         self.tabs.addTab(self.artifact_page, make_icon('artifact'), 'Artifacts')
 
-        # 8: AI handover
+        # 7: AI handover
         self.handover = QPlainTextEdit()
         self.handover.setReadOnly(True)
         mono = QFont('Monospace')
@@ -657,20 +726,25 @@ class Studio(QMainWindow):
         collab_group = QTreeWidgetItem(root, ['Collaboration'])
         collab_group.setIcon(0, make_icon('requests'))
         add_node(collab_group, f'Agent Requests ({open_reqs})' if self.current else 'Agent Requests', 'requests', 1)
-        add_node(collab_group, f'Review Feedback ({open_fb})' if self.current else 'Review Feedback', 'feedback', 5)
-        pend_label = f'Pending Reviews ({pending_count})' if pending_count is not None else 'Pending Reviews'
-        add_node(collab_group, pend_label, 'pending', 6)
+        if self.current:
+            if pending_count is not None:
+                rev_label = f'Reviews ({pending_count} pending, {open_fb} open)'
+            else:
+                rev_label = f'Reviews ({open_fb} open)'
+        else:
+            rev_label = 'Reviews'
+        add_node(collab_group, rev_label, 'feedback', 5)
 
         files_group = QTreeWidgetItem(root, ['Artifacts & Files'])
         files_group.setIcon(0, make_icon('folder'))
         art_label = f'Artifacts ({artifact_count})' if artifact_count else 'Artifacts'
-        add_node(files_group, art_label, 'artifact', 7)
+        add_node(files_group, art_label, 'artifact', 6)
         add_node(files_group, 'Workspace & Outputs', 'folder', 3)
 
         act_group = QTreeWidgetItem(root, ['Activity & Handover'])
         act_group.setIcon(0, make_icon('activity'))
         add_node(act_group, f'Activity ({event_count})' if self.current else 'Activity', 'activity', 4)
-        add_node(act_group, 'AI Handover', 'handover', 8)
+        add_node(act_group, 'AI Handover', 'handover', 7)
 
         self.project_tree.expandAll()
         self._syncing_nav = False
@@ -772,9 +846,10 @@ class Studio(QMainWindow):
         self.open_file.setEnabled(can_folder)
         self.refresh_action.setEnabled(self.reader is not None)
         self.update_artifact_action()
+        self.update_review_actions()
 
     def refresh_detail_tab(self, _index):
-        if self.tabs.currentWidget() in (self.artifact_page, self.feedback_page, self.pending_reviews, self.handover_page):
+        if self.tabs.currentWidget() in (self.artifact_page, self.reviews_page, self.handover_page):
             self.refresh()
 
     def copy_handover(self):
@@ -800,12 +875,17 @@ class Studio(QMainWindow):
         page = self.tabs.currentWidget()
         mapping = {
             self.workflow: ('Workflow Task', self.workflow),
-            self.pending_reviews: ('Pending Review', self.pending_reviews),
             self.artifact_page: ('Artifact', self.artifact_table),
-            self.feedback_page: ('Review Feedback', self.feedback),
             self.events: ('Activity Event', self.events),
         }
-        if page in mapping:
+        if page is self.reviews_page:
+            if self.feedback.selectedItems():
+                self._inspect_table_row('Review Feedback', self.feedback)
+                return
+            if self.pending_reviews.selectedItems():
+                self._inspect_table_row('Pending Review', self.pending_reviews)
+                return
+        elif page in mapping:
             title, table = mapping[page]
             if table.selectedItems():
                 self._inspect_table_row(title, table)
@@ -815,11 +895,34 @@ class Studio(QMainWindow):
             return
         self._update_property_editor()
 
+    def selected_pending_review(self) -> dict | None:
+        selected = self.pending_reviews.selectedItems()
+        if selected and selected[0].row() < len(self.pending_review_rows):
+            return self.pending_review_rows[selected[0].row()]
+        return None
+
+    def _on_pending_review_selected(self):
+        self.update_review_actions()
+        self._inspect_table_row('Pending Review', self.pending_reviews)
+
+    def update_review_actions(self):
+        active = bool(self.board_fresh and self.current is not None and self.process is None)
+        pending = self.selected_pending_review()
+        is_model = pending is not None and pending['review'] == 'Model QC'
+        self.add_review_comment_btn.setEnabled(active and is_model)
+        self.approve_review_btn.setEnabled(active and pending is not None)
+        self.reject_review_btn.setEnabled(active and pending is not None)
+        self.open_workbench_btn.setEnabled(active and is_model)
+        can_reply = active and self.review_thread_id is not None and bool(self.reply_input.text().strip())
+        self.reply_input.setEnabled(bool(self.board_fresh and self.review_thread_id is not None and self.process is None))
+        self.send_reply_btn.setEnabled(can_reply)
+
     def select_thread(self):
         selected = self.feedback.selectedItems()
         self.review_thread_id = int(self.feedback.item(selected[0].row(), 0).text()) if selected else None
-        if self.board_fresh and self.tabs.currentWidget() is self.feedback_page:
+        if self.board_fresh and self.tabs.currentWidget() is self.reviews_page:
             self.refresh()
+        self.update_review_actions()
         self._inspect_table_row('Review Feedback', self.feedback)
 
     def display_feedback(self, snapshot):
@@ -863,18 +966,43 @@ class Studio(QMainWindow):
             self.review_thread.setPlainText(text)
 
     def display_pending_reviews(self, reviews):
-        models = [['Model QC', row['kind'], row['model_name'], row['version'], row['version_id'], 'QC ready']
-                  for row in reviews['pending_models']]
-        decks = [['Initial state', 'deck', row['name'], None, row['id'], 'Awaiting decision']
-                 for row in reviews['pending_decks']]
-        fill_table(self.pending_reviews, models + decks, status_columns=(5,), theme=self.theme_name)
+        previous = self.selected_pending_review()
+        rows = [
+            {'review': 'Model QC', 'kind': row['kind'], 'name': row['model_name'],
+             'version': row['version'], 'core_id': row['version_id'], 'state': 'QC ready'}
+            for row in reviews['pending_models']
+        ] + [
+            {'review': 'Initial state', 'kind': 'deck', 'name': row['name'],
+             'version': None, 'core_id': row['id'], 'state': 'Awaiting decision'}
+            for row in reviews['pending_decks']
+        ]
+        self.pending_review_rows = rows
+        self.pending_reviews.blockSignals(True)
+        self.pending_reviews.clearSelection()
+        fill_table(
+            self.pending_reviews,
+            [[r['review'], r['kind'], r['name'], r['version'], r['core_id'], r['state']] for r in rows],
+            status_columns=(5,),
+            theme=self.theme_name,
+        )
+        if previous is not None:
+            key = (previous['review'], previous['kind'], previous['core_id'])
+            for idx, r in enumerate(rows):
+                if (r['review'], r['kind'], r['core_id']) == key:
+                    self.pending_reviews.selectRow(idx)
+                    break
+        self.pending_reviews.blockSignals(False)
+        self.update_review_actions()
 
     def clear_collaboration(self):
         self.review_thread_id = None
+        self.pending_review_rows = []
+        self.reply_input.clear()
         self.display_requests()
         self.display_feedback({})
         fill_table(self.pending_reviews, [], status_columns=(5,), theme=self.theme_name)
         self.handover.clear()
+        self.update_review_actions()
 
     def selected_artifact(self):
         selected = self.artifact_table.selectedItems()
@@ -1009,7 +1137,7 @@ class Studio(QMainWindow):
             page = self.tabs.currentWidget()
             if page is self.artifact_page:
                 snap = self.reader.snapshot(study_id, include_artifacts=True)
-            elif page in (self.feedback_page, self.pending_reviews, self.handover_page):
+            elif page in (self.reviews_page, self.handover_page):
                 snap = self.reader.snapshot(study_id, include_reviews=True, feedback_id=self.review_thread_id)
             else:
                 snap = self.reader.snapshot(study_id)
@@ -1166,6 +1294,215 @@ class Studio(QMainWindow):
         self.set_actions(self.current is not None)
         process.deleteLater()
         return observation
+
+    def _run_review_cli(self, program: str, args: list[str], description: str, on_success=None):
+        if not self.board_fresh or self.process is not None:
+            return
+        process = QProcess(self)
+        self.process = process
+        self.pending_review_action = (description, on_success)
+        self.set_actions(True)
+        self._log_info(f'Running ARSNT review command: {description}…')
+        process.setWorkingDirectory(str(self.connection.working_dir))
+        process.setProgram(program)
+        process.setArguments(args)
+        process.finished.connect(lambda code, status: self._review_cli_finished(process, code, status))
+        process.errorOccurred.connect(lambda error: self._review_cli_error(process, error))
+        QTimer.singleShot(30000, lambda: process.kill() if self.process is process else None)
+        process.start()
+
+    def _release_review_cli(self, process):
+        if self.process is not process:
+            return None
+        action = self.pending_review_action
+        self.pending_review_action = self.process = None
+        self.set_actions(self.current is not None)
+        process.deleteLater()
+        return action
+
+    def _review_cli_error(self, process, error):
+        if error == QProcess.FailedToStart:
+            action = self._release_review_cli(process)
+            if action is not None:
+                msg = f'ARSNT could not start: {process.errorString()}'
+                self._log_info(msg)
+                QMessageBox.warning(self, 'Review action failed', msg)
+
+    def _review_cli_finished(self, process, code, status):
+        action = self._release_review_cli(process)
+        if action is None:
+            return
+        description, on_success = action
+        stdout = bytes(process.readAllStandardOutput()).decode('utf-8', errors='replace').strip()
+        stderr = bytes(process.readAllStandardError()).decode('utf-8', errors='replace').strip()
+        if status != QProcess.NormalExit or code != 0:
+            detail = stderr or stdout or f'ARSNT exited with {code}.'
+            self._log_info(f'{description} failed: {detail}')
+            QMessageBox.warning(self, 'Review action failed', detail)
+            return
+        self._log_info(f'{description}: {stdout or "completed."}')
+        if on_success is not None:
+            on_success()
+        self.refresh()
+
+    def open_add_comment_dialog(self):
+        pending = self.selected_pending_review()
+        if not self.board_fresh or pending is None or pending['review'] != 'Model QC' or self.process is not None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Add Review Comment — {pending['kind']} {pending['name']} v{pending['version']}")
+        dialog.resize(480, 260)
+        form = QFormLayout(dialog)
+        severity_box = QComboBox(dialog)
+        severity_box.addItems(list(REVIEW_SEVERITIES))
+        item_edit = QLineEdit(dialog)
+        item_edit.setPlaceholderText("Optional target, e.g. 'PERMX layer 3' or 'Psat'")
+        comment_edit = QPlainTextEdit(dialog)
+        comment_edit.setPlaceholderText('Describe the engineering review comment…')
+        form.addRow('Severity:', severity_box)
+        form.addRow('Item:', item_edit)
+        form.addRow('Comment:', comment_edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dialog)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        self.submit_review_comment(
+            pending['kind'], pending['core_id'], comment_edit.toPlainText(),
+            item=item_edit.text(), severity=severity_box.currentText(),
+        )
+
+    def submit_review_comment(self, kind: str, version_id: int, text: str, *,
+                              item: str | None = None, severity: str = 'change'):
+        if not self.board_fresh or self.process is not None or self.reader is None:
+            return
+        try:
+            program, args = self.reader.review_comment_command(
+                kind, version_id, text, item=item, severity=severity,
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, 'Cannot post comment', str(exc))
+            return
+        if QMessageBox.question(
+            self, 'Post review comment',
+            f'Record a {severity} review comment on {kind} version ID {version_id} via ARSNT Core?'
+        ) != QMessageBox.Yes:
+            return
+        self._run_review_cli(program, args, f'Review comment on {kind} #{version_id}')
+
+    def send_thread_reply(self):
+        if not self.board_fresh or self.review_thread_id is None or self.process is not None or self.reader is None:
+            return
+        reply = self.reply_input.text().strip()
+        feedback_id = self.review_thread_id
+        try:
+            program, args = self.reader.review_reply_command(feedback_id, reply)
+        except Exception as exc:
+            QMessageBox.warning(self, 'Cannot send reply', str(exc))
+            return
+        if QMessageBox.question(
+            self, 'Send thread reply',
+            f'Record reviewer reply on feedback #{feedback_id} via ARSNT Core?'
+        ) != QMessageBox.Yes:
+            return
+        self._run_review_cli(program, args, f'Reply on feedback #{feedback_id}', on_success=self.reply_input.clear)
+
+    def open_decision_dialog(self, *, reject: bool):
+        pending = self.selected_pending_review()
+        if not self.board_fresh or pending is None or self.reader is None:
+            return
+        is_model = pending['review'] == 'Model QC'
+        action = ('reject' if reject else 'approve') if is_model else ('reject-init' if reject else 'accept-init')
+        verb = 'Reject' if reject else ('Approve' if is_model else 'Accept Initial State')
+
+        open_changes = 0
+        if is_model and self.current and 'reviews' in self.current:
+            open_changes = sum(
+                1 for row in self.current['reviews']['feedback']
+                if row['status'] == 'open' and row['severity'] == 'change'
+                and row['model_kind'] == pending['kind'] and row['version_id'] == pending['core_id']
+            )
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"{verb} — {pending['kind']} {pending['name']}")
+        dialog.resize(560, 290)
+        layout = QVBoxLayout(dialog)
+
+        info = QLabel(
+            f"Target: {pending['review']} · {pending['kind']} {pending['name']}"
+            + (f" v{pending['version']}" if pending['version'] is not None else '')
+            + f" (Core ID {pending['core_id']})\n\n"
+            'ARSNT Core enforces an interactive human terminal confirmation (TTY) for approvals and rejections. '
+            'Studio generates the verified Core CLI command without bypassing that safeguard.'
+        )
+        info.setWordWrap(True)
+        layout.addWidget(info)
+
+        if not reject and open_changes:
+            warn = QLabel(f'Warning: {open_changes} open "change" comment(s) exist on this version. '
+                          'Core blocks approval until change requests are addressed.')
+            warn.setStyleSheet('color: #9B1C1C; font-weight: 600;')
+            warn.setWordWrap(True)
+            layout.addWidget(warn)
+
+        comment_edit = QLineEdit(dialog)
+        comment_edit.setPlaceholderText('Required reason for rejection…' if reject else 'Optional review comment…')
+        form = QFormLayout()
+        form.addRow('Comment:' if not reject else 'Reason (required):', comment_edit)
+        layout.addLayout(form)
+
+        cmd_view = QPlainTextEdit(dialog)
+        cmd_view.setReadOnly(True)
+        cmd_view.setMaximumHeight(68)
+        mono = QFont('Monospace')
+        mono.setStyleHint(QFont.Monospace)
+        cmd_view.setFont(mono)
+        layout.addWidget(cmd_view)
+
+        buttons = QDialogButtonBox(dialog)
+        copy_btn = buttons.addButton('Copy terminal command', QDialogButtonBox.AcceptRole)
+        buttons.addButton(QDialogButtonBox.Close)
+        layout.addWidget(buttons)
+
+        def refresh_cmd():
+            try:
+                cmd = self.reader.review_decision_shell_command(
+                    pending['review'], pending['kind'], pending['core_id'], action,
+                    comment=comment_edit.text(),
+                )
+                cmd_view.setPlainText(cmd)
+                copy_btn.setEnabled(True)
+            except Exception as exc:
+                cmd_view.setPlainText(str(exc))
+                copy_btn.setEnabled(False)
+
+        comment_edit.textChanged.connect(refresh_cmd)
+        refresh_cmd()
+
+        def do_copy():
+            text = cmd_view.toPlainText().strip()
+            if text and copy_btn.isEnabled():
+                QApplication.clipboard().setText(text)
+                self._log_info(f'Copied human review command: {text}')
+                dialog.accept()
+
+        copy_btn.clicked.connect(do_copy)
+        buttons.rejected.connect(dialog.reject)
+        dialog.exec()
+
+    def copy_workbench_command(self):
+        pending = self.selected_pending_review()
+        if not self.board_fresh or pending is None or pending['review'] != 'Model QC' or self.reader is None:
+            return
+        try:
+            cmd = self.reader.review_workbench_shell_command(pending['kind'], pending['core_id'])
+        except Exception as exc:
+            QMessageBox.warning(self, 'Cannot build workbench command', str(exc))
+            return
+        QApplication.clipboard().setText(cmd)
+        self._log_info(f'Copied ARSNT Review Workbench command: {cmd}')
+        self.statusBar().showMessage('Copied ARSNT Review Workbench command to clipboard')
 
     def data_error(self, process, error):
         if error == QProcess.FailedToStart:
