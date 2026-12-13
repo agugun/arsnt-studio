@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .artifacts import read_catalog
+from .collaboration import TASK_ORDER, read_reviews
 
-TASK_ORDER = ('data', 'fluid', 'geo', 'res', 'well', 'deck', 'run', 'view', 'match', 'forecast')
 CORE_VERSION = '1.1.0'
 SCHEMA_VERSION = 24
 # Objects that Core v1.1.0 checks in db.pending() before deciding whether to migrate.
@@ -89,7 +89,8 @@ class StudyReader:
             check_schema(con)
             return rows(con, 'SELECT id, name, status, folder FROM studies ORDER BY id DESC')
 
-    def snapshot(self, study_id: int, *, include_artifacts: bool = False):
+    def snapshot(self, study_id: int, *, include_artifacts: bool = False, include_reviews: bool = False,
+                 feedback_id: int | None = None):
         with readonly(self.connection.database) as con:
             check_schema(con)
             study = rows(con, 'SELECT id, name, status, folder, requirement, spec_json FROM studies WHERE id=?',
@@ -99,8 +100,11 @@ class StudyReader:
             tasks = rows(con, 'SELECT id, task, status, depends_on, note, result_json '
                               'FROM study_tasks WHERE study_id=? ORDER BY id', (study_id,))
             tasks.sort(key=lambda t: TASK_ORDER.index(t['task']) if t['task'] in TASK_ORDER else len(TASK_ORDER))
-            requests = rows(con, "SELECT id, from_task, to_task, kind, message, status FROM study_requests "
-                                 "WHERE study_id=? AND status='open' ORDER BY id", (study_id,))
+            request_history = rows(con, 'SELECT id, from_task, to_task, kind, message, status, resolution, '
+                                        'created_at, resolved_at FROM study_requests WHERE study_id=? ORDER BY id',
+                                   (study_id,))
+            requests = [{key: row[key] for key in ('id', 'from_task', 'to_task', 'kind', 'message', 'status')}
+                        for row in request_history if row['status'] == 'open']
             events = rows(con, 'SELECT id, at, task, event, actor, detail FROM study_events '
                                'WHERE study_id=? ORDER BY id DESC LIMIT 100', (study_id,))
             # Keep the read projection aligned with Core v1.1.0 study status.
@@ -118,9 +122,11 @@ class StudyReader:
                 ORDER BY id
                 """, (models.get('fluid'), models.get('geo'), models.get('well')))
             snapshot = {'study': study[0], 'tasks': tasks, 'requests': requests, 'events': events,
-                        'open_feedback': feedback}
+                        'open_feedback': feedback, 'request_history': request_history}
             if include_artifacts:
                 snapshot['artifacts'] = read_catalog(con, study[0], tasks, spec)
+            if include_reviews:
+                snapshot['reviews'] = read_reviews(con, study[0], tasks, spec, feedback_id)
             return snapshot
 
     def inventory_command(self, study: str, *, raw_inbox: bool = False) -> tuple[str, list[str]]:

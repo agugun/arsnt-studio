@@ -14,22 +14,32 @@ def workspace(tmp_path):
     INSERT INTO arsnt_meta VALUES('schema_by','1.1.0');
     CREATE TABLE studies(id INTEGER PRIMARY KEY,name TEXT,status TEXT,folder TEXT,requirement TEXT,spec_json TEXT);
     CREATE TABLE study_tasks(id INTEGER PRIMARY KEY,study_id INTEGER,task TEXT,status TEXT,depends_on TEXT,note TEXT,result_json TEXT);
-    CREATE TABLE study_requests(id INTEGER PRIMARY KEY,study_id INTEGER,from_task TEXT,to_task TEXT,kind TEXT,message TEXT,status TEXT);
+    CREATE TABLE study_requests(id INTEGER PRIMARY KEY,study_id INTEGER,from_task TEXT,to_task TEXT,kind TEXT,message TEXT,
+                                status TEXT,resolution TEXT,created_at TEXT,resolved_at TEXT);
     CREATE TABLE study_events(id INTEGER PRIMARY KEY,study_id INTEGER,at TEXT,task TEXT,event TEXT,actor TEXT,detail TEXT);
     CREATE TABLE review_feedback(id INTEGER PRIMARY KEY,model_kind TEXT,model_name TEXT,version_id INTEGER,item TEXT,
-                                 comment TEXT,severity TEXT,status TEXT);
-    CREATE TABLE review_messages(id INTEGER PRIMARY KEY,feedback_id INTEGER,author_role TEXT);
+                                 comment TEXT,severity TEXT,status TEXT,reviewer TEXT,created_at TEXT,response TEXT);
+    CREATE TABLE review_messages(id INTEGER PRIMARY KEY,feedback_id INTEGER,author_role TEXT,author TEXT,body TEXT,
+                                 kind TEXT,created_at TEXT);
     INSERT INTO study_tasks VALUES(1,1,'fluid','waiting','data',NULL,NULL),(2,1,'data','ready','',NULL,NULL),(3,2,'data','done','',NULL,NULL);
-    INSERT INTO study_requests VALUES(1,1,'fluid','data','missing_data','PVT','open'),(2,1,'fluid','data','question','old','resolved');
+    INSERT INTO study_requests VALUES
+        (1,1,'fluid','data','missing_data','PVT','open',NULL,'2026-12-10',NULL),
+        (2,1,'fluid','data','question','old','resolved','Filed sample','2026-12-10','2026-12-11');
     INSERT INTO study_events VALUES(1,1,'2026-12-12','data','created','tester','fixture');
-    INSERT INTO review_feedback VALUES
+    INSERT INTO review_feedback(id,model_kind,model_name,version_id,item,comment,severity,status) VALUES
         (1,'fluid','SPE1_Oil',101,'PVT','Review PVT','question','open'),
         (2,'geo','SPE1_Geo',102,NULL,'Review grid','change','open'),
         (3,'fluid','SPE1_Oil',103,NULL,'Already answered','change','addressed'),
         (4,'fluid','OTHER_Oil',104,NULL,'Different study','note','open'),
         (5,'res','SPE1_Res',105,NULL,'Outside Core status projection','note','open'),
         (6,'well','SPE1_Wells',106,NULL,'Review wells','note','open');
-    INSERT INTO review_messages VALUES(1,1,'reviewer'),(2,1,'modeler'),(3,2,'modeler'),(4,2,'reviewer');
+    UPDATE review_feedback SET reviewer='fixture reviewer', created_at='2026-12-10';
+    UPDATE review_feedback SET response='Fixture resolution' WHERE id=3;
+    INSERT INTO review_messages VALUES
+        (1,1,'reviewer','fixture reviewer','First reply','message','2026-12-10'),
+        (2,1,'modeler','fixture modeler','Modeler replied','message','2026-12-11'),
+        (3,2,'modeler','fixture modeler','Modeler asked','message','2026-12-10'),
+        (4,2,'reviewer','fixture reviewer','Reviewer replied','message','2026-12-11');
     ''')
     spec = {'models': {'fluid': 'SPE1_Oil', 'geo': 'SPE1_Geo', 'res': 'SPE1_Res', 'well': 'SPE1_Wells'}}
     con.execute('INSERT INTO studies VALUES(1,?,?,?,?,?)', ('SPE1', 'active', str(folder), 'Test', json.dumps(spec)))
@@ -62,6 +72,7 @@ def artifact_workspace(workspace):
         CREATE TABLE hm_studies(id INTEGER PRIMARY KEY, study TEXT, deck_id INTEGER);
         CREATE TABLE hm_proposals(hm_id INTEGER, confirm_run_id INTEGER);
         CREATE TABLE scenarios(study_id INTEGER, deck_id INTEGER);
+        CREATE TABLE init_reviews(id INTEGER PRIMARY KEY,deck_id INTEGER,decision TEXT);
         INSERT INTO decks VALUES (7,'linked deck','validated',2,101,NULL,NULL,NULL),
                                  (8,'unrelated deck','validated',3,999,NULL,NULL,NULL),
                                  (9,'linked scenario','validated',NULL,NULL,NULL,NULL,NULL);
@@ -89,4 +100,18 @@ def artifact_workspace(workspace):
                     (json.dumps({'html': str(report), 'html_sha256': digest}),))
         con.execute("INSERT INTO study_events VALUES (3,1,'2026-12-12','data','reopened','tester','fixture')")
     return workspace
+
+
+@pytest.fixture
+def collaboration_workspace(artifact_workspace):
+    with sqlite3.connect(artifact_workspace.database) as con:
+        con.executescript("""
+        INSERT INTO fluid_model_versions VALUES (102,1,2,'qc_ready',NULL),(103,1,3,'draft',NULL);
+        INSERT INTO init_reviews VALUES (1,7,'rejected');
+        INSERT INTO decks VALUES (10,'SPE1','validated',NULL,NULL,NULL,NULL,NULL),
+                                 (11,'SPE1','failed',NULL,NULL,NULL,NULL,NULL),
+                                 (12,'SPE1','validated',NULL,NULL,NULL,NULL,NULL);
+        INSERT INTO init_reviews VALUES (2,12,'accepted');
+        """)
+    return artifact_workspace
 

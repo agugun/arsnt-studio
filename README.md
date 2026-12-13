@@ -5,11 +5,12 @@ Development preview 0.1.0.dev0. This supersedes the ResInsight-fork plan. Studio
 ## Features
 
 - Open an existing ARSNT `arsnt.toml` configuration and select a study.
-- Read task status, dependencies, notes, recorded results, open agent requests, open review feedback and the latest 100 events from the existing SQLite study board. The selected board refreshes every five seconds. Use **Refresh study list** to look for new studies.
+- Read task status, dependencies, notes, recorded results, and the latest 100 events from the existing SQLite study board. The selected board refreshes every five seconds. Use **Refresh study list** to look for new studies.
+- Review open and resolved agent requests, recorded feedback threads, and models and deck initial states waiting for human review.
 - Use **Data readiness** to read the loaded inventory or check the raw inbox separately. Studio displays the modeler readiness and grouped findings returned by Core. The loaded inventory also includes dataset row counts.
 - Browse the selected study directory; explicitly open supported documents or the directory in the default OS application.
 - View Core-linked model QC reports, decks, study reports and runs on the **Artifacts** tab. The catalog shows missing files and stale workflow references. Select an artifact and confirm before opening it in the default application.
-- Copy an external AI continuation prompt based on the recorded board. It is not sent to an AI provider automatically.
+- Preview and copy a continuation prompt for a configured ARSNT client. The prompt contains recorded identifiers and task states. Review comments, request messages and workspace paths stay in Studio.
 
 The database reader opens SQLite in `mode=ro`, applies `query_only`, and takes a read transaction. Studio supports schema 24 with ARSNT 1.1.0 recorded in the database metadata. Before launching either manual data check, Studio verifies the installed CLI release, workspace paths and migration markers. The raw inbox check uses Core's `data check` command, which may hold a write lock while it evaluates the inbox and rolls back its temporary database changes.
 
@@ -46,8 +47,8 @@ Adjust the config path to your workspace. ARSNT should remain on PATH for the op
 
 ## Validation status
 
-The default test suite covers the adapter and offscreen Qt behavior with synthetic fixtures. The [S04 handover](docs/handover/S04.md) records the native data checks and opt-in Core comparisons.
+The default test suite covers the adapter and offscreen Qt behavior with synthetic fixtures. The [S05 handover](docs/handover/S05.md) records native collaboration verification, and the [S04 handover](docs/handover/S04.md) covers the opt-in Core data comparisons.
 
 ## Next step
 
-Review S04 before starting S05. See [the plan](docs/PLAN.md).
+Review S05 before starting S06. See [the plan](docs/PLAN.md).

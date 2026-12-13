@@ -4,7 +4,7 @@ import sqlite3
 import sys
 from arsnt_studio.app import Studio
 from PySide6.QtCore import QProcess
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 from PySide6.QtGui import QDesktopServices
 
 
@@ -25,7 +25,7 @@ def test_disconnected_window(qtbot):
     qtbot.addWidget(window)
     window.timer.stop()
     window.show()
-    assert window.tabs.count() == 8
+    assert window.tabs.count() == 9
     assert not window.loaded_data.check.isEnabled()
     assert not window.open_folder.isEnabled()
     assert not window.copy_prompt.isEnabled()
@@ -302,3 +302,49 @@ def test_catalog_rechecks_containment_after_confirmation(qtbot, artifact_workspa
     window.open_artifact.click()
     assert warnings == ['Outside workspace scope']
     assert not opened
+
+
+def test_collaboration_displays_history_and_threads(qtbot, collaboration_workspace):
+    window = open_studio(qtbot, collaboration_workspace)
+    assert window.requests.rowCount() == 1
+    window.request_filter.setCurrentIndex(1)
+    assert window.requests.rowCount() == 2
+    assert window.requests.item(1, 5).text() == 'resolved'
+    assert window.requests.item(1, 6).text() == 'Filed sample'
+
+    window.tabs.setCurrentWidget(window.feedback_page)
+    assert window.feedback.rowCount() == 4
+    window.feedback.selectRow(0)
+    assert window.review_thread.isReadOnly()
+    assert 'Modeler replied' in window.review_thread.toPlainText()
+    window.refresh()
+    assert window.review_thread_id == 1
+    assert 'First reply' in window.review_thread.toPlainText()
+    window.feedback_filter.setCurrentIndex(1)
+    window.feedback.selectRow(2)
+    assert window.feedback.item(2, 8).text() == 'addressed'
+    assert 'Fixture resolution' in window.review_thread.toPlainText()
+    window.feedback_filter.setCurrentIndex(0)
+    assert not window.review_thread.toPlainText()
+
+    window.tabs.setCurrentWidget(window.pending_reviews)
+    assert window.pending_reviews.rowCount() == 3
+    assert [window.pending_reviews.item(i, 4).text() for i in range(3)] == ['102', '10', '9']
+
+
+def test_copy_handover_uses_review_metadata_and_rejects_stale_view(qtbot, collaboration_workspace):
+    window = open_studio(qtbot, collaboration_workspace)
+    window.tabs.setCurrentWidget(window.handover_page)
+    assert window.copy_prompt.isEnabled()
+    expected = window.handover.toPlainText()
+    assert '"version_id": 102' in expected
+    assert 'Review PVT' not in expected and 'Filed sample' not in expected
+    window.copy_prompt.click()
+    assert QApplication.clipboard().text() == expected
+
+    window.mark_stale('database unavailable')
+    QApplication.clipboard().setText('kept')
+    assert not window.copy_prompt.isEnabled()
+    assert not window.handover.toPlainText()
+    window.copy_prompt.click()
+    assert QApplication.clipboard().text() == 'kept'

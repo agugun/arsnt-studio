@@ -40,16 +40,15 @@ def _object(text):
     return value if isinstance(value, dict) else {}
 
 
-def _result(tasks, task, field):
+def task_result_id(tasks, task, field):
     value = _object(tasks.get(task, {}).get('result_json')).get(field)
     return value if type(value) is int else None
 
 
-def read_catalog(con, study, task_rows, spec) -> list[Artifact]:
-    tasks = {row['task']: row for row in task_rows}
-    deck_id = _result(tasks, 'deck', 'deck_id')
-    run_id = _result(tasks, 'run', 'run_id')
-    decks = list(con.execute("""
+def linked_decks(con, study, tasks, spec):
+    deck_id = task_result_id(tasks, 'deck', 'deck_id')
+    run_id = task_result_id(tasks, 'run', 'run_id')
+    return list(con.execute("""
         WITH linked(id) AS (
             SELECT ?
             UNION SELECT deck_id FROM runs WHERE id = ?
@@ -65,12 +64,23 @@ def read_catalog(con, study, task_rows, spec) -> list[Artifact]:
         ORDER BY d.id DESC
         """, (deck_id, run_id, study['name'], study['name'], study['id'], spec.get('deck') or study['name'])))
 
+
+def linked_model_versions(kind, tasks, decks):
+    versions = {deck[f'{kind}_version_id'] for deck in decks}
+    versions.add(task_result_id(tasks, kind, 'version_id'))
+    return versions
+
+
+def read_catalog(con, study, task_rows, spec) -> list[Artifact]:
+    tasks = {row['task']: row for row in task_rows}
+    deck_id = task_result_id(tasks, 'deck', 'deck_id')
+    run_id = task_result_id(tasks, 'run', 'run_id')
+    decks = linked_decks(con, study, tasks, spec)
     artifacts = []
     names = spec.get('models', {})
     for kind in MODEL_KINDS:
-        version = _result(tasks, kind, 'version_id')
-        versions = {deck[f'{kind}_version_id'] for deck in decks}
-        versions.add(version)
+        version = task_result_id(tasks, kind, 'version_id')
+        versions = linked_model_versions(kind, tasks, decks)
         placeholders = ','.join('?' for _ in versions)
         reports = con.execute(f"""
             SELECT v.id, v.version, v.status, m.name, f.path, f.sha256, f.size_bytes
