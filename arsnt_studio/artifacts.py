@@ -1,0 +1,152 @@
+"""Read projections and local path checks for Core v1.1.0 artifact references."""
+from __future__ import annotations
+
+import hashlib
+import json
+import stat
+from dataclasses import dataclass
+from pathlib import Path
+
+MODEL_KINDS = ('fluid', 'geo', 'res', 'well')
+ARTIFACT_TYPES = {
+    'Model QC': (('qc', 'imports'), 'qc', {'.html', '.htm', '.pdf', '.ipynb'}),
+    'Deck': (('decks',), 'deck', {'.data'}),
+    'Study report': ((), 'report', {'.html', '.docx', '.json'}),
+    'Run folder': (('runs',), 'runs', None),
+    'Run log': (('runs',), 'runs', {'.log', '.txt', '.prt'}),
+    'Run summary': (('runs',), 'runs', {'.smspec'}),
+}
+
+
+@dataclass(frozen=True)
+class Artifact:
+    kind: str
+    reference: str
+    path: str | None
+    stale: bool = False
+    sha256: str | None = None
+    size: int | None = None
+
+    @property
+    def is_directory(self) -> bool:
+        return self.kind == 'Run folder'
+
+
+def _object(text):
+    try:
+        value = json.loads(text or '{}')
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _result(tasks, task, field):
+    value = _object(tasks.get(task, {}).get('result_json')).get(field)
+    return value if type(value) is int else None
+
+
+def read_catalog(con, study, task_rows, spec) -> list[Artifact]:
+    tasks = {row['task']: row for row in task_rows}
+    deck_id = _result(tasks, 'deck', 'deck_id')
+    run_id = _result(tasks, 'run', 'run_id')
+    decks = list(con.execute("""
+        WITH linked(id) AS (
+            SELECT ?
+            UNION SELECT deck_id FROM runs WHERE id = ?
+            UNION SELECT deck_id FROM hm_studies WHERE study = ?
+            UNION SELECT r.deck_id FROM hm_proposals p JOIN hm_studies h ON h.id = p.hm_id
+                  JOIN runs r ON r.id = p.confirm_run_id WHERE h.study = ?
+            UNION SELECT deck_id FROM scenarios WHERE study_id = ?
+        )
+        SELECT d.id, d.name, d.status, d.fluid_version_id, d.geo_version_id, d.res_version_id, d.well_version_id,
+               f.path, f.sha256, f.size_bytes
+        FROM decks d LEFT JOIN files f ON f.id = d.deck_file_id
+        WHERE d.name = ? OR d.id IN (SELECT id FROM linked)
+        ORDER BY d.id DESC
+        """, (deck_id, run_id, study['name'], study['name'], study['id'], spec.get('deck') or study['name'])))
+
+    artifacts = []
+    names = spec.get('models', {})
+    for kind in MODEL_KINDS:
+        version = _result(tasks, kind, 'version_id')
+        versions = {deck[f'{kind}_version_id'] for deck in decks}
+        versions.add(version)
+        placeholders = ','.join('?' for _ in versions)
+        reports = con.execute(f"""
+            SELECT v.id, v.version, v.status, m.name, f.path, f.sha256, f.size_bytes
+            FROM {kind}_model_versions v JOIN {kind}_models m ON m.id = v.{kind}_model_id
+            LEFT JOIN files f ON f.id = v.qc_report_file_id
+            WHERE v.qc_report_file_id IS NOT NULL
+              AND (m.name = ? OR v.id IN ({placeholders}))
+            ORDER BY v.version DESC, v.id DESC
+            """, (names.get(kind), *versions))
+        for row in reports:
+            stale = row['id'] == version and tasks[kind]['status'] != 'done'
+            label = f"{kind} {row['name']} v{row['version']} (ID {row['id']}, {row['status']})"
+            artifacts.append(Artifact('Model QC', label, row['path'], stale, row['sha256'], row['size_bytes']))
+
+    for deck in decks:
+        stale = deck['id'] == deck_id and tasks['deck']['status'] != 'done'
+        label = f"Deck #{deck['id']} · {deck['name']} ({deck['status']})"
+        artifacts.append(Artifact('Deck', label, deck['path'], stale, deck['sha256'], deck['size_bytes']))
+        for run in con.execute("SELECT id, status, out_dir, log_path, smspec_path FROM runs "
+                               "WHERE deck_id = ? ORDER BY id DESC", (deck['id'],)):
+            run_stale = stale or (run['id'] == run_id and tasks['run']['status'] != 'done')
+            label = f"Run #{run['id']} · Deck #{deck['id']} ({run['status']})"
+            artifacts.append(Artifact('Run folder', label, run['out_dir'], run_stale))
+            for kind, field in (('Run log', 'log_path'), ('Run summary', 'smspec_path')):
+                if run[field]:
+                    artifacts.append(Artifact(kind, label, run[field], run_stale))
+
+    latest_activity = con.execute("SELECT MAX(id) FROM study_events WHERE study_id = ? AND event != 'report'",
+                                  (study['id'],)).fetchone()[0] or 0
+    for row in con.execute("SELECT id, at, detail FROM study_events WHERE study_id = ? AND task = 'view' "
+                           "AND event = 'report' ORDER BY id DESC", (study['id'],)):
+        detail = _object(row['detail'])
+        for format_, field in (('HTML', 'html'), ('Word', 'docx'), ('Trace', 'trace')):
+            if detail.get(field):
+                label = f"{format_} · Event #{row['id']} · {row['at']}"
+                digest = detail.get('html_sha256') if field == 'html' else None
+                artifacts.append(Artifact('Study report', label, detail[field], row['id'] < latest_activity, digest))
+    return artifacts
+
+
+def inspect_artifact(file_store: Path, study_folder: str, artifact: Artifact, *,
+                     verify_digest: bool = False) -> tuple[str, Path | None]:
+    """Resolve only in scoped local directories and return an openable path when available."""
+    if not artifact.path:
+        return 'No file recorded', None
+    if not isinstance(artifact.path, str) or '\x00' in artifact.path:
+        return 'Invalid local path', None
+    path = Path(artifact.path)
+    if not path.is_absolute():
+        return 'Invalid local path', None
+
+    central, local, suffixes = ARTIFACT_TYPES[artifact.kind]
+    try:
+        recorded_study = Path(study_folder)
+        study = recorded_study.resolve()
+        studies = file_store / 'studies'
+        allowed = [file_store / directory for directory in central]
+        if recorded_study.is_absolute() and study != studies and study.is_relative_to(studies):
+            allowed.append(study / local)
+        resolved = path.resolve()
+        if not any(resolved != root and resolved.is_relative_to(root) for root in allowed):
+            return 'Outside workspace scope', None
+        info = resolved.stat()
+        if artifact.is_directory:
+            if not stat.S_ISDIR(info.st_mode):
+                return 'Expected a directory', None
+        elif not stat.S_ISREG(info.st_mode) or resolved.suffix.lower() not in suffixes:
+            return 'Unsupported file type', None
+        if artifact.size is not None and info.st_size != artifact.size:
+            return 'File changed', None
+        if verify_digest and artifact.sha256:
+            with resolved.open('rb') as file:
+                if hashlib.file_digest(file, 'sha256').hexdigest() != artifact.sha256:
+                    return 'File changed', None
+    except (FileNotFoundError, NotADirectoryError):
+        return 'Missing', None
+    except (OSError, RuntimeError, ValueError):
+        return 'Unavailable', None
+    return ('Stale reference' if artifact.stale else 'Available'), resolved

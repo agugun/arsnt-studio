@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from hashlib import sha256
 import pytest
 from arsnt_studio.backend import Connection
 
@@ -35,4 +36,57 @@ def workspace(tmp_path):
     con.commit(); con.close()
     config=tmp_path/'arsnt.toml'; config.write_text('[paths]\ndatabase='+json.dumps(str(db))+'\nfile_store='+json.dumps(str(store)))
     return Connection.load(config)
+
+
+@pytest.fixture
+def artifact_workspace(workspace):
+    store = workspace.file_store
+    study = store / 'studies' / 'SPE1'
+    qc = store / 'qc' / 'fluid.html'
+    deck = store / 'decks' / 'SPE1.DATA'
+    run = store / 'runs' / 'run1'
+    report = study / 'report' / 'report.html'
+    for path in (qc, deck, run / 'flow.log', report):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'fixture')
+    digest = sha256(b'fixture').hexdigest()
+
+    with sqlite3.connect(workspace.database) as con:
+        con.executescript("""
+        CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT, sha256 TEXT, size_bytes INTEGER);
+        CREATE TABLE decks(id INTEGER PRIMARY KEY, name TEXT, status TEXT, deck_file_id INTEGER,
+                           fluid_version_id INTEGER, geo_version_id INTEGER, res_version_id INTEGER,
+                           well_version_id INTEGER);
+        CREATE TABLE runs(id INTEGER PRIMARY KEY, deck_id INTEGER, status TEXT, out_dir TEXT, log_path TEXT,
+                          smspec_path TEXT);
+        CREATE TABLE hm_studies(id INTEGER PRIMARY KEY, study TEXT, deck_id INTEGER);
+        CREATE TABLE hm_proposals(hm_id INTEGER, confirm_run_id INTEGER);
+        CREATE TABLE scenarios(study_id INTEGER, deck_id INTEGER);
+        INSERT INTO decks VALUES (7,'linked deck','validated',2,101,NULL,NULL,NULL),
+                                 (8,'unrelated deck','validated',3,999,NULL,NULL,NULL),
+                                 (9,'linked scenario','validated',NULL,NULL,NULL,NULL,NULL);
+        INSERT INTO scenarios VALUES (1,9);
+        UPDATE study_tasks SET status='ready',result_json='{"version_id":101}' WHERE id=1;
+        INSERT INTO study_tasks VALUES (4,1,'deck','waiting','','reopened','{"deck_id":7}'),
+                                       (5,1,'run','waiting','','reopened','{"run_id":1}');
+        """)
+        for kind in ('fluid', 'geo', 'res', 'well'):
+            con.executescript(f"""
+            CREATE TABLE {kind}_models(id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE {kind}_model_versions(id INTEGER PRIMARY KEY, {kind}_model_id INTEGER,
+                version INTEGER, status TEXT, qc_report_file_id INTEGER);
+            """)
+        con.execute("INSERT INTO fluid_models VALUES (1,'SPE1_Oil'),(2,'OTHER_Oil')")
+        con.execute("INSERT INTO fluid_model_versions VALUES (101,1,1,'approved',1),(999,2,1,'qc_ready',3)")
+        con.executemany("INSERT INTO files VALUES (?,?,?,?)", [
+            (1, str(qc), digest, 7), (2, str(deck), digest, 7), (3, str(store / 'unrelated.html'), digest, 7),
+        ])
+        con.executemany("INSERT INTO runs VALUES (?,?,?,?,?,?)", [
+            (1, 7, 'stored', str(run), str(run / 'flow.log'), str(run / 'CASE.SMSPEC')),
+            (2, 8, 'stored', str(store / 'runs' / 'other'), None, None),
+        ])
+        con.execute("INSERT INTO study_events VALUES (2,1,'2026-12-12','view','report','tester',?)",
+                    (json.dumps({'html': str(report), 'html_sha256': digest}),))
+        con.execute("INSERT INTO study_events VALUES (3,1,'2026-12-12','data','reopened','tester','fixture')")
+    return workspace
 

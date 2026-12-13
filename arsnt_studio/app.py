@@ -9,6 +9,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel, QPushButton, QComboBox,
     QVBoxLayout, QHBoxLayout, QTabWidget, QTableWidget, QTableWidgetItem, QPlainTextEdit,
     QFileDialog, QMessageBox, QTreeView, QFileSystemModel, QAbstractItemView, QHeaderView, QSplitter)
+from .artifacts import inspect_artifact
 from .backend import Connection, StudyReader, study_folder, parse_inventory
 
 
@@ -60,10 +61,24 @@ class Studio(QMainWindow):
         self.events = self.table(['At', 'Task', 'Event', 'Actor', 'Detail']); self.tabs.addTab(self.events, 'Activity')
         self.feedback = self.table(['ID', 'Modeler', 'Model', 'Version ID', 'Severity', 'Item', 'Comment', 'Waiting on'])
         self.tabs.addTab(self.feedback, 'Open review feedback')
+        self.artifact_page = QWidget()
+        artifact_layout = QVBoxLayout(self.artifact_page)
+        self.open_artifact = QPushButton('Open selected artifact…')
+        self.open_artifact.clicked.connect(self.launch_artifact)
+        artifact_layout.addWidget(self.open_artifact)
+        self.artifact_note = QLabel('Select a study to view its recorded artifacts.')
+        artifact_layout.addWidget(self.artifact_note)
+        self.artifact_table = self.table(['Type', 'Core reference', 'Availability', 'Recorded path'])
+        self.artifact_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.artifact_table.itemSelectionChanged.connect(self.update_artifact_action)
+        artifact_layout.addWidget(self.artifact_table)
+        self.catalog = []
+        self.tabs.addTab(self.artifact_page, 'Artifacts')
         self.handover = QPlainTextEdit(); self.handover.setReadOnly(True)
         hp = QWidget(); hl = QVBoxLayout(hp); hl.addWidget(QLabel('Copy this handover into an external configured ARSNT AI client. No automatic AI invocation.')); hl.addWidget(self.handover)
         self.copy_prompt = QPushButton('Copy continuation prompt'); self.copy_prompt.clicked.connect(lambda: QApplication.clipboard().setText(self.handover.toPlainText())); hl.addWidget(self.copy_prompt)
         self.tabs.addTab(hp, 'AI handover')
+        self.tabs.currentChanged.connect(self.refresh_artifact_tab)
         self.timer = QTimer(self); self.timer.timeout.connect(self.refresh); self.timer.start(5000)
         self.statusBar().showMessage('Disconnected')
         self.set_actions(False)
@@ -91,6 +106,42 @@ class Studio(QMainWindow):
         self.check.setEnabled(active and self.process is None)
         self.open_folder.setEnabled(active and self.folder is not None)
         self.open_file.setEnabled(active and self.folder is not None)
+        self.update_artifact_action()
+
+    def refresh_artifact_tab(self, _index):
+        if self.tabs.currentWidget() is self.artifact_page:
+            self.refresh()
+
+    def selected_artifact(self):
+        selected = self.artifact_table.selectedItems()
+        if selected and selected[0].row() < len(self.catalog):
+            return self.catalog[selected[0].row()]
+        return None
+
+    def update_artifact_action(self):
+        artifact = self.selected_artifact()
+        selected = self.artifact_table.selectedItems()
+        available = selected and self.artifact_table.item(selected[0].row(), 2).text() in {
+            'Available', 'Stale reference',
+        }
+        self.open_artifact.setEnabled(bool(self.board_fresh and artifact and available))
+
+    def display_artifacts(self, artifacts):
+        previous = self.selected_artifact()
+        self.artifact_table.blockSignals(True)
+        self.artifact_table.clearSelection()
+        self.catalog = artifacts
+        values = []
+        for artifact in artifacts:
+            state, _ = inspect_artifact(self.connection.file_store, self.current['study']['folder'], artifact)
+            values.append([artifact.kind, artifact.reference, state, artifact.path])
+        self.fill(self.artifact_table, values)
+        if previous in artifacts:
+            self.artifact_table.selectRow(artifacts.index(previous))
+        self.artifact_table.blockSignals(False)
+        self.artifact_note.setText('' if artifacts else 'No artifacts recorded for this study.')
+        self.artifact_note.setVisible(not artifacts)
+        self.update_artifact_action()
 
     def choose_config(self):
         filename, _ = QFileDialog.getOpenFileName(self, 'Select existing ARSNT configuration', str(Path.home()), 'TOML (*.toml)')
@@ -105,6 +156,7 @@ class Studio(QMainWindow):
             QMessageBox.warning(self, 'Connection failed', str(exc)); return
         self.connection, self.reader = conn, reader
         self.path_label.setText(str(conn.config)); self.current = None; self.board_fresh = False; self.folder = None; self.reset_inventory()
+        self.display_artifacts([])
         self.populate(studies)
 
     def populate(self, studies):
@@ -140,12 +192,18 @@ class Studio(QMainWindow):
         if study_id is None:
             self.current = None; self.board_fresh = False; self.folder = None; self.tree.setVisible(False); self.summary.setText('No studies in this workspace.')
             for t in (self.workflow, self.requests, self.events, self.feedback): self.fill(t, [])
+            self.display_artifacts([])
             self.reset_inventory(); self.handover.clear(); self.set_actions(False); return
         if self.current and self.current['study']['id'] != study_id:
             self.current = None; self.board_fresh = False; self.folder = None; self.tree.setVisible(False); self.reset_inventory()
             for t in (self.workflow, self.requests, self.events, self.feedback): self.fill(t, [])
+            self.display_artifacts([])
             self.handover.clear()
-        try: snap = self.reader.snapshot(study_id)
+        try:
+            if self.tabs.currentWidget() is self.artifact_page:
+                snap = self.reader.snapshot(study_id, include_artifacts=True)
+            else:
+                snap = self.reader.snapshot(study_id)
         except Exception as exc:
             self.mark_stale(f'refresh failed: {exc}'); return
         self.current = snap; self.board_fresh = True; st = snap['study']; tasks = snap['tasks']; req = snap['requests']
@@ -158,6 +216,8 @@ class Studio(QMainWindow):
              'Modeler' if f['waits_on_modeler'] else 'Reviewer']
             for f in snap['open_feedback']
         ])
+        if 'artifacts' in snap:
+            self.display_artifacts(snap['artifacts'])
         try:
             folder = study_folder(self.connection, st['folder'])
             if folder != self.folder or self.tree.isHidden(): self.tree.setRootIndex(self.model.setRootPath(str(folder)))
@@ -175,6 +235,38 @@ class Studio(QMainWindow):
         url = QUrl.fromLocalFile(f'{self.folder.as_posix()}/')
         if not QDesktopServices.openUrl(url):
             QMessageBox.warning(self, 'Open failed', 'Could not open the study folder.')
+
+    def launch_artifact(self):
+        artifact = self.selected_artifact()
+        if not self.board_fresh or not artifact:
+            return
+        study_id = self.current['study']['id']
+        connection = self.connection
+        state, path = inspect_artifact(connection.file_store, self.current['study']['folder'], artifact)
+        if path is None:
+            QMessageBox.warning(self, 'Cannot open artifact', state)
+            return
+        prompt = f'Open {path.name} in the default application? Only open trusted files.'
+        if artifact.stale:
+            prompt += '\nThis artifact predates a recorded workflow change.'
+        if path.suffix.lower() in {'.html', '.htm'}:
+            prompt += '\nHTML may access external resources.'
+        if QMessageBox.question(self, 'Open external artifact', prompt) != QMessageBox.Yes:
+            return
+        if (not self.board_fresh or self.connection is not connection or self.current['study']['id'] != study_id
+                or self.selected_artifact() != artifact):
+            return
+        state, verified_path = inspect_artifact(connection.file_store, self.current['study']['folder'], artifact,
+                                                verify_digest=True)
+        if verified_path is None:
+            QMessageBox.warning(self, 'Cannot open artifact', state)
+            return
+        if verified_path != path:
+            QMessageBox.warning(self, 'Cannot open artifact', 'The artifact path changed. Select it again.')
+            return
+        local_path = f'{path.as_posix()}/' if artifact.is_directory else str(path)
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(local_path)):
+            QMessageBox.warning(self, 'Cannot open artifact', 'The default application could not open the artifact.')
 
     def launch_file(self):
         index = self.tree.currentIndex()

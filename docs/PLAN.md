@@ -10,8 +10,8 @@ Python 3.11+ / PySide6 Qt Widgets, local-first, independent repository. ARSNT ag
 |---|---|---|---|
 | S00 | Bootstrap | Establish independent starter and record source baseline | Package files and documented source commit exist; no core changes |
 | S01 | Accepted in PR #15 | Real backend compatibility and GUI smoke test | Installed version recorded; Qt opens; disposable SPE1 board matches CLI; board refresh and external document opening work; no unintended DB changes |
-| S02 | Awaiting maintainer review | Stable read integration | Schema compatibility check; match study/requests/feedback and readiness to core; fixtures plus real test; old schema fails safely |
-| S03 | Proposed | Artifact catalog | Core-linked model QC, deck, report and run artifact references; missing/stale files labeled; paths and URLs validated; no invented artifacts |
+| S02 | Accepted in PR #16 | Stable read integration | Schema compatibility check; match study/requests/feedback and readiness to core; fixtures plus real test; old schema fails safely |
+| S03 | Awaiting maintainer review | Artifact catalog | Core-linked model QC, deck, report and run artifact references; missing/stale files labeled; paths and URLs validated; no invented artifacts |
 | S04 | Proposed | Data requirements | Loaded inventory separated from inbox check; data issues grouped by modeler; clear unknown/not checked state; no engineering rule duplication |
 | S05 | Proposed | Human–agent collaboration | Open feedback, pending review and agent requests accurately represented; handover and explicit human-only actions preserve approval checks |
 | S06 | Proposed | First read-only release | SPE1 and SPE9 smoke test; empty, invalid and locked workspace handling; version compatibility docs; GUI regression and review |
