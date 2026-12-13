@@ -2,13 +2,41 @@
 from __future__ import annotations
 import json
 import os
+import shutil
 import sqlite3
+import subprocess
 import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 TASK_ORDER = ('data', 'fluid', 'geo', 'res', 'well', 'deck', 'run', 'view', 'match', 'forecast')
+CORE_VERSION = '1.1.0'
+SCHEMA_VERSION = 24
+# Objects that Core v1.1.0 checks in db.pending() before deciding whether to migrate.
+MIGRATION_MARKERS = frozenset({
+    'runs', 'studies', 'data_sources', 'data_files', 'data_deck', 'review_feedback',
+    'data_scal', 'init_reviews', 'hm_studies', 'hm_proposals', 'study_tasks_match',
+    'review_messages', 'model_proposals', 'review_sessions', 'review_previews',
+    'model_proposals_res', 'data_contacts_eqlnum', 'data_wells_kb', 'data_tops_md',
+    'well_events_inj_phase', 'swfn', 'scenarios', 'study_tasks_forecast', 'arsnt_meta',
+})
+
+
+def check_schema(con):
+    version = con.execute('PRAGMA user_version').fetchone()[0]
+    if version != SCHEMA_VERSION:
+        raise ValueError(f'Unsupported ARSNT database schema {version}. Studio supports schema {SCHEMA_VERSION}.')
+    meta = con.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='arsnt_meta'").fetchone()
+    recorded_version = None
+    if meta:
+        row = con.execute("SELECT value FROM arsnt_meta WHERE key='schema_by'").fetchone()
+        if row:
+            recorded_version = row['value']
+    if recorded_version != CORE_VERSION:
+        raise ValueError(f'Unsupported ARSNT database version ({recorded_version or "unknown"}). '
+                         f'Studio supports databases recorded by ARSNT {CORE_VERSION}.')
+
 
 @dataclass(frozen=True)
 class Connection:
@@ -56,19 +84,63 @@ class StudyReader:
 
     def list_studies(self):
         with readonly(self.connection.database) as con:
+            check_schema(con)
             return rows(con, 'SELECT id, name, status, folder FROM studies ORDER BY id DESC')
 
     def snapshot(self, study_id: int):
         with readonly(self.connection.database) as con:
-            study = rows(con, 'SELECT * FROM studies WHERE id=?', (study_id,))
+            check_schema(con)
+            study = rows(con, 'SELECT id, name, status, folder, requirement, spec_json FROM studies WHERE id=?',
+                         (study_id,))
             if not study:
                 raise ValueError('Study no longer exists. Reconnect to refresh the list.')
-            tasks = rows(con, 'SELECT * FROM study_tasks WHERE study_id=? ORDER BY id', (study_id,))
+            tasks = rows(con, 'SELECT id, task, status, depends_on, note, result_json '
+                              'FROM study_tasks WHERE study_id=? ORDER BY id', (study_id,))
             tasks.sort(key=lambda t: TASK_ORDER.index(t['task']) if t['task'] in TASK_ORDER else len(TASK_ORDER))
-            requests = rows(con, "SELECT * FROM study_requests WHERE study_id=? AND status='open' ORDER BY id", (study_id,))
-            events = rows(con, 'SELECT * FROM study_events WHERE study_id=? ORDER BY id DESC LIMIT 100', (study_id,))
-            # Do not infer that a task is approved just because it is done.
-            return {'study': study[0], 'tasks': tasks, 'requests': requests, 'events': events}
+            requests = rows(con, "SELECT id, from_task, to_task, kind, message, status FROM study_requests "
+                                 "WHERE study_id=? AND status='open' ORDER BY id", (study_id,))
+            events = rows(con, 'SELECT id, at, task, event, actor, detail FROM study_events '
+                               'WHERE study_id=? ORDER BY id DESC LIMIT 100', (study_id,))
+            # Keep the read projection aligned with Core v1.1.0 study status.
+            models = json.loads(study[0]['spec_json']).get('models', {})
+            feedback = rows(con, """
+                SELECT id, model_kind, model_name, version_id, item, comment, severity,
+                       COALESCE((SELECT author_role FROM review_messages m
+                                 WHERE m.feedback_id = f.id ORDER BY m.id DESC LIMIT 1),
+                                'reviewer') = 'reviewer' AS waits_on_modeler
+                FROM review_feedback f
+                WHERE status = 'open' AND ((model_kind = 'fluid' AND model_name = ?)
+                                       OR (model_kind = 'geo' AND model_name = ?)
+                                       OR (model_kind = 'well' AND model_name = ?))
+                ORDER BY id
+                """, (models.get('fluid'), models.get('geo'), models.get('well')))
+            return {'study': study[0], 'tasks': tasks, 'requests': requests, 'events': events,
+                    'open_feedback': feedback}
+
+    def inventory_command(self, study: str) -> tuple[str, list[str]]:
+        executable = shutil.which('arsnt')
+        if executable is None:
+            raise ValueError('ARSNT CLI was not found on PATH.')
+        executable = os.path.abspath(executable)
+        try:
+            result = subprocess.run([executable, '--version'], cwd=self.connection.working_dir,
+                                    capture_output=True, text=True, timeout=2, check=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError('Unable to check the installed ARSNT CLI version.') from exc
+        version = result.stdout.strip()
+        if version not in {f'arsnt {CORE_VERSION}', f'arsnt {CORE_VERSION} (release v{CORE_VERSION})'}:
+            raise ValueError(f'Unsupported ARSNT CLI ({version or "unknown"}). '
+                             f'Studio supports the ARSNT {CORE_VERSION} release.')
+
+        if Connection.load(self.connection.config) != self.connection:
+            raise ValueError('Workspace storage paths changed. Reopen the configuration before checking inventory.')
+        with readonly(self.connection.database) as con:
+            check_schema(con)
+            missing = MIGRATION_MARKERS - {row['name'] for row in con.execute('SELECT name FROM sqlite_schema')}
+            if missing:
+                raise ValueError('ARSNT database has pending migrations or is incomplete. '
+                                 'Studio cannot read inventory from this workspace.')
+        return executable, self.connection.inventory_args(study)
 
 
 def study_folder(connection: Connection, value: str) -> Path:
@@ -87,6 +159,16 @@ def parse_inventory(stdout: str, returncode: int) -> dict:
     if returncode not in (0, 2):
         raise ValueError(f'ARSNT exited with {returncode}.')
     data = json.loads(stdout)
-    if not isinstance(data, dict) or not isinstance(data.get('ready'), dict) or not isinstance(data.get('issues'), list) or not isinstance(data.get('datasets'), dict) or not isinstance(data.get('all_ready'), bool):
+    if (not isinstance(data, dict)
+            or not isinstance(data.get('ready'), dict)
+            or not isinstance(data.get('issues'), list)
+            or not isinstance(data.get('datasets'), dict)
+            or not isinstance(data.get('all_ready'), bool)):
+        raise ValueError('Unsupported ARSNT inventory response.')
+    if (data['all_ready'] != (returncode == 0)
+            or not all(isinstance(value, bool) for value in data['ready'].values())
+            or not all(isinstance(issue, dict) for issue in data['issues'])
+            or not all(isinstance(dataset, dict) and type(dataset.get('rows')) is int
+                       for dataset in data['datasets'].values())):
         raise ValueError('Unsupported ARSNT inventory response.')
     return data
