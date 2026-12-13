@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from .artifacts import read_catalog
+
 TASK_ORDER = ('data', 'fluid', 'geo', 'res', 'well', 'deck', 'run', 'view', 'match', 'forecast')
 CORE_VERSION = '1.1.0'
 SCHEMA_VERSION = 24
@@ -87,7 +89,7 @@ class StudyReader:
             check_schema(con)
             return rows(con, 'SELECT id, name, status, folder FROM studies ORDER BY id DESC')
 
-    def snapshot(self, study_id: int):
+    def snapshot(self, study_id: int, *, include_artifacts: bool = False):
         with readonly(self.connection.database) as con:
             check_schema(con)
             study = rows(con, 'SELECT id, name, status, folder, requirement, spec_json FROM studies WHERE id=?',
@@ -102,7 +104,8 @@ class StudyReader:
             events = rows(con, 'SELECT id, at, task, event, actor, detail FROM study_events '
                                'WHERE study_id=? ORDER BY id DESC LIMIT 100', (study_id,))
             # Keep the read projection aligned with Core v1.1.0 study status.
-            models = json.loads(study[0]['spec_json']).get('models', {})
+            spec = json.loads(study[0]['spec_json'])
+            models = spec.get('models', {})
             feedback = rows(con, """
                 SELECT id, model_kind, model_name, version_id, item, comment, severity,
                        COALESCE((SELECT author_role FROM review_messages m
@@ -114,8 +117,11 @@ class StudyReader:
                                        OR (model_kind = 'well' AND model_name = ?))
                 ORDER BY id
                 """, (models.get('fluid'), models.get('geo'), models.get('well')))
-            return {'study': study[0], 'tasks': tasks, 'requests': requests, 'events': events,
-                    'open_feedback': feedback}
+            snapshot = {'study': study[0], 'tasks': tasks, 'requests': requests, 'events': events,
+                        'open_feedback': feedback}
+            if include_artifacts:
+                snapshot['artifacts'] = read_catalog(con, study[0], tasks, spec)
+            return snapshot
 
     def inventory_command(self, study: str) -> tuple[str, list[str]]:
         executable = shutil.which('arsnt')

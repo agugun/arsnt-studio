@@ -22,7 +22,7 @@ def test_disconnected_window(qtbot):
     qtbot.addWidget(window)
     window.timer.stop()
     window.show()
-    assert window.tabs.count() == 7
+    assert window.tabs.count() == 8
     assert not window.check.isEnabled()
     assert not window.open_folder.isEnabled()
     assert not window.copy_prompt.isEnabled()
@@ -177,3 +177,58 @@ def test_inventory_refuses_board_that_became_stale_during_confirmation(qtbot, wo
     window.read_inventory()
     assert not checks
     assert window.process is None
+
+
+def test_catalog_opens_only_selected_local_artifact(qtbot, artifact_workspace, monkeypatch):
+    window = open_studio(qtbot, artifact_workspace)
+    opened = []
+    monkeypatch.setattr(QDesktopServices, 'openUrl', lambda url: opened.append(url.toLocalFile()) or True)
+    window.tabs.setCurrentWidget(window.artifact_page)
+    assert window.artifact_table.rowCount() == 7
+    assert not window.open_artifact.isEnabled()
+    window.artifact_table.selectRow(5)
+    assert not window.open_artifact.isEnabled()
+    window.artifact_table.selectRow(0)
+    assert window.open_artifact.isEnabled()
+    window.refresh()
+    assert window.selected_artifact() == window.catalog[0]
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.No)
+    window.open_artifact.click()
+    assert not opened
+
+    prompts = []
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: prompts.append(args[-1]) or QMessageBox.Yes)
+    window.open_artifact.click()
+    assert opened == [window.catalog[0].path]
+    assert 'predates a recorded workflow change' in prompts[0]
+    window.artifact_table.selectRow(3)
+    window.open_artifact.click()
+    assert opened[-1] == f'{window.catalog[3].path}/'
+
+    window.mark_stale('database unavailable')
+    assert not window.open_artifact.isEnabled()
+
+
+def test_catalog_rechecks_containment_after_confirmation(qtbot, artifact_workspace, monkeypatch, tmp_path):
+    from pathlib import Path
+
+    window = open_studio(qtbot, artifact_workspace)
+    window.tabs.setCurrentWidget(window.artifact_page)
+    window.artifact_table.selectRow(0)
+    outside = tmp_path / 'outside.html'
+    outside.write_text('fixture')
+    path = Path(window.selected_artifact().path)
+    warnings = []
+    opened = []
+
+    def confirm(*_):
+        path.unlink()
+        path.symlink_to(outside)
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(QMessageBox, 'question', confirm)
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: warnings.append(args[-1]))
+    monkeypatch.setattr(QDesktopServices, 'openUrl', opened.append)
+    window.open_artifact.click()
+    assert warnings == ['Outside workspace scope']
+    assert not opened
