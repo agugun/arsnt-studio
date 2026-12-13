@@ -69,3 +69,29 @@ def test_real_spe1_adapter_matches_cli(spe1_workspace):
         assert inventory['datasets']['deck']['rows'] == (64 if exit_code == 0 else 0)
 
     assert engineering_records() == before
+
+
+def test_real_spe1_raw_inbox_stays_separate(spe1_workspace):
+    connection = spe1_workspace
+    reader = StudyReader(connection)
+
+    def records():
+        with readonly(connection.database) as con:
+            return connection.database.read_bytes(), tuple(con.iterdump())
+
+    before = records()
+    executable, args = reader.inventory_command('Loaded', raw_inbox=True)
+    check = subprocess.run([executable, *args], cwd=connection.working_dir, capture_output=True, text=True, timeout=30)
+    assert check.returncode == 2
+    raw = parse_inventory(check.stdout, check.returncode, raw_inbox=True)
+    assert raw['ready'] == dict.fromkeys(('fluid', 'geo', 'res', 'well'), False)
+    assert {issue['modeler'] for issue in raw['issues']} == {'data', 'fluid', 'geo', 'res', 'well'}
+    assert raw['decks'] == ['SPE1CASE1.DATA']
+
+    executable, args = reader.inventory_command('Loaded')
+    show = subprocess.run([executable, *args], cwd=connection.working_dir, capture_output=True, text=True, timeout=30)
+    assert show.returncode == 0
+    inventory = parse_inventory(show.stdout, show.returncode)
+    assert inventory['ready'] == dict.fromkeys(('fluid', 'geo', 'res', 'well'), True)
+    assert inventory['datasets']['deck']['rows'] == 64
+    assert records() == before

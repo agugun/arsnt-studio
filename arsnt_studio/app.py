@@ -1,16 +1,94 @@
 from __future__ import annotations
 import argparse
-import json
 import os
 import sys
 from pathlib import Path
-from PySide6.QtCore import Qt, QTimer, QProcess, QUrl, QDir
+from PySide6.QtCore import Qt, QTimer, QProcess, QUrl, QDir, QTime
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel, QPushButton, QComboBox,
     QVBoxLayout, QHBoxLayout, QTabWidget, QTableWidget, QTableWidgetItem, QPlainTextEdit,
-    QFileDialog, QMessageBox, QTreeView, QFileSystemModel, QAbstractItemView, QHeaderView, QSplitter)
+    QFileDialog, QMessageBox, QTreeView, QFileSystemModel, QAbstractItemView, QHeaderView,
+    QTreeWidget, QTreeWidgetItem)
 from .artifacts import inspect_artifact
 from .backend import Connection, StudyReader, study_folder, parse_inventory
+
+
+def make_table(headers):
+    table = QTableWidget(0, len(headers))
+    table.setHorizontalHeaderLabels(headers)
+    table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    table.setSelectionBehavior(QAbstractItemView.SelectRows)
+    table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+    table.horizontalHeader().setStretchLastSection(True)
+    table.setAlternatingRowColors(True)
+    table.setWordWrap(True)
+    return table
+
+
+def fill_table(table, values):
+    table.setRowCount(len(values))
+    for index, row in enumerate(values):
+        for column, value in enumerate(row):
+            text = '' if value is None else str(value)
+            item = QTableWidgetItem(text)
+            item.setToolTip(text)
+            table.setItem(index, column, item)
+    table.resizeRowsToContents()
+
+
+class DataObservation(QWidget):
+    def __init__(self, *, raw_inbox: bool):
+        super().__init__()
+        self.raw_inbox = raw_inbox
+        layout = QVBoxLayout(self)
+        self.check = QPushButton('Check raw inbox…' if raw_inbox else 'Read loaded inventory…')
+        layout.addWidget(self.check)
+        self.note = QLabel()
+        self.note.setTextFormat(Qt.PlainText)
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        self.readiness = make_table(['Modeler', 'Readiness from inbox' if raw_inbox else 'Loaded-data readiness'])
+        layout.addWidget(self.readiness, 1)
+        self.findings = QTreeWidget()
+        self.findings.setHeaderLabels(['Modeler / item', 'Severity', 'Core finding'])
+        self.findings.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        layout.addWidget(self.findings, 2)
+        self.datasets = None if raw_inbox else make_table(['Dataset', 'Rows', 'Unit'])
+        if self.datasets is not None:
+            layout.addWidget(self.datasets, 1)
+        self.clear()
+
+    def clear(self, note='Not checked for this study.'):
+        self.observed = False
+        self.note.setText(note)
+        fill_table(self.readiness, [])
+        self.findings.clear()
+        if self.datasets is not None:
+            fill_table(self.datasets, [])
+
+    def show_result(self, result):
+        ready = result['ready']
+        modelers = dict.fromkeys(('fluid', 'geo', 'res', 'well', *ready))
+        labels = {True: 'Ready', False: 'Not ready', None: 'Unknown'}
+        fill_table(self.readiness, [(name, labels[ready.get(name)]) for name in modelers])
+        groups = {}
+        self.findings.clear()
+        for issue in result['issues']:
+            name = issue['modeler']
+            if name not in groups:
+                groups[name] = QTreeWidgetItem(self.findings, [name])
+            item = QTreeWidgetItem(groups[name], [issue['item'], issue['severity'], issue['message']])
+            item.setToolTip(2, issue['message'])
+        self.findings.expandAll()
+        when = QTime.currentTime().toString(Qt.ISODate)
+        if self.raw_inbox:
+            self.note.setText(f'Raw inbox checked at {when}.')
+        else:
+            self.note.setText(f'Loaded inventory read at {when}. {result.get("spoken_summary", "")}'.strip())
+            fill_table(self.datasets, [
+                (name, dataset['rows'], dataset.get('unit')) for name, dataset in result['datasets'].items()
+            ])
+        self.observed = True
 
 
 class Studio(QMainWindow):
@@ -24,7 +102,7 @@ class Studio(QMainWindow):
         self.board_fresh = False
         self.folder = None
         self.process = None
-        self.inventory_study = None
+        self.pending_observation = None
         self.config = config
         central = QWidget(); self.setCentralWidget(central)
         layout = QVBoxLayout(central)
@@ -39,15 +117,16 @@ class Studio(QMainWindow):
         self.path_label = QLabel('No workspace connected'); self.path_label.setTextFormat(Qt.PlainText); self.path_label.setTextInteractionFlags(Qt.TextSelectableByMouse); layout.addWidget(self.path_label)
         self.summary = QLabel('Select an ARSNT configuration to begin.'); self.summary.setTextFormat(Qt.PlainText); self.summary.setWordWrap(True); layout.addWidget(self.summary)
         self.tabs = QTabWidget(); layout.addWidget(self.tabs, 1)
-        self.workflow = self.table(['Task', 'State', 'Dependencies', 'Note', 'Result (recorded)']); self.tabs.addTab(self.workflow, 'Workflow')
-        self.requests = self.table(['ID', 'From task', 'To task', 'Type', 'Message']); self.tabs.addTab(self.requests, 'Agent requests')
-        data = QWidget(); dl = QVBoxLayout(data)
-        self.check = QPushButton('Read loaded data using ARSNT CLI…'); self.check.clicked.connect(self.read_inventory); dl.addWidget(self.check)
-        self.inventory_note = QLabel('Not checked. Loaded-data inventory is distinct from inbox completeness.'); self.inventory_note.setTextFormat(Qt.PlainText); self.inventory_note.setWordWrap(True); dl.addWidget(self.inventory_note)
-        self.readiness = self.table(['Modeler', 'Readiness']); dl.addWidget(self.readiness)
-        self.issues = self.table(['Modeler', 'Severity', 'Item', 'Message']); dl.addWidget(self.issues, 2)
-        self.datasets = self.table(['Dataset', 'Rows', 'Unit']); dl.addWidget(self.datasets, 1)
-        self.tabs.addTab(data, 'Data readiness')
+        self.workflow = make_table(['Task', 'State', 'Dependencies', 'Note', 'Result (recorded)']); self.tabs.addTab(self.workflow, 'Workflow')
+        self.requests = make_table(['ID', 'From task', 'To task', 'Type', 'Message']); self.tabs.addTab(self.requests, 'Agent requests')
+        self.data_tabs = QTabWidget()
+        self.loaded_data = DataObservation(raw_inbox=False)
+        self.raw_inbox = DataObservation(raw_inbox=True)
+        self.loaded_data.check.clicked.connect(lambda: self.read_data(self.loaded_data))
+        self.raw_inbox.check.clicked.connect(lambda: self.read_data(self.raw_inbox))
+        self.data_tabs.addTab(self.loaded_data, 'Loaded inventory')
+        self.data_tabs.addTab(self.raw_inbox, 'Raw inbox')
+        self.tabs.addTab(self.data_tabs, 'Data readiness')
         work = QWidget(); wl = QVBoxLayout(work)
         bar = QHBoxLayout(); wl.addLayout(bar)
         self.open_folder = QPushButton('Open study folder'); self.open_folder.clicked.connect(self.launch_folder); bar.addWidget(self.open_folder)
@@ -58,8 +137,8 @@ class Studio(QMainWindow):
         self.model.setFilter(QDir.AllDirs | QDir.Files | QDir.NoDotAndDotDot)
         self.tree = QTreeView(); self.tree.setModel(self.model); self.tree.setVisible(False); self.tree.setColumnWidth(0, 400); wl.addWidget(self.tree)
         self.tabs.addTab(work, 'Workspace & outputs')
-        self.events = self.table(['At', 'Task', 'Event', 'Actor', 'Detail']); self.tabs.addTab(self.events, 'Activity')
-        self.feedback = self.table(['ID', 'Modeler', 'Model', 'Version ID', 'Severity', 'Item', 'Comment', 'Waiting on'])
+        self.events = make_table(['At', 'Task', 'Event', 'Actor', 'Detail']); self.tabs.addTab(self.events, 'Activity')
+        self.feedback = make_table(['ID', 'Modeler', 'Model', 'Version ID', 'Severity', 'Item', 'Comment', 'Waiting on'])
         self.tabs.addTab(self.feedback, 'Open review feedback')
         self.artifact_page = QWidget()
         artifact_layout = QVBoxLayout(self.artifact_page)
@@ -68,7 +147,7 @@ class Studio(QMainWindow):
         artifact_layout.addWidget(self.open_artifact)
         self.artifact_note = QLabel('Select a study to view its recorded artifacts.')
         artifact_layout.addWidget(self.artifact_note)
-        self.artifact_table = self.table(['Type', 'Core reference', 'Availability', 'Recorded path'])
+        self.artifact_table = make_table(['Type', 'Core reference', 'Availability', 'Recorded path'])
         self.artifact_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.artifact_table.itemSelectionChanged.connect(self.update_artifact_action)
         artifact_layout.addWidget(self.artifact_table)
@@ -84,26 +163,11 @@ class Studio(QMainWindow):
         self.set_actions(False)
         if config: QTimer.singleShot(0, lambda: self.connect_config(config))
 
-    @staticmethod
-    def table(headers):
-        t = QTableWidget(0, len(headers)); t.setHorizontalHeaderLabels(headers)
-        t.setEditTriggers(QAbstractItemView.NoEditTriggers); t.setSelectionBehavior(QAbstractItemView.SelectRows)
-        t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents); t.horizontalHeader().setStretchLastSection(True)
-        t.setAlternatingRowColors(True); t.setWordWrap(True); return t
-
-    @staticmethod
-    def fill(table, values):
-        table.setRowCount(len(values))
-        for i, row in enumerate(values):
-            for j, val in enumerate(row):
-                s = '' if val is None else str(val)
-                item = QTableWidgetItem(s); item.setToolTip(s); table.setItem(i, j, item)
-        table.resizeRowsToContents()
-
     def set_actions(self, active):
         active = active and self.board_fresh
         self.copy_prompt.setEnabled(active)
-        self.check.setEnabled(active and self.process is None)
+        for observation in (self.loaded_data, self.raw_inbox):
+            observation.check.setEnabled(active and self.process is None)
         self.open_folder.setEnabled(active and self.folder is not None)
         self.open_file.setEnabled(active and self.folder is not None)
         self.update_artifact_action()
@@ -135,7 +199,7 @@ class Studio(QMainWindow):
         for artifact in artifacts:
             state, _ = inspect_artifact(self.connection.file_store, self.current['study']['folder'], artifact)
             values.append([artifact.kind, artifact.reference, state, artifact.path])
-        self.fill(self.artifact_table, values)
+        fill_table(self.artifact_table, values)
         if previous in artifacts:
             self.artifact_table.selectRow(artifacts.index(previous))
         self.artifact_table.blockSignals(False)
@@ -149,13 +213,13 @@ class Studio(QMainWindow):
 
     def connect_config(self, config):
         if self.process is not None:
-            QMessageBox.warning(self, 'CLI active', 'Finish the active inventory check before switching workspace.'); return
+            QMessageBox.warning(self, 'CLI active', 'Finish the active data check before switching workspace.'); return
         try:
             conn = Connection.load(Path(config)); reader = StudyReader(conn); studies = reader.list_studies()
         except Exception as exc:
             QMessageBox.warning(self, 'Connection failed', str(exc)); return
         self.connection, self.reader = conn, reader
-        self.path_label.setText(str(conn.config)); self.current = None; self.board_fresh = False; self.folder = None; self.reset_inventory()
+        self.path_label.setText(str(conn.config)); self.current = None; self.board_fresh = False; self.folder = None; self.reset_observations()
         self.display_artifacts([])
         self.populate(studies)
 
@@ -172,17 +236,19 @@ class Studio(QMainWindow):
         except Exception as exc:
             self.mark_stale(f'list refresh failed: {exc}')
 
-    def reset_inventory(self):
-        for t in (self.readiness, self.issues, self.datasets): self.fill(t, [])
-        self.inventory_note.setText('Not checked for this study. Loaded data only, not inbox completeness.')
+    def reset_observations(self):
+        self.pending_observation = None
+        self.loaded_data.clear()
+        self.raw_inbox.clear()
 
     def mark_stale(self, reason):
         self.board_fresh = False
         self.statusBar().showMessage(f'STALE — {reason}')
         self.summary.setText('STALE — refresh failed. The last recorded board is not current.')
-        if self.readiness.rowCount() or self.issues.rowCount() or self.datasets.rowCount():
-            self.reset_inventory()
-            self.inventory_note.setText('Inventory cleared because the study board is stale. Recheck after it refreshes.')
+        for observation in (self.loaded_data, self.raw_inbox):
+            if observation.observed or observation is self.pending_observation:
+                observation.clear('Unknown. The study board became stale. Recheck after it refreshes.')
+        self.pending_observation = None
         self.handover.clear()
         self.set_actions(False)
 
@@ -191,12 +257,12 @@ class Studio(QMainWindow):
         study_id = self.selector.currentData()
         if study_id is None:
             self.current = None; self.board_fresh = False; self.folder = None; self.tree.setVisible(False); self.summary.setText('No studies in this workspace.')
-            for t in (self.workflow, self.requests, self.events, self.feedback): self.fill(t, [])
+            for t in (self.workflow, self.requests, self.events, self.feedback): fill_table(t, [])
             self.display_artifacts([])
-            self.reset_inventory(); self.handover.clear(); self.set_actions(False); return
+            self.reset_observations(); self.handover.clear(); self.set_actions(False); return
         if self.current and self.current['study']['id'] != study_id:
-            self.current = None; self.board_fresh = False; self.folder = None; self.tree.setVisible(False); self.reset_inventory()
-            for t in (self.workflow, self.requests, self.events, self.feedback): self.fill(t, [])
+            self.current = None; self.board_fresh = False; self.folder = None; self.tree.setVisible(False); self.reset_observations()
+            for t in (self.workflow, self.requests, self.events, self.feedback): fill_table(t, [])
             self.display_artifacts([])
             self.handover.clear()
         try:
@@ -208,10 +274,10 @@ class Studio(QMainWindow):
             self.mark_stale(f'refresh failed: {exc}'); return
         self.current = snap; self.board_fresh = True; st = snap['study']; tasks = snap['tasks']; req = snap['requests']
         self.summary.setText(f"{st['name']}  |  {st['status']}  |  {sum(t['status']=='done' for t in tasks)} / {len(tasks)} recorded tasks done  |  {len(req)} open requests\n{st.get('requirement','')}")
-        self.fill(self.workflow, [[t['task'],t['status'],t.get('depends_on'),t.get('note'),t.get('result_json')] for t in tasks])
-        self.fill(self.requests, [[r['id'],r['from_task'],r['to_task'],r['kind'],r['message']] for r in req])
-        self.fill(self.events, [[e['at'],e['task'],e['event'],e['actor'],e['detail']] for e in snap['events']])
-        self.fill(self.feedback, [
+        fill_table(self.workflow, [[t['task'],t['status'],t.get('depends_on'),t.get('note'),t.get('result_json')] for t in tasks])
+        fill_table(self.requests, [[r['id'],r['from_task'],r['to_task'],r['kind'],r['message']] for r in req])
+        fill_table(self.events, [[e['at'],e['task'],e['event'],e['actor'],e['detail']] for e in snap['events']])
+        fill_table(self.feedback, [
             [f['id'], f['model_kind'], f['model_name'], f['version_id'], f['severity'], f['item'], f['comment'],
              'Modeler' if f['waits_on_modeler'] else 'Reviewer']
             for f in snap['open_feedback']
@@ -279,50 +345,68 @@ class Studio(QMainWindow):
                 if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))): raise ValueError('Default application failed to open the file.')
         except Exception as exc: QMessageBox.warning(self,'Cannot open',str(exc))
 
-    def read_inventory(self):
-        if not self.board_fresh or not self.current or self.process is not None: return
-        if QMessageBox.question(self, 'Run ARSNT CLI',
-                                'Read the loaded-data inventory using the installed ARSNT CLI?') != QMessageBox.Yes:
+    def read_data(self, observation):
+        if not self.board_fresh or self.process is not None:
             return
-        if not self.board_fresh:
+        connection = self.connection
+        study_id = self.current['study']['id']
+        if observation.raw_inbox:
+            prompt = ('Check the study’s raw inbox using ARSNT? Core rolls back the check and may hold '
+                      'a database write lock while it runs.')
+        else:
+            prompt = 'Read the loaded-data inventory using the installed ARSNT CLI?'
+        if QMessageBox.question(self, 'Run ARSNT CLI', prompt) != QMessageBox.Yes:
+            return
+        if (not self.board_fresh or self.process is not None or self.connection is not connection
+                or self.current['study']['id'] != study_id):
             return
         try:
-            program, args = self.reader.inventory_command(self.current['study']['name'])
+            program, args = self.reader.inventory_command(self.current['study']['name'],
+                                                          raw_inbox=observation.raw_inbox)
         except Exception as exc:
-            self.reset_inventory()
-            self.inventory_note.setText(f'Inventory unavailable: {exc}')
+            observation.clear(f'Unknown. {exc}')
             return
-        self.reset_inventory(); self.inventory_study = self.current['study']['id']; self.check.setEnabled(False)
-        self.inventory_note.setText('Reading loaded data…')
-        p = QProcess(self); self.process = p; p.setWorkingDirectory(str(self.connection.working_dir)); p.setProgram(program); p.setArguments(args)
-        p.finished.connect(self.inventory_finished); p.errorOccurred.connect(self.inventory_error)
-        QTimer.singleShot(60000, lambda: p.kill() if self.process is p else None); p.start()
+        observation.clear('Checking raw inbox…' if observation.raw_inbox else 'Reading loaded inventory…')
+        process = QProcess(self)
+        self.process = process
+        self.pending_observation = observation
+        self.set_actions(True)
+        process.setWorkingDirectory(str(self.connection.working_dir))
+        process.setProgram(program)
+        process.setArguments(args)
+        process.finished.connect(lambda code, status: self.data_finished(process, code, status))
+        process.errorOccurred.connect(lambda error: self.data_error(process, error))
+        QTimer.singleShot(60000, lambda: process.kill() if self.process is process else None)
+        process.start()
 
-    def inventory_error(self, _):
-        p = self.process
-        if p and p.state() == QProcess.NotRunning:
-            if self.current and self.current['study']['id'] == self.inventory_study:
-                self.inventory_note.setText('CLI failed: '+p.errorString())
-            self.process = None; self.set_actions(self.current is not None); p.deleteLater()
+    def release_observation(self, process):
+        if self.process is not process:
+            return None
+        observation = self.pending_observation
+        self.pending_observation = self.process = None
+        self.set_actions(self.current is not None)
+        process.deleteLater()
+        return observation
 
-    def inventory_finished(self, code, status):
-        p = self.process
-        if p is None: return
-        self.process = None; self.set_actions(self.current is not None)
-        same_study = self.current is not None and self.current['study']['id'] == self.inventory_study
-        if same_study and not self.board_fresh:
-            self.inventory_note.setText('Inventory unavailable: the study board became stale. Retry after it refreshes.')
-        elif same_study:
-            try:
-                if status != QProcess.NormalExit: raise ValueError('CLI terminated or timed out.')
-                result = parse_inventory(bytes(p.readAllStandardOutput()).decode('utf-8'), code)
-                self.inventory_note.setText('Loaded-data snapshot (manual refresh): '+str(result.get('spoken_summary','')))
-                self.fill(self.readiness, [[k,'Ready' if v is True else 'Not ready' if v is False else str(v)] for k,v in result['ready'].items()])
-                self.fill(self.issues, [[i.get(k) for k in ('modeler','severity','item','message')] for i in result['issues']])
-                self.fill(self.datasets, [[k,d.get('rows'),d.get('unit')] for k,d in result['datasets'].items()])
-            except Exception as exc:
-                self.inventory_note.setText(f'Inventory unavailable: {exc}\n'+bytes(p.readAllStandardError()).decode('utf-8',errors='replace')[:1000])
-        p.deleteLater()
+    def data_error(self, process, error):
+        if error == QProcess.FailedToStart:
+            observation = self.release_observation(process)
+            if observation is not None:
+                observation.clear(f'Unknown. ARSNT could not start: {process.errorString()}')
+
+    def data_finished(self, process, code, status):
+        observation = self.release_observation(process)
+        if observation is None:
+            return
+        try:
+            if status != QProcess.NormalExit:
+                raise ValueError('ARSNT terminated or timed out.')
+            stdout = bytes(process.readAllStandardOutput()).decode('utf-8')
+            result = parse_inventory(stdout, code, raw_inbox=observation.raw_inbox)
+            observation.show_result(result)
+        except Exception as exc:
+            detail = bytes(process.readAllStandardError()).decode('utf-8', errors='replace')[:1000].strip()
+            observation.clear(f'Unknown. {exc}\n{detail}'.strip())
 
 
 def main():

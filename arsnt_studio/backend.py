@@ -60,10 +60,10 @@ class Connection:
             raise ValueError('Database or file store does not exist; verify the ARSNT workspace.')
         return cls(config, db.resolve(), store.resolve(), config.parent)
 
-    def inventory_args(self, study: str) -> list[str]:
+    def inventory_args(self, study: str, *, raw_inbox: bool = False) -> list[str]:
         if not study or study.startswith('-'):
             raise ValueError('Unsupported study name for CLI invocation.')
-        return ['--config', str(self.config), 'data', 'show', study, '--json']
+        return ['--config', str(self.config), 'data', 'check' if raw_inbox else 'show', study, '--json']
 
 @contextmanager
 def readonly(path: Path):
@@ -123,7 +123,7 @@ class StudyReader:
                 snapshot['artifacts'] = read_catalog(con, study[0], tasks, spec)
             return snapshot
 
-    def inventory_command(self, study: str) -> tuple[str, list[str]]:
+    def inventory_command(self, study: str, *, raw_inbox: bool = False) -> tuple[str, list[str]]:
         executable = shutil.which('arsnt')
         if executable is None:
             raise ValueError('ARSNT CLI was not found on PATH.')
@@ -146,7 +146,14 @@ class StudyReader:
             if missing:
                 raise ValueError('ARSNT database has pending migrations or is incomplete. '
                                  'Studio cannot read inventory from this workspace.')
-        return executable, self.connection.inventory_args(study)
+            if raw_inbox:
+                row = con.execute('SELECT folder FROM studies WHERE name = ?', (study,)).fetchone()
+                if row is None:
+                    raise ValueError('Study no longer exists. Refresh the study list.')
+                folder = study_folder(self.connection, row['folder'])
+                if not (folder / 'inbox').is_dir():
+                    raise ValueError('The study inbox is unavailable.')
+        return executable, self.connection.inventory_args(study, raw_inbox=raw_inbox)
 
 
 def study_folder(connection: Connection, value: str) -> Path:
@@ -160,7 +167,7 @@ def study_folder(connection: Connection, value: str) -> Path:
     return path
 
 
-def parse_inventory(stdout: str, returncode: int) -> dict:
+def parse_inventory(stdout: str, returncode: int, *, raw_inbox: bool = False) -> dict:
     """ARSNT returns 2 for an incomplete inventory, which is a valid result."""
     if returncode not in (0, 2):
         raise ValueError(f'ARSNT exited with {returncode}.')
@@ -173,8 +180,13 @@ def parse_inventory(stdout: str, returncode: int) -> dict:
         raise ValueError('Unsupported ARSNT inventory response.')
     if (data['all_ready'] != (returncode == 0)
             or not all(isinstance(value, bool) for value in data['ready'].values())
-            or not all(isinstance(issue, dict) for issue in data['issues'])
+            or not all(isinstance(issue, dict) and all(isinstance(issue.get(field), str)
+                      for field in ('modeler', 'severity', 'item', 'message')) for issue in data['issues'])
             or not all(isinstance(dataset, dict) and type(dataset.get('rows')) is int
                        for dataset in data['datasets'].values())):
         raise ValueError('Unsupported ARSNT inventory response.')
+    if raw_inbox and data.get('loaded') is not False:
+        raise ValueError('ARSNT did not identify this response as an inbox check.')
+    if not raw_inbox and 'loaded' in data:
+        raise ValueError('ARSNT did not return a loaded inventory response.')
     return data
