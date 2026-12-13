@@ -99,13 +99,48 @@ def test_stale_board_disables_actions_and_recovers(qtbot, workspace, monkeypatch
 
 
 def test_empty_workspace(qtbot, workspace):
+    window = open_studio(qtbot, workspace)
     with sqlite3.connect(workspace.database) as con:
         con.execute('DELETE FROM studies')
-    window = open_studio(qtbot, workspace)
+    window.reload()
     assert window.selector.count() == 0
     assert window.workflow.rowCount() == 0
+    assert window.statusBar().currentMessage() == 'Connected — no studies'
     assert not window.copy_prompt.isEnabled()
     assert not window.open_folder.isEnabled()
+
+
+def test_invalid_database_leaves_studio_disconnected(qtbot, workspace, monkeypatch):
+    invalid = b'not a database'
+    workspace.database.write_bytes(invalid)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: warnings.append(args[1:]))
+    window = open_studio(qtbot, workspace)
+    assert warnings and warnings[0][0] == 'Connection failed'
+    assert 'not a database' in warnings[0][1]
+    assert window.reader is None
+    assert not window.copy_prompt.isEnabled()
+    assert workspace.database.read_bytes() == invalid
+
+
+def test_sqlite_exclusive_lock_stales_board_then_recovers(qtbot, workspace):
+    window = open_studio(qtbot, workspace)
+    before = workspace.database.read_bytes()
+    lock = sqlite3.connect(workspace.database, isolation_level=None)
+    try:
+        lock.execute('BEGIN EXCLUSIVE')
+        window.refresh()
+        assert 'database is locked' in window.statusBar().currentMessage()
+        assert not window.board_fresh
+        assert not window.loaded_data.check.isEnabled()
+        assert not window.raw_inbox.check.isEnabled()
+        assert not window.handover.toPlainText()
+    finally:
+        lock.close()
+    window.refresh()
+    assert window.board_fresh
+    assert window.copy_prompt.isEnabled()
+    assert workspace.database.read_bytes() == before
 
 
 def test_inventory_finishing_while_board_is_stale(qtbot, workspace, monkeypatch):

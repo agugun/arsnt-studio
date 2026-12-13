@@ -1,0 +1,2 @@
+include docs/COMPATIBILITY.md
+include tests/conftest.py
