@@ -25,7 +25,7 @@ def test_disconnected_window(qtbot):
     qtbot.addWidget(window)
     window.timer.stop()
     window.show()
-    assert window.tabs.count() == 9
+    assert window.tabs.count() == 10          # with the workflow graph (#29)
     assert not window.loaded_data.check.isEnabled()
     assert not window.open_folder.isEnabled()
     assert not window.copy_prompt.isEnabled()
