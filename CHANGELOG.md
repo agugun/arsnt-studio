@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ResInsight no longer exits at once when Studio runs with `QT_QPA_PLATFORM` set (`wayland`, `offscreen`): Studio leaves the variable out of Core's launch, so Core's default (`xcb`) applies (#64).
 - After Codex's review of #45: Studio sends nothing to, and starts no session of, an AI client whose own config registers Core's reviewer server (`opm-reviewer` or `--profile reviewer`), naming the file; evidence is checked again after the confirmation question; the recheck also catches a changed task note, a resubmitted QC report and a stale-reference artifact; switching workspace clears the question; plot pins keep Core's values; two terminals of the client in the workspace are refused rather than guessed; the prompt names the config; and the preview reaches the client untrimmed (#59).
 - After Codex's review of #44, a ResInsight launch is checked again more strictly: from the board, the run, deck or geo version must still be the one Core records; a run counts for a study only if the study records it or it is on the study's own deck and no other study records it (catalog too); a run folder or deck file resolving outside the workspace opens nothing; a Windows (WSL) launch gets a final status; and an exited, unreaped viewer process counts as exited (#58).
 - After Codex's review of #55: a Core refusal that carries only `spoken_summary` shows it rather than raw JSON, the log keeps both of a failed command's output streams, and a `--config` path with an unknown `~user` is reported as not found rather than failing at startup (#57).

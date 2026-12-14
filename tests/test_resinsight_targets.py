@@ -285,3 +285,18 @@ def test_the_deck_target_is_opened_by_its_id(qtbot, studio):
     qtbot.waitUntil(lambda: w.viewer_process is None, timeout=5000)
     assert studio.calls == [{'deck_id': 7}]
     qtbot.waitUntil(lambda: 'ResInsight is running (process' in info(w), timeout=3000)   # its check, before teardown
+
+
+def test_resinsight_does_not_inherit_studios_qt_platform(qtbot, studio, monkeypatch, tmp_path):
+    """Studio on Wayland (or offscreen, as here) must not hand ResInsight a platform plugin it lacks (#64)."""
+    monkeypatch.setenv('QT_QPA_PLATFORM', 'wayland')
+    monkeypatch.setenv('ARSNT_TEST_MARKER', 'kept')
+    seen = tmp_path / 'env.json'
+    w = studio.window
+    reply = json.dumps({'ok': False, 'spoken_summary': 'stand-in'})
+    script = (f'import json, os; open({str(seen)!r}, "w").write(json.dumps('
+              f'[os.environ.get("QT_QPA_PLATFORM"), os.environ.get("ARSNT_TEST_MARKER")])); print({reply!r})')
+    w.reader.resinsight_command = lambda **kw: (sys.executable, ['-c', script])
+    w.resinsight_run_action.trigger()
+    qtbot.waitUntil(lambda: w.viewer_process is None, timeout=5000)
+    assert json.loads(seen.read_text()) == [None, 'kept']       # the rest of the environment is passed on

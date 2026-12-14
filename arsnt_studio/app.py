@@ -5,7 +5,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from PySide6.QtCore import Qt, QTimer, QProcess, QUrl, QDir, QTime, QSize
+from PySide6.QtCore import Qt, QTimer, QProcess, QProcessEnvironment, QUrl, QDir, QTime, QSize
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QComboBox, QCheckBox,
@@ -2439,6 +2439,7 @@ class Studio(QMainWindow):
         self.update_resinsight_actions()
         self.update_artifact_action()
         process.setWorkingDirectory(str(self.connection.working_dir))
+        process.setProcessEnvironment(viewer_environment())
         process.setProgram(program)
         process.setArguments(args)
         process.finished.connect(lambda code, status: self._viewer_finished(process, code, status, desc))
@@ -2810,6 +2811,15 @@ def _exited_unreaped(pid: int) -> bool:
     except OSError:
         return False
     return stat[stat.rfind(')') + 2:].startswith('Z')
+
+
+def viewer_environment() -> QProcessEnvironment:
+    """Studio's environment for Core's ResInsight launch, without QT_QPA_PLATFORM (#64). ResInsight inherits it
+    through Core, and its Linux build has only the xcb plugin: Studio's own wayland or offscreen would stop it at
+    once. Without it, Core's own default (xcb) applies."""
+    env = QProcessEnvironment.systemEnvironment()
+    env.remove('QT_QPA_PLATFORM')
+    return env
 
 
 def start_detached(program: str, args: list[str], working_dir: str) -> bool:
