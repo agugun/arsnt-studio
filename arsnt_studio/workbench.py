@@ -944,10 +944,13 @@ class NativeQCWorkbench(QWidget):
         except ReviewClientError:
             return
         if 'anchor' in res:
-            label = res.get('label') or res.get('describe') or str(res['anchor'])
+            describe = res.get('describe')
+            label = res.get('label') or (describe if isinstance(describe, str) else '') or str(res['anchor'])
             self._set_anchor(res['anchor'], label)
             self._pinned = {'label': label, 'anchor': res['anchor'], 'figure': self.view_combo.currentText(),
                             'source': 'ARSNT review workbench (Core locate)'}
+            if describe and describe != label:
+                self._pinned['values'] = describe        # Core's values for the point, kept with its label (#59)
 
     def _on_canvas_hover(self, text: str):
         if text:

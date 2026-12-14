@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 from .ai_dispatch import (
     AIClientInfo, build_headless_command, build_interactive_command,
     build_reusable_terminal_launch, build_sign_in_command, build_sign_in_launch, build_tmux_attach_launch,
-    console_failure_recovery, detect_clients, find_existing_tmux_pane, send_prompt_to_tmux_pane, TmuxPaneUnsafe, terminal_state,
+    console_failure_recovery, detect_clients, find_existing_tmux_pane, reviewer_server_config, send_prompt_to_tmux_pane, TmuxPaneUnsafe, terminal_state,
 )
 from .artifacts import MODEL_KINDS, inspect_artifact
 from .backend import (Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory,
@@ -793,6 +793,7 @@ class Studio(QMainWindow):
         try:
             text = ev.compose(self.evidence_request.currentData(), self.evidence_question.text(), items,
                               workspace=str(self.connection.working_dir) if self.connection else '',
+                              config=str(self.connection.config) if self.connection else '',
                               stamp=QTime.currentTime().toString(Qt.ISODate))
         except ValueError as exc:
             self.evidence_hint.setText(str(exc))
@@ -809,6 +810,9 @@ class Studio(QMainWindow):
             return 'The board is stale: refresh it first.'
         if client is None:
             return 'No local AI client is available.'
+        reviewer = self._reviewer_blocker(client)
+        if reviewer:
+            return reviewer
         if not self._can_send_to_ai():
             return 'An AI console turn is still running.'
         if not self._checked_evidence():
@@ -853,29 +857,36 @@ class Studio(QMainWindow):
         for btn in self.evidence_add_buttons.values():
             btn.setEnabled(has_board)
 
+    def _evidence_still_current(self, items) -> bool:
+        """Read the study again and compare each item with it: nothing goes out that the database no longer says.
+        Warns and returns False when something changed."""
+        study_id = items[0].study_id
+        try:
+            fresh = self.reader.snapshot(study_id, include_artifacts=True, include_reviews=True)
+        except Exception as exc:
+            QMessageBox.warning(self, 'Not sent', f'Could not read the study again: {exc}')
+            return False
+        if self.current is None or self.current['study']['id'] != study_id:
+            QMessageBox.warning(self, 'Not sent', 'The selected study changed. Nothing was sent.')
+            return False
+        problems = {item.key: why for item in items if (why := ev.recheck(item, fresh))}
+        if problems:
+            self.evidence_stale.update(problems)
+            self._show_evidence_list()
+            self.update_evidence_controls()
+            QMessageBox.warning(self, 'Not sent', 'Nothing was sent: some evidence is no longer current.\n\n'
+                                + '\n'.join(f'• {why}' for why in problems.values())
+                                + '\n\nRemove or re-add it, then build the preview again.')
+            return False
+        return True
+
     def send_evidence(self):
         blocker = self._evidence_send_blocker()
         if blocker:
             QMessageBox.warning(self, 'Not sent', blocker)
             return
         items = self._checked_evidence()
-        study_id = items[0].study_id
-        # Read the study again: nothing goes out that the database no longer says
-        try:
-            fresh = self.reader.snapshot(study_id, include_artifacts=True, include_reviews=True)
-        except Exception as exc:
-            QMessageBox.warning(self, 'Not sent', f'Could not read the study again: {exc}')
-            return
-        if self.current is None or self.current['study']['id'] != study_id:
-            QMessageBox.warning(self, 'Not sent', 'The selected study changed. Nothing was sent.')
-            return
-        problems = {item.key: why for item in items if (why := ev.recheck(item, fresh))}
-        if problems:
-            self.evidence_stale.update(problems)
-            self._show_evidence_list()
-            QMessageBox.warning(self, 'Not sent', 'Nothing was sent: some evidence is no longer current.\n\n'
-                                + '\n'.join(f'• {why}' for why in problems.values())
-                                + '\n\nRemove or re-add it, then build the preview again.')
+        if not self._evidence_still_current(items):
             return
         client = self.selected_ai_client()
         text = self.evidence_preview.toPlainText()
@@ -885,6 +896,15 @@ class Studio(QMainWindow):
                 f'via {self.ai_mode_combo.currentText()}?\n\nThe client runs under its own identity and the '
                 f'workspace permissions; human review decisions stay with you.') != QMessageBox.Yes:
             self._log_info('Evidence not sent: cancelled.')
+            return
+        # The question stayed open as long as the engineer liked: check everything again (#59)
+        blocker = self._evidence_send_blocker()
+        if blocker or self.selected_ai_client() is not client or self._checked_evidence() != items \
+                or self.evidence_preview.toPlainText() != text:
+            QMessageBox.warning(self, 'Not sent', 'Nothing was sent: '
+                                + (blocker or 'the client, the evidence or the preview changed while you decided.'))
+            return
+        if not self._evidence_still_current(items):
             return
         label = 'evidence: ' + '; '.join(item.label for item in items)
         self._log_info(f'Sending {len(items)} piece(s) of evidence to {client.label}: '
@@ -1723,6 +1743,7 @@ class Studio(QMainWindow):
             return
         self.connection, self.reader = conn, reader
         self.clear_evidence()          # evidence from another workspace never carries over
+        self.evidence_question.clear()  # nor does the question asked about it (#59)
         self._show_sign_in(None)       # nor does an offer to sign in
         self.path_label.setText(str(conn.config))
         self.current = None
@@ -2517,6 +2538,17 @@ class Studio(QMainWindow):
         data = self.ai_client_combo.currentData()
         return data if isinstance(data, AIClientInfo) else None
 
+    def _reviewer_blocker(self, client: AIClientInfo) -> str | None:
+        """Core's reviewer server in a config the client reads here: Studio sends nothing to it and starts none (#59)."""
+        return reviewer_server_config(client.key, self.connection.working_dir if self.connection else None)
+
+    def _refuse_for_reviewer(self, client: AIClientInfo, title: str) -> bool:
+        why = self._reviewer_blocker(client)
+        if why:
+            QMessageBox.warning(self, title, why)
+            self._log_info(f'Not sent to {client.label}: {why}')
+        return bool(why)
+
     def selected_ai_mode(self) -> str:
         mode = self.ai_mode_combo.currentData()
         return mode if mode in ('terminal', 'console') else 'terminal'
@@ -2551,6 +2583,9 @@ class Studio(QMainWindow):
             self.send_prompt_to_ai(self.handover.toPlainText(), label='study handover')
 
     def send_prompt_to_ai(self, prompt: str, *, label: str, confirmed: bool = False):
+        client = self.selected_ai_client()
+        if client is not None and self._refuse_for_reviewer(client, 'Not sent to the AI client'):
+            return
         if self.selected_ai_mode() == 'terminal':
             self.open_prompt_in_terminal(prompt, label=label)
             return
@@ -2674,7 +2709,7 @@ class Studio(QMainWindow):
             self._show_sign_in(None)        # offered for another workspace: never opens this one
             return
         client = next((c for c in self.ai_clients if c.key == offered[0]), None)
-        if client is None:
+        if client is None or self._refuse_for_reviewer(client, 'Not opened'):
             return
         working_dir = self.connection.working_dir
         try:
@@ -2696,6 +2731,8 @@ class Studio(QMainWindow):
     def open_prompt_in_terminal(self, prompt: str, *, label: str):
         client = self.selected_ai_client()
         if not self.board_fresh or client is None or self.connection is None:
+            return
+        if self._refuse_for_reviewer(client, 'Not sent to the AI client'):
             return
         working_dir = self.connection.working_dir
         stamp = QTime.currentTime().toString(Qt.ISODate)
