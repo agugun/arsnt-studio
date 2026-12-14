@@ -47,3 +47,46 @@ def test_a_missing_config_says_so(qtbot, tmp_path, monkeypatch):
     assert 'Open Config' in warnings[0][1] and '--config' in warnings[0][1] and 'ARSNT_CONFIG' in warnings[0][1]
     assert 'Errno' not in warnings[0][1]
     assert window.reader is None
+
+
+# Core refusals that carry only spoken_summary (Core `main` 4ff3e86, arsnt/cli.py: a study with no deck yet)
+NO_MESSAGE = json.dumps({'ok': False, 'spoken_summary': "Study SPE1 has no deck yet: the deck task isn't done."})
+
+
+def test_a_refusal_with_only_a_spoken_summary_shows_it():
+    """Many Core refusals carry no `message` (#57)."""
+    assert core_failure_message(NO_MESSAGE, '', 2) == "Study SPE1 has no deck yet: the deck task isn't done."
+    both = json.dumps({'ok': False, 'message': 'the message', 'spoken_summary': 'the summary'})
+    assert core_failure_message(both, '', 2) == 'the message'                # message first, as before
+    blank = json.dumps({'ok': False, 'message': ' ', 'spoken_summary': 'the summary'})
+    assert core_failure_message(blank, '', 2) == 'the summary'
+    assert core_failure_message(json.dumps({'ok': False}), '', 2) == '{"ok": false}'     # nothing to show: as it is
+
+
+def test_the_log_keeps_both_streams(qtbot, workspace, monkeypatch):
+    """Core can write a start notice on stderr and the reason on stdout: the log keeps both (#57)."""
+    warnings = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda _p, title, text: warnings.append((title, text)))
+    monkeypatch.setattr(QMessageBox, 'question', lambda *a: QMessageBox.Yes)
+    window = open_studio(qtbot, workspace)
+    script = (f"import sys; sys.stderr.write('Flow started: run 7\\n'); print({NO_MESSAGE!r}); sys.exit(2)")
+    monkeypatch.setattr(window.reader, 'workflow_action_command', lambda *a: (sys.executable, ['-c', script]))
+    window.run_workflow_action('run', 'run', 'Run the simulation')
+    qtbot.waitUntil(lambda: window.process is None, timeout=5000)
+    name = window.current['study']['name']
+    assert warnings == [('Workflow action refused',
+                         f"Run the simulation ({name}): Study SPE1 has no deck yet: the deck task isn't done.")]
+    log = window.info_view.toPlainText()
+    assert 'Flow started: run 7' in log and '"spoken_summary": "Study SPE1 has no deck yet' in log
+
+
+def test_a_tilde_user_that_does_not_exist_is_not_found(qtbot, monkeypatch):
+    """`~nobody/…` makes expanduser raise; it is reported as not found, not an error at startup (#57)."""
+    warnings = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda _p, title, text: warnings.append((title, text)))
+    path = '~no-such-user-for-arsnt-studio/arsnt.toml'
+    window = Studio(path)
+    qtbot.addWidget(window)
+    qtbot.waitUntil(lambda: bool(warnings), timeout=3000)
+    assert warnings == [('ARSNT configuration not found', config_not_found_message(path))]
+    assert window.reader is None
