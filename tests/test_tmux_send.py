@@ -22,14 +22,21 @@ pytestmark = pytest.mark.skipif(shutil.which('tmux') is None, reason='tmux is no
 
 FAKE = '''import os, sys, termios, tty
 out = open(sys.argv[1], 'ab', buffering=0)
+mode = sys.argv[2] if len(sys.argv) > 2 else ''
+DIALOG = open(sys.argv[3]).read().replace('\\n', '\\r\\n') if mode else ''
 sys.stdout.write('\\033[?2004h'); sys.stdout.flush()       # bracketed paste on, as the real clients do
 tty.setraw(0)
+if mode == 'dialog':                                       # a trust dialog at startup
+    sys.stdout.write(DIALOG); sys.stdout.flush()
 while True:
     data = os.read(0, 4096)
     if not data:
         break
     out.write(data)
+    if mode == 'dialog-on-paste' and b'\\033[201~' in data:   # a dialog drawn just after the paste
+        sys.stdout.write(DIALOG); sys.stdout.flush()
 '''
+SCREENS = Path(__file__).parent / 'fixtures' / 'ai_screens'
 
 
 @pytest.fixture
@@ -164,3 +171,41 @@ def test_simultaneous_sends_keep_their_own_text(tmux, tmp_path):
     assert not errors
     for _, out, text in panes:
         assert received(out) == b'\x1b[200~' + text.replace('\n', '\r').encode() + b'\x1b[201~\r'
+
+
+@pytest.mark.parametrize('client', ['claude', 'codex', 'agy'])
+def test_trust_dialogs_are_recognized_and_ready_screens_are_not(client):
+    """The clients' own screens, captured live: the trust dialog each shows in a folder it doesn't trust yet, and
+    its prompt after answering once (tests/fixtures/ai_screens)."""
+    assert ad.screen_dialog((SCREENS / f'{client}-trust.txt').read_text())
+    assert ad.screen_dialog((SCREENS / f'{client}-ready.txt').read_text()) is None
+
+
+def test_a_client_on_its_trust_dialog_gets_nothing(tmux, tmp_path):
+    ws = tmp_path / 'ws'
+    ws.mkdir()
+    out = tmp_path / 'got'
+    sess = ad.tmux_session_name(ws, 'claude')
+    tmux.session(sess, ws, *tmux.fake.split(), str(out), 'dialog', str(SCREENS / 'claude-trust.txt'))
+    tmux.wait_for(sess, 'claude')
+    match = find_existing_tmux_pane(ws, 'claude')
+    end = time.monotonic() + 5
+    while 'enter to confirm' not in tmux.run('capture-pane', '-p', '-t', sess).stdout and time.monotonic() < end:
+        time.sleep(0.05)
+    with pytest.raises(TmuxPaneUnsafe, match=f'waiting on a dialog.*tmux attach -t {sess}'):
+        send_prompt_to_tmux_pane(match, 'hello')
+    assert received(out, timeout=0.6) == b''                        # neither the text nor Enter
+    assert 'arsnt-studio-' not in tmux.run('list-buffers', check=False).stdout
+
+
+def test_a_dialog_drawn_after_the_paste_gets_no_enter(tmux, tmp_path):
+    ws = tmp_path / 'ws'
+    ws.mkdir()
+    out = tmp_path / 'got'
+    sess = ad.tmux_session_name(ws, 'claude')
+    tmux.session(sess, ws, *tmux.fake.split(), str(out), 'dialog-on-paste', str(SCREENS / 'codex-trust.txt'))
+    tmux.wait_for(sess, 'claude')
+    match = find_existing_tmux_pane(ws, 'claude')
+    with pytest.raises(TmuxPaneUnsafe, match='waiting on a dialog'):
+        send_prompt_to_tmux_pane(match, 'hello')
+    assert received(out) == b'\x1b[200~hello\x1b[201~'             # the paste arrived, Enter did not

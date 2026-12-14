@@ -149,17 +149,17 @@ def test_ai_dispatch_tmux_reuse(tmp_path, monkeypatch):
     calls = []
     def fake_run(cmd, **kw):
         calls.append((cmd, kw.get('input')))
-        out = f'{sess}\t%2\t1\t{tmp_path}\tagy\t0\n' if cmd[1] == 'display-message' else b''
+        out = {'display-message': f'{sess}\t%2\t1\t{tmp_path}\tagy\t0\n', 'capture-pane': '> \n'}.get(cmd[1], b'')
         return sp.CompletedProcess(cmd, 0, stdout=out, stderr=b'' if isinstance(out, bytes) else '')
 
     monkeypatch.setattr(sp, 'run', fake_run)
     send_prompt_to_tmux_pane(match, 'Focus on well')
-    assert [c[0][1] for c in calls] == ['display-message', 'load-buffer', 'display-message', 'paste-buffer',
-                                        'display-message', 'send-keys']
-    assert calls[1][1] == b'Focus on well'
-    buffer = calls[1][0][3]
-    assert buffer.startswith('arsnt-studio-') and calls[3][0][calls[3][0].index('-b') + 1] == buffer
-    assert calls[5][0][-3:] == ['-t', '%2', 'Enter']
+    check = ['display-message', 'capture-pane']
+    assert [c[0][1] for c in calls] == [*check, 'load-buffer', *check, 'paste-buffer', *check, 'send-keys']
+    assert calls[2][1] == b'Focus on well'
+    buffer = calls[2][0][3]
+    assert buffer.startswith('arsnt-studio-') and calls[5][0][calls[5][0].index('-b') + 1] == buffer
+    assert calls[8][0][-3:] == ['-t', '%2', 'Enter']
 
 
 def test_review_client_rejects_non_loopback():

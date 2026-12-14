@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -153,6 +154,24 @@ def _pane_problem(fields: list[str], workspace_dir: Path, client_key: str) -> st
     return None
 
 
+# A client waiting on a selection dialog (folder trust, above all) instead of its prompt: Enter would pick the
+# dialog's default, which trusts the folder in Codex and Antigravity and exits Claude Code. Matched on the dialogs
+# as the clients draw them (tests/fixtures/ai_screens, Claude Code 2.1.346, Codex CLI 0.174.0, Antigravity CLI
+# 1.5.30); refresh the fixtures when a client changes its dialogs.
+_DIALOG_MARKERS = re.compile(
+    r'enter to confirm|enter confirm\b|enter continue\b|trust this folder|trust the contents|'
+    r'is this a project you created or one you trust',
+    re.IGNORECASE,
+)
+_DIALOG_TAIL = 15     # the dialog is at the bottom of the screen: look at its last non-blank lines only
+
+
+def screen_dialog(screen: str) -> str | None:
+    """The line showing that the client waits on a dialog, or None if the screen's bottom shows none."""
+    tail = [line.strip() for line in screen.splitlines() if line.strip()][-_DIALOG_TAIL:]
+    return next((line for line in tail if _DIALOG_MARKERS.search(line)), None)
+
+
 def _tmux_fields(tmux: str, *args: str) -> list[list[str]]:
     proc = subprocess.run([tmux, *args, '-F' if args[0] == 'list-panes' else '-p', _PANE_FORMAT],
                           capture_output=True, text=True, timeout=3, check=False)
@@ -199,7 +218,8 @@ def find_existing_tmux_pane(workspace_dir: Path, client_key: str) -> TmuxPaneMat
 
 
 def _revalidate(tmux: str, match: TmuxPaneMatch) -> None:
-    """The pane is still the one found: same session, alive, the client in the foreground, in the workspace."""
+    """The pane is still the one found: same session, alive, the client in the foreground, in the workspace, and
+    the client not waiting on a dialog."""
     try:
         rows = _tmux_fields(tmux, 'display-message', '-t', match.pane_target)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -211,6 +231,16 @@ def _revalidate(tmux: str, match: TmuxPaneMatch) -> None:
     problem = _pane_problem(rows[0], Path(match.workspace), match.client_key)
     if problem:
         raise TmuxPaneUnsafe(problem)
+    screen = subprocess.run([tmux, 'capture-pane', '-p', '-t', match.pane_target],
+                            capture_output=True, text=True, timeout=3, check=False)
+    if screen.returncode != 0:
+        raise TmuxPaneUnsafe(f'tmux could not read pane {match.pane_target}')
+    dialog = screen_dialog(screen.stdout)
+    if dialog:
+        raise TmuxPaneUnsafe(
+            f'{_client_binary_name(match.client_key)} is waiting on a dialog in its terminal ("{dialog[:80]}"), '
+            f'not for a prompt. Nothing was sent: Enter would answer the dialog. Answer it in the terminal '
+            f'(tmux attach -t {match.session_name}), then send again.')
 
 
 def send_prompt_to_tmux_pane(match: TmuxPaneMatch, prompt: str) -> None:
