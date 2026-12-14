@@ -1,0 +1,11 @@
+name: Idea
+description: Park an idea that isn't agreed or scheduled yet
+labels: [idea]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Idea
+      description: What and why, as far as it's thought through. It becomes a feature or bug issue once agreed.
+    validations:
+      required: true

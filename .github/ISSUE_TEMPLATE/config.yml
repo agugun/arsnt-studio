@@ -1,0 +1,12 @@
+# Issues are agreed work and confirmed bugs (CONTRIBUTING.md); questions and ideas start in Discussions (#147)
+blank_issues_enabled: false
+contact_links:
+  - name: A question
+    url: https://github.com/agugun/arsnt/discussions/categories/q-a
+    about: How to install, how to do a step, why ARSNT did something. Ask in Discussions › Q&A.
+  - name: An idea, or a study to show
+    url: https://github.com/agugun/arsnt/discussions/categories/ideas
+    about: Ideas and wishes start in Discussions, where they are talked over before they become issues.
+  - name: A security problem
+    url: https://github.com/agugun/arsnt/security/advisories/new
+    about: Report it privately, not in a public issue (SECURITY.md).

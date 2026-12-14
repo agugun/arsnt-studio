@@ -122,3 +122,31 @@ def test_inbox_requires_check_only_payload():
     assert parse_inventory(json.dumps(payload), 2, raw_inbox=True) == payload
     with pytest.raises(ValueError, match='did not return a loaded inventory response'):
         parse_inventory(json.dumps(payload), 2)
+
+
+def test_review_cli_argument_validation(workspace):
+    reader = StudyReader(workspace)
+    assert workspace.review_comment_args('geo', 102, 'Check tops', item='TopRes', severity='question') == [
+        '--config', str(workspace.config), 'review', 'comment', 'geo', '102', 'Check tops',
+        '--severity', 'question', '--item', 'TopRes',
+    ]
+    assert workspace.review_reply_args(7, 'Confirmed') == [
+        '--config', str(workspace.config), 'review', 'thread', '7', '--reply', 'Confirmed',
+    ]
+    cmd = reader.review_decision_shell_command('Model QC', 'geo', 102, 'approve', comment='Looks good')
+    assert 'review approve geo 102 --comment' in cmd
+    init_cmd = reader.review_decision_shell_command('Initial state', 'deck', 10, 'reject-init', comment='Check OWC')
+    assert 'review reject-init 10 --comment' in init_cmd
+    wb_cmd = reader.review_workbench_shell_command('geo', 102)
+    assert 'review open geo 102' in wb_cmd
+
+    with pytest.raises(ValueError, match='Unsupported model kind'):
+        workspace.review_comment_args('bad', 1, 'msg')
+    with pytest.raises(ValueError, match='cannot be empty'):
+        workspace.review_comment_args('geo', 1, '   ')
+    with pytest.raises(ValueError, match='cannot be empty'):
+        workspace.review_reply_args(1, '')
+    with pytest.raises(ValueError, match='requires a comment'):
+        workspace.review_decision_args('Model QC', 'geo', 102, 'reject')
+    with pytest.raises(ValueError, match='requires a comment'):
+        workspace.review_decision_args('Initial state', 'deck', 10, 'reject-init')

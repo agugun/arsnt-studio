@@ -362,7 +362,7 @@ def test_collaboration_displays_history_and_threads(qtbot, collaboration_workspa
     window.feedback_filter.setCurrentIndex(0)
     assert not window.review_thread.toPlainText()
 
-    window.tabs.setCurrentWidget(window.pending_reviews)
+    window.tabs.setCurrentWidget(window.reviews_page)
     assert window.pending_reviews.rowCount() == 3
     assert [window.pending_reviews.item(i, 4).text() for i in range(3)] == ['102', '10', '9']
 
@@ -383,3 +383,292 @@ def test_copy_handover_uses_review_metadata_and_rejects_stale_view(qtbot, collab
     assert not window.handover.toPlainText()
     window.copy_prompt.click()
     assert QApplication.clipboard().text() == 'kept'
+
+
+def test_resinsight_docks_project_tree_and_property_editor(qtbot, collaboration_workspace):
+    window = open_studio(qtbot, collaboration_workspace)
+    assert window.project_dock.isVisible()
+    assert window.property_dock.isVisible()
+    assert window.info_dock.isVisible()
+    assert window.readonly_badge.text() == 'READ-ONLY'
+    assert window.state_badge.text() == 'Connected'
+
+    # Project Tree -> Tab bidirectional navigation (including Data Readiness sub-tabs)
+    raw_inbox_node = window._nav_items[(2, 1)]
+    window.project_tree.setCurrentItem(raw_inbox_node)
+    assert window.tabs.currentIndex() == 2
+    assert window.data_tabs.currentIndex() == 1
+
+    window.tabs.setCurrentIndex(4)
+    assert window.project_tree.currentItem() is window._nav_items[(4, None)]
+
+    # Property Editor reflects Study and dynamically inspects selected row
+    window.tabs.setCurrentIndex(0)
+    window.workflow.selectRow(0)
+    top_groups = [window.property_tree.topLevelItem(i).text(0)
+                  for i in range(window.property_tree.topLevelItemCount())]
+    assert top_groups == ['Workflow Task', 'Study', 'Workspace']
+    selected_group = window.property_tree.topLevelItem(0)
+    assert selected_group.child(0).text(0) == 'Task'
+    assert selected_group.child(0).text(1) == 'data'
+
+    # Feedback selection persists in Property Editor across refresh
+    window.tabs.setCurrentWidget(window.feedback_page)
+    window.feedback.selectRow(0)
+    assert window.property_tree.topLevelItem(0).text(0) == 'Review Feedback'
+    window.refresh()
+    assert window.property_tree.topLevelItem(0).text(0) == 'Review Feedback'
+
+    # Theme switching and layout reset
+    window.set_theme('dark')
+    assert window.theme_name == 'dark'
+    assert window.dark_theme_action.isChecked()
+    window.set_theme('light')
+    assert window.theme_name == 'light'
+    assert window.light_theme_action.isChecked()
+
+    window.project_dock.setVisible(False)
+    window._apply_default_layout()
+    assert window.project_dock.isVisible()
+
+    # Toolbar actions respect stale state
+    window.mark_stale('lock')
+    assert window.state_badge.text() == 'STALE'
+    assert not window.read_loaded_action.isEnabled()
+    assert not window.check_inbox_action.isEnabled()
+    assert not window.copy_handover_action.isEnabled()
+    assert not window.open_folder_action.isEnabled()
+
+
+def test_unified_reviews_page_interactive_controls(qtbot, collaboration_workspace, monkeypatch):
+    window = open_studio(qtbot, collaboration_workspace)
+    window.tabs.setCurrentWidget(window.reviews_page)
+    assert window.pending_reviews.rowCount() == 3
+    assert window.feedback.rowCount() == 4
+    assert not window.add_review_comment_btn.isEnabled()
+    assert not window.approve_review_btn.isEnabled()
+    assert not window.send_reply_btn.isEnabled()
+
+    # Selecting a Model QC pending review enables comment, approve, reject, embedded workbench, and CLI copy
+    window.pending_reviews.selectRow(0)
+    assert window.add_review_comment_btn.isEnabled()
+    assert window.approve_review_btn.isEnabled()
+    assert window.reject_review_btn.isEnabled()
+    assert window.open_workbench_btn.isEnabled()
+    assert window.copy_workbench_cmd_btn.isEnabled()
+    window.copy_workbench_cmd_btn.click()
+    assert 'review open fluid 102' in QApplication.clipboard().text()
+
+    # Selecting an Initial state deck row disables model-only controls but enables accept/reject
+    window.pending_reviews.selectRow(1)
+    assert not window.add_review_comment_btn.isEnabled()
+    assert not window.open_workbench_btn.isEnabled()
+    assert not window.copy_workbench_cmd_btn.isEnabled()
+    assert window.approve_review_btn.isEnabled()
+    assert window.reject_review_btn.isEnabled()
+
+    # Submit a comment and a thread reply through the verified CLI hook
+    calls = []
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.Yes)
+
+    def fake_comment(kind, version_id, text, *, item=None, severity='change'):
+        calls.append(('comment', kind, version_id, text, item, severity))
+        return sys.executable, ['-c', 'print("Recorded comment")']
+
+    def fake_reply(feedback_id, reply):
+        calls.append(('reply', feedback_id, reply))
+        return sys.executable, ['-c', 'print("Recorded reply")']
+
+    monkeypatch.setattr(window.reader, 'review_comment_command', fake_comment)
+    monkeypatch.setattr(window.reader, 'review_reply_command', fake_reply)
+
+    window.submit_review_comment('geo', 102, 'Check layer 5 porosity', item='PORO L5', severity='change')
+    qtbot.waitUntil(lambda: window.process is None)
+    assert calls[-1] == ('comment', 'geo', 102, 'Check layer 5 porosity', 'PORO L5', 'change')
+
+    window.feedback.selectRow(0)
+    window.reply_input.setText('Please check W2 as well')
+    assert window.send_reply_btn.isEnabled()
+    window.send_reply_btn.click()
+    qtbot.waitUntil(lambda: window.process is None)
+    assert calls[-1] == ('reply', 1, 'Please check W2 as well')
+    assert window.reply_input.text() == ''
+
+    # Stale board disables all review controls
+    window.mark_stale('database locked')
+    assert not window.add_review_comment_btn.isEnabled()
+    assert not window.approve_review_btn.isEnabled()
+    assert not window.reject_review_btn.isEnabled()
+    assert not window.open_workbench_btn.isEnabled()
+    assert not window.copy_workbench_cmd_btn.isEnabled()
+    assert not window.send_reply_btn.isEnabled()
+
+
+def test_embedded_qc_workbench_and_approval_flow(qtbot, collaboration_workspace, monkeypatch):
+    window = open_studio(qtbot, collaboration_workspace)
+    window.tabs.setCurrentWidget(window.reviews_page)
+    assert window.workbench_page.model_combo.count() >= 1
+
+    fake_server_script = (
+        'import sys, time\n'
+        'assert sys.stdin.isatty()\n'
+        'print("Fluid review workbench for fluid version 102:", flush=True)\n'
+        'print("  http://127.0.0.1:45555/?version_id=102#token=tok_abc", flush=True)\n'
+        'time.sleep(30)\n'
+    )
+    monkeypatch.setattr(
+        window.reader, 'review_workbench_command',
+        lambda kind, vid, **kw: (sys.executable, ['-c', fake_server_script]),
+    )
+
+    window.pending_reviews.selectRow(0)
+    window.open_workbench_btn.click()
+    assert window.tabs.currentWidget() is window.workbench_page
+    qtbot.waitUntil(lambda: window.workbench_page.server.active_url is not None, timeout=5000)
+    assert '127.0.0.1:45555' in window.workbench_page.server.active_url
+    assert 'tok_abc' not in window.info_view.toPlainText()
+
+    window.workbench_page.stop_workbench()
+    assert not window.workbench_page.server.is_running
+
+    # Embedded human approval via Core CLI in PTY
+    approve_script = (
+        'import sys\n'
+        'assert sys.stdin.isatty()\n'
+        'assert input("Type \'approve\' to confirm: ").strip() == "approve"\n'
+        'print("Approved fluid v2.")\n'
+    )
+    monkeypatch.setattr(
+        window.reader, 'review_decision_command',
+        lambda review_type, kind, target_id, action, *, comment=None: (sys.executable, ['-c', approve_script]),
+    )
+    ok = window.execute_review_decision('Model QC', 'fluid', 102, 'approve', confirm_word='approve')
+    assert ok is True
+    assert 'Approved fluid v2.' in window.info_view.toPlainText()
+
+
+def test_resinsight_handoff_for_initial_state_and_run_results(qtbot, collaboration_workspace, monkeypatch):
+    window = open_studio(qtbot, collaboration_workspace)
+    window.tabs.setCurrentWidget(window.reviews_page)
+
+    calls = []
+
+    def fake_resinsight(**kw):
+        calls.append(kw)
+        return sys.executable, ['-c', 'print("Opening case in ResInsight: CASE.EGRID")']
+
+    monkeypatch.setattr(window.reader, 'resinsight_command', fake_resinsight)
+
+    # Row 0 is fluid Model QC -> ResInsight button disabled; Row 1 is Initial state deck -> enabled
+    window.pending_reviews.selectRow(0)
+    assert not window.review_resinsight_btn.isEnabled()
+
+    window.pending_reviews.selectRow(1)
+    assert window.review_resinsight_btn.isEnabled()
+    window.review_resinsight_btn.click()
+    qtbot.waitUntil(lambda: window.viewer_process is None, timeout=5000)
+    assert calls[-1]['deck_id'] is not None
+    assert 'Opening case in ResInsight' in window.info_view.toPlainText()
+
+    # Smart toolbar launcher triggers initial state when deck is present
+    assert window.resinsight_toolbar_btn.isEnabled()
+    assert window.resinsight_init_action.isEnabled()
+    window.resinsight_init_action.trigger()
+    qtbot.waitUntil(lambda: window.viewer_process is None, timeout=5000)
+    assert len(calls) == 2
+
+
+def test_workflow_per_item_actions_and_task_ai_prompt(qtbot, collaboration_workspace, monkeypatch):
+    window = open_studio(qtbot, collaboration_workspace)
+    window.tabs.setCurrentWidget(window.workflow_page)
+    assert window.workflow.rowCount() >= 2
+
+    # Select row 0 ('data') and verify dynamic action buttons appear
+    window.workflow.selectRow(0)
+    labels = [btn.text().replace('&&', '&') for btn in window.workflow_action_buttons]
+    assert 'Check Raw Inbox' in labels
+    assert 'Copy AI Prompt' in labels
+
+    # Click 'Copy AI Prompt' and confirm focused task prompt lands in clipboard
+    copy_btn = next(b for b in window.workflow_action_buttons if b.text() == 'Copy AI Prompt')
+    copy_btn.click()
+    clip = QApplication.clipboard().text()
+    assert '"target_task": "data"' in clip
+    assert 'Focus on workflow task "data"' in clip
+
+    # Execute a workflow Core CLI action directly from Studio without going to cmd
+    executed = []
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.Yes)
+
+    def fake_wf(study, task, action):
+        executed.append((study, task, action))
+        return sys.executable, ['-c', 'print("Workflow action complete")']
+
+    monkeypatch.setattr(window.reader, 'workflow_action_command', fake_wf)
+    window.run_workflow_action('geo', 'build', 'Build geo model')
+    qtbot.waitUntil(lambda: window.process is None, timeout=5000)
+    assert executed == [(window.current['study']['name'], 'geo', 'build')]
+    assert 'Workflow action complete' in window.info_view.toPlainText()
+
+
+def test_send_workflow_prompt_reuses_existing_terminal_and_supports_console(qtbot, collaboration_workspace, monkeypatch):
+    from arsnt_studio.ai_dispatch import AIClientInfo, TmuxPaneMatch
+    import arsnt_studio.app as app_mod
+
+    fake_client = AIClientInfo('antigravity', 'Antigravity CLI', sys.executable, True, True)
+    monkeypatch.setattr(app_mod, 'detect_clients', lambda _ws=None: [fake_client])
+
+    window = open_studio(qtbot, collaboration_workspace)
+    # Tab bars are hidden in favor of Project Tree navigation, and AI client selector is in top toolbar
+    assert window.tabs.tabBar().isHidden()
+    assert window.data_tabs.tabBar().isHidden()
+    assert window.ai_client_combo.parentWidget() is window.ai_toolbar
+    assert window.ai_mode_combo.parentWidget() is window.ai_toolbar
+
+    window.tabs.setCurrentWidget(window.workflow_page)
+    assert window.view_title_label.text() == 'Workflow'
+    window.workflow.selectRow(0)
+
+    # Merged action: single "Send to AI" button (no separate "Open AI in Terminal")
+    labels = [b.text() for b in window.workflow_action_buttons]
+    assert 'Send to AI' in labels
+    assert 'Open AI in Terminal' not in labels
+
+    # 1. Default mode ("Reuse terminal") sends directly to an existing tmux pane when detected
+    sent = []
+    monkeypatch.setattr(
+        app_mod, 'find_existing_tmux_pane',
+        lambda _ws, _key: TmuxPaneMatch('arsnt-antigravity-demo:0.0', 'arsnt-antigravity-demo', True),
+    )
+    monkeypatch.setattr(app_mod, 'send_prompt_to_tmux_pane', lambda target, prompt: sent.append((target, prompt)))
+
+    send_btn = next(b for b in window.workflow_action_buttons if b.text() == 'Send to AI')
+    assert send_btn.isEnabled()
+    send_btn.click()
+    assert len(sent) == 1
+    assert sent[0][0] == 'arsnt-antigravity-demo:0.0'
+    assert 'Focus on workflow task "data"' in sent[0][1]
+    assert 'reused terminal (arsnt-antigravity-demo:0.0)' in window.ai_console_view.toPlainText()
+
+    # 2. Switching to "In-Studio console" streams the turn inside the AI Console dock
+    monkeypatch.setattr(
+        app_mod, 'build_headless_command',
+        lambda key, exe, prompt, *, continue_session=False: (
+            sys.executable, ['-c', f'print("AI_ACK:" + {prompt!r}[:40])']
+        ),
+    )
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.Yes)
+    idx = window.ai_mode_combo.findData('console')
+    assert idx >= 0
+    window.ai_mode_combo.setCurrentIndex(idx)
+
+    send_btn = next(b for b in window.workflow_action_buttons if b.text() == 'Send to AI')
+    send_btn.click()
+    qtbot.waitUntil(lambda: window.ai_process is None, timeout=5000)
+    console = window.ai_console_view.toPlainText()
+    assert 'AI_ACK:Focus on workflow task "data"' in console
+    assert '[done — refreshing study board]' in console
+
+
+
+
