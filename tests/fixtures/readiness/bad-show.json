@@ -1,0 +1,90 @@
+{
+ "returncode": 2,
+ "stdout": {
+  "datasets": {
+   "pvt": {
+    "rows": 0,
+    "samples": [],
+    "sources": []
+   },
+   "tops": {
+    "rows": 0,
+    "wells": [],
+    "surfaces": [],
+    "sources": []
+   },
+   "logs": {
+    "rows": 0,
+    "unit": "files",
+    "wells": [],
+    "curves": [],
+    "sources": []
+   },
+   "geo_spec": {
+    "rows": 0,
+    "sources": []
+   },
+   "contacts": {
+    "rows": 0,
+    "sources": []
+   },
+   "scal": {
+    "rows": 0,
+    "unit": "rock types",
+    "sources": []
+   },
+   "wells": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "surveys": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "perforations": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "controls": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "history": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "files": {
+    "rows": 0,
+    "unit": "files",
+    "categories": {},
+    "not_ok": 0,
+    "sources": []
+   },
+   "deck": {
+    "rows": 0,
+    "sources": []
+   }
+  },
+  "issues": [
+   {
+    "modeler": "data",
+    "severity": "required",
+    "item": "deck-extract",
+    "message": "SRC9.deck-extract: res/swof.json isn't the file that was exported (SHA-256 differs)"
+   }
+  ],
+  "ready": {
+   "fluid": false,
+   "geo": false,
+   "res": false,
+   "well": false
+  },
+  "all_ready": false,
+  "spoken_summary": "Nothing is loaded yet."
+ }
+}
