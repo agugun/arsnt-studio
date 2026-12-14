@@ -53,9 +53,9 @@ def test_states_have_icon_and_words_and_unknown_stays_explicit():
     g = gm.build(snap)
     got = {n: (g.nodes[n].icon, g.nodes[n].label) for n in ('data', 'fluid', 'geo', 'well', 'res', 'match', 'deck',
                                                              'run')}
-    assert got == {'data': ('✓', 'complete'), 'fluid': ('◆', 'pending human review'), 'geo': ('✕', 'failed'),
+    assert got == {'data': ('✓', 'complete'), 'fluid': ('▶', 'running · ◆ review waiting'), 'geo': ('✕', 'failed'),
                    'well': ('■', 'blocked'), 'res': ('?', 'unknown state: paused'), 'match': ('⤼', 'skipped'),
-                   'deck': ('◆', 'pending human review'), 'run': ('…', 'waiting')}
+                   'deck': ('○', 'ready · ◆ review waiting'), 'run': ('…', 'waiting')}
 
 
 def test_missing_dependencies_and_cycles_are_explicit():
@@ -80,13 +80,65 @@ def test_details_name_prerequisites_blockers_and_links():
                                                 'status': 'open', 'waiting_on': 'Reviewer'}]})
     g = gm.build(snap)
     deck = [(l.text, l.target) for l in gm.details(snap, g, 'deck')]
-    assert ('fluid — ◆ pending human review', ('task', 'fluid')) in deck
+    assert ('fluid — ▶ running · ◆ review waiting', ('task', 'fluid')) in deck
     assert ('well is blocked', ('task', 'well')) in deck and ('res — ✓ complete', ('task', 'res')) in deck
     fluid = [(l.text, l.target) for l in gm.details(snap, g, 'fluid')]
     assert ('Review fluid SPE1_Oil v2 (version ID 102)', ('review', 'Model QC', 'fluid', 102)) in fluid
     assert ('Feedback #4 on fluid SPE1_Oil (waits on reviewer)', ('feedback', 4)) in fluid
     well = [(l.text, l.target) for l in gm.details(snap, g, 'well')]
-    assert ('Request #3 to data (missing_data): Survey', ('request', 3)) in well
+    assert ('Its request #3 to data (missing_data): Survey', ('request', 3)) in well
+
+
+# ---------------------------------------------------------------- after Codex's review of #67
+
+def test_blockers_follow_cores_rules():
+    """fluid asked data for a survey: Core reopened data and blocked fluid. Resolved, Core makes fluid ready while
+    data is still ready; data can't complete while the request to it is open."""
+    request = {'id': 5, 'from_task': 'fluid', 'to_task': 'data', 'kind': 'missing_data', 'message': 'Survey',
+               'status': 'open'}
+    open_board = board({'data': 'ready', 'fluid': 'blocked'}, requests=[request])
+    g = gm.build(open_board)
+    data = [(l.text, l.target) for l in gm.details(open_board, g, 'data')]
+    assert ('Request #5 from fluid (missing_data) must be resolved before data can complete: Survey',
+            ('request', 5)) in data
+    fluid = [l.text for l in gm.details(open_board, g, 'fluid')]
+    assert 'Its request #5 to data (missing_data): Survey' in fluid and 'data is ready' not in fluid
+    resolved = board({'data': 'ready', 'fluid': 'ready'})
+    g = gm.build(resolved)
+    blockers = [l.text for l in gm.details(resolved, g, 'fluid')]
+    assert 'data is ready' not in blockers and 'None recorded.' in blockers       # Core lets fluid start
+    waiting = board({'data': 'ready'})                       # fluid waiting: its prerequisite isn't done
+    assert 'data is ready' in [l.text for l in gm.details(waiting, gm.build(waiting), 'fluid')]
+
+
+def test_a_review_mark_never_hides_the_recorded_state():
+    snap = board({'data': 'done', 'fluid': 'blocked'},
+                 pending_reviews={'models': [{'kind': 'fluid', 'model_name': 'SPE1_Oil', 'version': 1,
+                                              'version_id': 101}]})
+    node = gm.build(snap).nodes['fluid']
+    assert node.state == 'blocked' and node.review_waiting and node.label == 'blocked · ◆ review waiting'
+
+
+def test_tasks_after_a_cycle_are_not_in_it():
+    deps = {'data': '', 'deck': 'data,run', 'run': 'deck', 'match': 'run'}
+    g = gm.build(board(deps=deps))
+    assert g.cycle == ['deck', 'run'] and not g.nodes['match'].in_cycle and not g.nodes['data'].in_cycle
+    assert g.nodes['match'].column > g.nodes['run'].column              # drawn after the cycle
+    text = [l.text for l in gm.details(board(deps=deps), g, 'match')]
+    assert 'run is waiting (in a cycle)' in text and not any('match is in a dependency cycle' in t for t in text)
+    assert gm.build(board(deps={'data': 'data'})).cycle == ['data']      # a task depending on itself
+
+
+def test_the_artifact_link_names_the_exact_record_or_none():
+    snap = board({'data': 'done', 'run': 'done', 'deck': 'done', 'fluid': 'done', 'match': 'done'},
+                 results={'run': {'run_id': 4}, 'deck': {'deck_id': 7}, 'fluid': {'version_id': 101},
+                          'match': {'skipped': 'no history'}})
+    g = gm.build(snap)
+    target = lambda name: [l.target for l in gm.details(snap, g, name) if l.target and l.target[0] == 'artifact']
+    assert target('run') == [('artifact', 'Run folder', 'Run #4 ', '')]
+    assert target('deck') == [('artifact', 'Deck', 'Deck #7 ', '')]
+    assert target('fluid') == [('artifact', 'Model QC', 'fluid ', '(ID 101,')]
+    assert target('match') == [] and target('data') == []
 
 
 # ---------------------------------------------------------------- in Studio
@@ -202,15 +254,16 @@ def test_a_locked_board_keeps_the_picture_with_links_off(qtbot, studio):
 def test_switching_spe1_to_spe9_keeps_nothing_of_spe1(qtbot, studio):
     page, w = studio.page, studio.w
     page.select('fluid')
-    stale_item = next(page.details.item(i) for i in range(page.details.count())
-                      if page.details.item(i).text().strip().startswith('Review fluid'))
-    target = stale_item.data(Qt.UserRole)
+    target = next(page.details.item(i).data(Qt.UserRole) for i in range(page.details.count())
+                  if page.details.item(i).text().strip().startswith('Review fluid'))
     w.selector.setCurrentIndex(w.selector.findData(2))
     w.refresh()
     assert page.study_id == 2 and set(page._items) == {'data', 'geo'} and page.selected() is None
-    tab = w.tabs.currentWidget()
-    w.open_target(target, 1)                                 # an SPE1 link after the switch: nothing
-    assert w.tabs.currentWidget() is tab
+    targets = [page.details.item(i).data(Qt.UserRole) for i in range(page.details.count())]
+    assert target not in targets                             # no SPE1 link left on the page
+    w.tabs.setCurrentWidget(w.graph_page)
+    page._open(target)                                       # an SPE1 link through the page's handler
+    assert w.selected_pending_review() is None               # SPE9 has no such review: nothing selected
 
 
 def test_a_finished_task_has_no_blockers_but_shows_a_waiting_review():
@@ -245,3 +298,104 @@ def test_no_edge_runs_behind_a_task_it_does_not_join(studio):
                 continue
             box = item.sceneBoundingRect().adjusted(2, 2, -2, -2)
             assert not path.intersects(box), f'{d} -> {t} runs behind {name}'
+
+
+def test_unrelated_edges_never_share_a_lane(qtbot):
+    """Independent roots data and well; run after fluid and data; deck after fluid and well: well -> deck and
+    data -> run both cross fluid's column, and must not run together there."""
+    deps = {'data': '', 'well': '', 'fluid': 'data', 'deck': 'fluid,well', 'run': 'fluid,data'}
+    from arsnt_studio.graph_view import WorkflowGraphPage
+    page = WorkflowGraphPage(lambda target: None, lambda: 'light')
+    qtbot.addWidget(page)
+    page.set_board(board(deps=deps))
+    assert page.edge_lanes[('well', 'deck')] and page.edge_lanes[('data', 'run')]     # both cross fluid's column
+    crossing = [lanes for (d, t), lanes in page.edge_lanes.items() if lanes]
+    seen = [lane for lanes in crossing for lane in lanes]
+    assert len(seen) == len(set(seen)), page.edge_lanes
+
+
+def test_a_cycles_edges_never_run_behind_a_task(studio):
+    from PySide6.QtGui import QPainterPathStroker
+    page = studio.page
+    with sqlite3.connect(studio.ws.database) as con:
+        con.execute("DELETE FROM study_tasks WHERE study_id=1")
+        con.executemany("INSERT INTO study_tasks(study_id, task, status, depends_on) VALUES (1,?,?,?)",
+                        [('data', 'done', ''), ('fluid', 'waiting', 'data'), ('geo', 'waiting', 'data'),
+                         ('deck', 'waiting', 'fluid,geo,run'), ('run', 'waiting', 'deck'),
+                         ('view', 'waiting', 'run')])
+    studio.w.refresh()
+    assert page.graph.cycle == ['deck', 'run']
+    stroker = QPainterPathStroker()
+    stroker.setWidth(1.4)
+    for (d, t), centre in page.edge_paths.items():
+        path = stroker.createStroke(centre)
+        for name, item in page._items.items():
+            if name not in (d, t):
+                assert not path.intersects(item.sceneBoundingRect().adjusted(2, 2, -2, -2)), f'{d}->{t} via {name}'
+
+
+def test_enter_on_a_missing_task_opens_nothing(qtbot, studio):
+    page, w = studio.page, studio.w
+    with sqlite3.connect(studio.ws.database) as con:
+        con.execute("UPDATE study_tasks SET depends_on='data,pvt' WHERE study_id=1 AND task='fluid'")
+    w.refresh()
+    w.tabs.setCurrentWidget(w.workflow_page)
+    w.workflow.selectRow(0)
+    w.tabs.setCurrentWidget(w.graph_page)
+    page.select('pvt')
+    page.view.setFocus()
+    qtbot.keyClick(page.view, Qt.Key_Return)
+    assert w.tabs.currentWidget() is w.graph_page            # nothing opened
+    w.open_target(('task', 'pvt'), page.study_id)            # and a link to it would leave nothing selected
+    assert w.selected_workflow_task() is None
+
+
+def test_detail_links_open_with_the_keyboard(qtbot, studio):
+    page, w = studio.page, studio.w
+    page.select('fluid')
+    row = next(i for i in range(page.details.count())
+               if page.details.item(i).text().strip().startswith('Review fluid SPE1_Oil v2'))
+    page.details.setFocus()
+    page.details.setCurrentRow(row)
+    qtbot.keyClick(page.details, Qt.Key_Return)
+    assert w.tabs.currentWidget() is w.reviews_page and w.selected_pending_review()['core_id'] == 102
+
+
+def test_the_overview_opens_with_the_keyboard_too(qtbot, studio):
+    w = studio.w
+    w.tabs.setCurrentWidget(w.workflow_page)
+    row = next(i for i in range(w.overview_list.count())
+               if w.overview_list.item(i).text().strip().startswith('Request #1'))
+    w.overview_list.setFocus()
+    w.overview_list.setCurrentRow(row)
+    qtbot.keyClick(w.overview_list, Qt.Key_Return)
+    assert w.tabs.currentWidget() is w.request_page
+
+
+def test_the_exact_artifact_opens_not_the_last_selected(qtbot, studio):
+    w = studio.w
+    with sqlite3.connect(studio.ws.database) as con:
+        con.execute("UPDATE study_tasks SET status='done' WHERE study_id=1 AND task='run'")
+    w.tabs.setCurrentWidget(w.artifact_page)
+    w.refresh()
+    other = next(i for i, a in enumerate(w.catalog) if a.kind == 'Deck')
+    w.artifact_table.selectRow(other)                        # an older selection in the catalog
+    w.open_target(('artifact', 'Run folder', 'Run #1 ', ''), 1)
+    chosen = w.selected_artifact()
+    assert chosen.kind == 'Run folder' and chosen.reference.startswith('Run #1 ')
+    w.open_target(('artifact', 'Run folder', 'Run #99 ', ''), 1)
+    assert w.selected_artifact() is None and 'not in the catalog' in w.statusBar().currentMessage()
+
+
+def test_refresh_keeps_a_panned_view(qtbot, studio):
+    page, w = studio.page, studio.w
+    page.select('fluid')
+    far = max(page._items, key=lambda n: (page._items[n].pos() - page._items['fluid'].pos()).manhattanLength())
+    page.view.zoom(5)
+    page.view.centerOn(page._items[far])                     # panned away from the selection
+    shown = page.view.mapToScene(page.view.viewport().rect()).boundingRect()
+    assert not shown.intersects(page._items['fluid'].sceneBoundingRect())    # the selection is out of view
+    center = page.view.mapToScene(page.view.viewport().rect().center())
+    w.refresh()
+    after = page.view.mapToScene(page.view.viewport().rect().center())
+    assert abs(after.x() - center.x()) < 2 and abs(after.y() - center.y()) < 2 and page.selected() == 'fluid'

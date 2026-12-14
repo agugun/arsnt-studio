@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (
 from . import graph as gm
 from .theme import status_colors
 
-NODE_W, NODE_H, GAP_X, GAP_Y = 124, 46, 44, 16
+NODE_W, NODE_H, GAP_X, GAP_Y = 124, 46, 44, 30
+LANE = 5        # edges through the same gap each get their own lane, so none share a stretch of line
 
 
 class NodeItem(QGraphicsRectItem):
@@ -32,7 +33,7 @@ class NodeItem(QGraphicsRectItem):
             pen.setWidthF(2)
         self.setPen(pen)
         self._pen = pen
-        mark = f"  {gm.STATES['review'][0]}" if node.review_waiting and node.state != 'review' else ''
+        mark = f"  {gm.STATES['review'][0]}" if node.review_waiting else ''
         font = QFont()
         font.setBold(True)
         title = QGraphicsSimpleTextItem(self._fit(f'{node.icon}  {node.name}{mark}', font), self)
@@ -103,7 +104,9 @@ class GraphView(QGraphicsView):
         elif key == Qt.Key_0:
             self.fit()
         elif key in (Qt.Key_Return, Qt.Key_Enter) and self.current:
-            self.activated.emit(self.current)
+            node = self.graph.nodes.get(self.current) if self.graph else None
+            if node is not None and node.state != 'missing':      # a missing task has no row to open
+                self.activated.emit(self.current)
         elif key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down) and self.graph and self.graph.nodes:
             target = self._step(key)
             if target:
@@ -142,6 +145,7 @@ class WorkflowGraphPage(QWidget):
         self.stale = False
         self._items: dict[str, NodeItem] = {}
         self.edge_paths: dict = {}
+        self.edge_lanes: dict = {}
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
@@ -183,6 +187,7 @@ class WorkflowGraphPage(QWidget):
         self.details = QListWidget()
         self.details.setAccessibleName('Selected task: prerequisites, blockers and links')
         self.details.itemClicked.connect(lambda item: self._open(item.data(Qt.UserRole)))
+        self.details.itemActivated.connect(lambda item: self._open(item.data(Qt.UserRole)))     # Enter
         side_lay.addWidget(self.details, 2)
         split.addWidget(side)
         split.setSizes([700, 380])
@@ -221,7 +226,7 @@ class WorkflowGraphPage(QWidget):
             self.view.centerOn(center)
         else:
             self.view.fit()
-        self.select(keep if keep in (self.graph.nodes if self.graph else {}) else None)
+        self.select(keep if keep in (self.graph.nodes if self.graph else {}) else None, reveal=transform is None)
 
     def set_stale(self, reason: str):
         self.stale = True
@@ -241,19 +246,27 @@ class WorkflowGraphPage(QWidget):
             self.scene.addItem(item)
             self._items[node.name] = item
         edge_pen = QPen(QColor('#64748B'), 1.4)
-        self.edge_paths = {}
+        self.edge_paths, self.edge_lanes = {}, {}
+        lanes: dict = {}                    # (column, gap y) -> how many edges already pass there
+        bottom = max((item.pos().y() for item in self._items.values()), default=0) + NODE_H
+        below = 0
         for d, t in g.edges:
             a, b = self._items[d], self._items[t]
             start = a.pos() + QPointF(NODE_W, NODE_H / 2)
             end = b.pos() + QPointF(0, NODE_H / 2)
-            if end.x() <= start.x():            # a cycle's back edge: route below
+            if end.x() <= start.x():            # a cycle's edge back: below the whole graph, down and up in gaps
+                below += 1
+                low = bottom + GAP_Y / 2 + below * LANE
                 path = QPainterPath(start)
-                low = max(a.pos().y(), b.pos().y()) + NODE_H + GAP_Y / 2
-                path.cubicTo(start + QPointF(40, 0), QPointF(start.x() + 40, low), QPointF((start.x() + end.x()) / 2, low))
-                path.cubicTo(QPointF(end.x() - 40, low), end - QPointF(40, 0), end)
+                for point in (QPointF(start.x() + GAP_X / 3, start.y()), QPointF(start.x() + GAP_X / 3, low),
+                              QPointF(end.x() - GAP_X / 3, low), QPointF(end.x() - GAP_X / 3, end.y()), end):
+                    path.lineTo(point)
+                self.edge_lanes[(d, t)] = [('below', low)]
             else:
                 path = QPainterPath(start)
-                points = [start, *self._detour(g.nodes[d], g.nodes[t], start, end), end]
+                via = self._detour(g.nodes[d], g.nodes[t], start, end, lanes)
+                self.edge_lanes[(d, t)] = [(round(p.x()), round(p.y())) for p in via[::2]]
+                points = [start, *via, end]
                 for p0, p1 in zip(points, points[1:]):
                     mid = (p0.x() + p1.x()) / 2
                     path.cubicTo(QPointF(mid, p0.y()), QPointF(mid, p1.y()), p1)
@@ -282,7 +295,7 @@ class WorkflowGraphPage(QWidget):
         """The y of the gap above a row (row 0: above the first node)."""
         return row * (NODE_H + GAP_Y) - GAP_Y / 2
 
-    def _detour(self, src: gm.Node, dst: gm.Node, start: QPointF, end: QPointF) -> list:
+    def _detour(self, src: gm.Node, dst: gm.Node, start: QPointF, end: QPointF, lanes: dict) -> list:
         """Waypoints for an edge that skips columns: through each column in between at the gap between rows nearest
         its straight line, so it never runs behind a task it doesn't depend on."""
         points = []
@@ -291,7 +304,10 @@ class WorkflowGraphPage(QWidget):
             rows = len(self.graph.column(column))
             x = column * (NODE_W + GAP_X) + NODE_W / 2
             straight = start.y() + (end.y() - start.y()) * (column - src.column) / span
-            y = min((self._gap_y(r) for r in range(rows + 1)), key=lambda gy: abs(gy - straight))
+            gap = min((self._gap_y(r) for r in range(rows + 1)), key=lambda gy: abs(gy - straight))
+            k = lanes.get((column, gap), 0)
+            lanes[(column, gap)] = k + 1
+            y = gap + (k + 1) // 2 * LANE * (1 if k % 2 else -1)       # 0, +5, -5, +10, -10 …
             points += [QPointF(x - NODE_W / 2, y), QPointF(x + NODE_W / 2, y)]     # bends only between columns
         return points
 
@@ -299,14 +315,16 @@ class WorkflowGraphPage(QWidget):
     def selected(self) -> str | None:
         return self.view.current
 
-    def select(self, name: str | None):
-        """Select a task in the graph and the list, and show its details."""
+    def select(self, name: str | None, *, reveal: bool = True):
+        """Select a task in the graph and the list, and show its details. reveal: scroll it into view (not on a
+        refresh, which keeps the viewport the engineer left)."""
         self.view.current = name
         self.scene.blockSignals(True)
         self.scene.clearSelection()
         if name in self._items:
             self._items[name].setSelected(True)
-            self.view.ensureVisible(self._items[name], 40, 40)
+            if reveal:
+                self.view.ensureVisible(self._items[name], 40, 40)
         self.scene.blockSignals(False)
         self.node_list.blockSignals(True)
         self.node_list.setCurrentRow(next((i for i in range(self.node_list.count())

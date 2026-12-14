@@ -1797,6 +1797,7 @@ class Studio(QMainWindow):
         self.overview_list.setMaximumHeight(170)
         self.overview_list.setToolTip('Click an item to go to it.')
         self.overview_list.itemClicked.connect(self.open_overview_target)
+        self.overview_list.itemActivated.connect(self.open_overview_target)        # Enter
         lay.addWidget(self.overview_list)
         self.overview_study = None
         self.last_refresh_at = None
@@ -1876,8 +1877,20 @@ class Studio(QMainWindow):
         if not target or not self.board_fresh or self.current is None or self.current['study']['id'] != study_id:
             return
         kind = target[0]
-        if kind == 'artifacts':
-            self.tabs.setCurrentWidget(self.artifact_page)
+        if kind == 'artifact':                  # ('artifact', kind, reference prefix, text in the reference)
+            self.artifact_table.clearSelection()     # the refresh must not restore another artifact
+            if self.tabs.currentWidget() is self.artifact_page:
+                self.refresh()
+            else:
+                self.tabs.setCurrentWidget(self.artifact_page)
+            self.artifact_table.clearSelection()
+            for row, artifact in enumerate(self.catalog):
+                if artifact.kind == target[1] and artifact.reference.startswith(target[2]) \
+                        and target[3] in artifact.reference:
+                    self.artifact_table.selectRow(row)
+                    break
+            else:
+                self._overview_target_gone(f'{target[1]} {target[2].strip()} is not in the catalog')
             return
         if kind == 'task':
             self.tabs.setCurrentWidget(self.workflow_page)
@@ -1885,6 +1898,9 @@ class Studio(QMainWindow):
                 if self.workflow.item(row, 0) and self.workflow.item(row, 0).text() == target[1]:
                     self.workflow.selectRow(row)
                     break
+            else:
+                self.workflow.clearSelection()      # never leave another task's actions on offer
+                self._overview_target_gone(f'Task {target[1]} is not on the board')
         elif kind == 'request':
             self.tabs.setCurrentWidget(self.request_page)
             for row in range(self.requests.rowCount()):
