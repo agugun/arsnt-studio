@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Test Data Readiness against Core's real output for a study loaded from a deck-extract package (agugun/arsnt#329), a refused package and an incomplete inbox: every Core finding is shown under its modeler, including the package's provenance and partial coverage, with Core's readiness and nothing added (#4).
 - Check ARSNT Core by its contract (`arsnt contract --json`: contract revision 1, schema 24, a current workspace database) instead of the 1.1.0 version string and `schema_by` metadata, which rejected every ARSNT 1.1.1 install; show Core's recovery message otherwise. Read the review workbench link and the ResInsight result from Core's `--json` output instead of its messages. Needs ARSNT 1.2.0 or later (agugun/arsnt#325) (#2).
 - Align Studio version with ARSNT Core `1.2.0` (`1.2.0.dev0`); add ResInsight-style Project Tree layout (hiding duplicate tab bars), native PySide6 QC & Core-gated approval workbench, ResInsight launcher, per-item workflow actions, and unified **Send to AI** (`tmux` terminal reuse + top AI Client toolbar) for the three active ARSNT clients: Claude Code, Codex CLI, and Antigravity CLI (#21).
 - Add offscreen desktop smoke tests and disable stale-board actions (#1).

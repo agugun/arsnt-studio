@@ -1,0 +1,198 @@
+{
+ "returncode": 0,
+ "stdout": {
+  "datasets": {
+   "pvt": {
+    "rows": 0,
+    "samples": [],
+    "sources": []
+   },
+   "tops": {
+    "rows": 0,
+    "wells": [],
+    "surfaces": [],
+    "sources": []
+   },
+   "logs": {
+    "rows": 0,
+    "unit": "files",
+    "wells": [],
+    "curves": [],
+    "sources": []
+   },
+   "geo_spec": {
+    "rows": 0,
+    "sources": []
+   },
+   "contacts": {
+    "rows": 0,
+    "sources": []
+   },
+   "scal": {
+    "rows": 0,
+    "unit": "rock types",
+    "sources": []
+   },
+   "wells": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "surveys": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "perforations": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "controls": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "history": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "files": {
+    "rows": 11,
+    "unit": "files",
+    "categories": {
+     "deck": 10,
+     "decks": 1
+    },
+    "not_ok": 0,
+    "sources": []
+   },
+   "deck": {
+    "rows": 198,
+    "source": "/tmp/tmpqj4spa5b/source/SPE9.DATA",
+    "grid": {
+     "nx": 24,
+     "ny": 25,
+     "nz": 15,
+     "nactive": 9000
+    },
+    "start_date": "2015-01-01",
+    "end_date": "2017-06-19",
+    "schedule_mode": "verbatim",
+    "coverage": {
+     "regenerated": 10,
+     "mapped": 32,
+     "passthrough": 18,
+     "applied": 4
+    },
+    "tables": {
+     "fluid.density": 1,
+     "fluid.pvdg": 11,
+     "fluid.pvto": 12,
+     "fluid.pvtw": 1,
+     "fluid.rsvd": 2,
+     "res.contacts": 1,
+     "res.rock": 1,
+     "res.sgof": 10,
+     "res.swof": 30,
+     "well.well_completions": 26,
+     "well.well_events": 76,
+     "well.well_groups": 1,
+     "well.wells": 26
+    },
+    "sources": [
+     "SRC9.deck-extract (SPE9.DATA) (198 rows)"
+    ]
+   }
+  },
+  "issues": [
+   {
+    "modeler": "data",
+    "severity": "warning",
+    "item": "passthrough",
+    "message": "18 keyword(s) have no model home and are carried verbatim by the deck builder"
+   },
+   {
+    "modeler": "well",
+    "severity": "warning",
+    "item": "schedule",
+    "message": "the schedule is carried verbatim (WELSPECS INJE1 uses items beyond 6; WELSPECS PRODU10 uses items beyond 6; WELSPECS PRODU11 uses items beyond 6): the well model holds wells and completions, the deck keeps the original schedule text"
+   },
+   {
+    "modeler": "data",
+    "severity": "warning",
+    "item": "provenance",
+    "message": "read from the deck-extract package SRC9.deck-extract (exported by ARSNT 1.1.1 from study SRC9): every table and array was extracted from the deck SPE9.DATA; none is a field or lab measurement"
+   },
+   {
+    "modeler": "data",
+    "severity": "warning",
+    "item": "notes.txt",
+    "message": "notes.txt is outside the deck-extract package: a study rebuilt from a deck doesn't read it"
+   }
+  ],
+  "ready": {
+   "fluid": true,
+   "geo": true,
+   "res": true,
+   "well": true
+  },
+  "all_ready": true,
+  "spoken_summary": "Read SRC9.deck-extract (SPE9.DATA): grid 24 by 25 by 15 (9000 active), 26 wells, 198 table rows; schedule verbatim. (check only: nothing was written)",
+  "loaded": false,
+  "deck": {
+   "source": "/tmp/tmpqj4spa5b/source/SPE9.DATA",
+   "grid": {
+    "nx": 24,
+    "ny": 25,
+    "nz": 15,
+    "nactive": 9000
+   },
+   "coverage": {
+    "regenerated": 10,
+    "mapped": 32,
+    "passthrough": 18,
+    "applied": 4
+   },
+   "schedule_mode": "verbatim",
+   "start_date": "2015-01-01",
+   "end_date": "2017-06-19",
+   "rows": 198,
+   "tables": {
+    "fluid": {
+     "pvto": 12,
+     "pvdg": 11,
+     "pvtw": 1,
+     "density": 1,
+     "rsvd": 2
+    },
+    "geo": {},
+    "res": {
+     "rock": 1,
+     "swof": 30,
+     "sgof": 10,
+     "contacts": 1
+    },
+    "well": {
+     "well_groups": 1,
+     "wells": 26,
+     "well_completions": 26,
+     "well_events": 76
+    }
+   },
+   "extract": {
+    "package": "SRC9.deck-extract",
+    "format_version": 1,
+    "exported_by": "1.1.1",
+    "exported_at": "2026-12-14T10:44:20+00:00",
+    "exported_from_study": "SRC9",
+    "source_name": "SPE9.DATA",
+    "source_sha256": "702177718d151eafaf365f236c3b177660d05079096cc5f29ca785768f9d5fff",
+    "source_included": true,
+    "source_missing": [],
+    "origin": "Extracted from the source deck by OPM's parser (arsnt.deck.importer): tables row for row, cell arrays as the parser reads them after the deck's own edits. Derived simulation input, not field or lab measurements: the lab reports, logs and tops the deck was made from can't be recovered from it."
+   }
+  }
+ }
+}

@@ -1,0 +1,131 @@
+{
+ "returncode": 2,
+ "stdout": {
+  "datasets": {
+   "pvt": {
+    "rows": 0,
+    "samples": [],
+    "sources": []
+   },
+   "tops": {
+    "rows": 0,
+    "wells": [],
+    "surfaces": [],
+    "sources": []
+   },
+   "logs": {
+    "rows": 0,
+    "unit": "files",
+    "wells": [],
+    "curves": [],
+    "sources": []
+   },
+   "geo_spec": {
+    "rows": 0,
+    "sources": []
+   },
+   "contacts": {
+    "rows": 0,
+    "sources": []
+   },
+   "scal": {
+    "rows": 0,
+    "unit": "rock types",
+    "sources": []
+   },
+   "wells": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "surveys": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "perforations": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "controls": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "history": {
+    "rows": 0,
+    "wells": [],
+    "sources": []
+   },
+   "files": {
+    "rows": 0,
+    "unit": "files",
+    "categories": {},
+    "not_ok": 0,
+    "sources": []
+   },
+   "deck": {
+    "rows": 0,
+    "sources": []
+   }
+  },
+  "issues": [
+   {
+    "modeler": "fluid",
+    "severity": "required",
+    "item": "lab report",
+    "message": "no PVT lab report workbook in the template format (arsnt fluid template lab.xlsx); a PDF report must be typed into the template"
+   },
+   {
+    "modeler": "geo",
+    "severity": "required",
+    "item": "tops",
+    "message": "no tops table (columns well_name, surface, x, y, tvd)"
+   },
+   {
+    "modeler": "geo",
+    "severity": "required",
+    "item": "logs",
+    "message": "no LAS well logs (porosity, permeability, shale volume)"
+   },
+   {
+    "modeler": "geo",
+    "severity": "required",
+    "item": "grid spec",
+    "message": "no geo spec (geo.json: surfaces in order, layers per zone, areal grid x0/y0/dx/dy/nx/ny, contacts datum_depth/datum_pressure/owc_depth): the engineer gives the grid and contacts"
+   },
+   {
+    "modeler": "res",
+    "severity": "required",
+    "item": "contacts",
+    "message": "no contacts (geo.json 'contacts': datum_depth, datum_pressure, owc_depth, goc_depth): the engineer gives them"
+   },
+   {
+    "modeler": "well",
+    "severity": "required",
+    "item": "wells",
+    "message": "no wells table (columns well_name and x, y; type and phase for the wells that are completed)"
+   },
+   {
+    "modeler": "data",
+    "severity": "warning",
+    "item": "not recognised",
+    "message": "wells.csv: not recognised as a table (columns Well, Type, Phase\\nP1, PRODUCER, OIL): closest to wells, which needs phase"
+   }
+  ],
+  "ready": {
+   "fluid": false,
+   "geo": false,
+   "res": false,
+   "well": false
+  },
+  "all_ready": false,
+  "spoken_summary": "Nothing is loaded yet.",
+  "unrecognised": [
+   "wells.csv"
+  ],
+  "decks": [],
+  "loaded": false
+ }
+}
