@@ -261,8 +261,11 @@ class StudyReader:
                         'open_feedback': feedback, 'request_history': request_history}
             if include_artifacts:
                 snapshot['artifacts'] = read_catalog(con, study[0], tasks, spec)
+            reviews = read_reviews(con, study[0], tasks, spec, feedback_id)
+            # what waits on the human, on every refresh: the overview shows it on any page (#31)
+            snapshot['pending_reviews'] = {'models': reviews['pending_models'], 'decks': reviews['pending_decks']}
             if include_reviews:
-                snapshot['reviews'] = read_reviews(con, study[0], tasks, spec, feedback_id)
+                snapshot['reviews'] = reviews
             return snapshot
 
     def viewer_target(self, study_id: int, kind: str, target_id: int, *, board_recorded=UNSET) -> str:

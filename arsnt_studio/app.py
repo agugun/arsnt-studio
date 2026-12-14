@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QTabWidget, QTableWidget, QTableWidgetItem, QPlainTextEdit,
     QFileDialog, QMessageBox, QTreeView, QFileSystemModel, QAbstractItemView, QHeaderView,
     QTreeWidget, QTreeWidgetItem, QSplitter, QDockWidget, QToolBar, QToolButton, QMenu, QFrame,
-    QLineEdit, QDialog, QDialogButtonBox, QFormLayout, QListWidget, QListWidgetItem,
+    QLineEdit, QDialog, QDialogButtonBox, QFormLayout, QListWidget, QListWidgetItem, QProgressBar,
 )
 from .ai_dispatch import (
     AIClientInfo, build_headless_command, build_interactive_command,
@@ -27,6 +27,7 @@ from .artifacts import task_result_id
 from .collaboration import continuation_prompt, task_handover_prompt
 from . import evidence as ev
 from .theme import apply_theme, make_icon, status_colors
+from . import overview as ov
 from .workbench import NativeQCWorkbench, run_interactive_decision
 
 
@@ -257,6 +258,7 @@ class Studio(QMainWindow):
         wf_layout = QVBoxLayout(self.workflow_page)
         wf_layout.setContentsMargins(8, 8, 8, 8)
         wf_layout.setSpacing(6)
+        wf_layout.addWidget(self._build_overview())
         self.workflow_action_layout = QHBoxLayout()
         self.workflow_action_layout.setSpacing(6)
         self.workflow_action_hint = QLabel('Select a workflow item to see available actions (or right-click a row).')
@@ -275,7 +277,7 @@ class Studio(QMainWindow):
         self.tabs.addTab(self.workflow_page, make_icon('workflow'), 'Workflow')
 
         # 1: Agent requests
-        request_page = QWidget()
+        request_page = self.request_page = QWidget()
         request_layout = QVBoxLayout(request_page)
         request_layout.setContentsMargins(8, 8, 8, 8)
         request_layout.setSpacing(6)
@@ -1169,7 +1171,6 @@ class Studio(QMainWindow):
         if self.current is not None:
             st = self.current['study']
             tasks = self.current['tasks']
-            done_count = sum(t['status'] == 'done' for t in tasks)
             open_reqs = len(self.current['requests'])
             open_fb = len(self.current.get('open_feedback', []))
             event_count = len(self.current.get('events', []))
@@ -1181,7 +1182,7 @@ class Studio(QMainWindow):
             )
             root_label = f"{st['name']} ({st['status']})"
         else:
-            done_count = open_reqs = open_fb = event_count = artifact_count = 0
+            open_reqs = open_fb = event_count = artifact_count = 0
             tasks = []
             pending_count = None
             root_label = 'No study selected' if self.reader else 'No workspace connected'
@@ -1201,7 +1202,8 @@ class Studio(QMainWindow):
                 self._nav_items[(tab_index, sub_index)] = node
             return node
 
-        wf_label = f'Workflow ({done_count}/{len(tasks)})' if tasks else 'Workflow'
+        counted = ov.progress(self.current) if self.current is not None else None      # the overview's count
+        wf_label = f'Workflow ({counted.done}/{counted.applicable})' if tasks and counted else 'Workflow'
         add_node(root, wf_label, 'workflow', 0)
 
         data_group = add_node(root, 'Data Readiness', 'data', 2)
@@ -1287,11 +1289,11 @@ class Studio(QMainWindow):
         if self.current is not None:
             st = self.current['study']
             tasks = self.current['tasks']
-            done_count = sum(t['status'] == 'done' for t in tasks)
+            counted = ov.progress(self.current)
             add_group('Study', [
                 ('Name', st['name']),
                 ('Status', st['status']),
-                ('Tasks done', f'{done_count} / {len(tasks)}'),
+                ('Tasks done', f'{counted.done} of {counted.applicable} applicable'),
                 ('Open requests', str(len(self.current['requests']))),
                 ('Open feedback', str(len(self.current.get('open_feedback', [])))),
                 ('Requirement', st.get('requirement') or '—'),
@@ -1746,6 +1748,7 @@ class Studio(QMainWindow):
         self.evidence_question.clear()  # nor does the question asked about it (#59)
         self._show_sign_in(None)       # nor does an offer to sign in
         self.path_label.setText(str(conn.config))
+        self.last_refresh_at = None
         self.current = None
         self.board_fresh = False
         self.folder = None
@@ -1757,6 +1760,139 @@ class Studio(QMainWindow):
         self.display_artifacts([])
         self._log_info(f'Connected to workspace: {conn.config} ({len(studies)} studies)')
         self.populate(studies)
+
+    # ------------------------------------------------------------ Study overview (#31)
+    def _build_overview(self) -> QFrame:
+        box = QFrame()
+        box.setObjectName('overviewPanel')
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setSpacing(4)
+        top = QHBoxLayout()
+        self.overview_progress = QLabel('')
+        self.overview_progress.setObjectName('overviewProgress')
+        top.addWidget(self.overview_progress)
+        self.overview_bar = QProgressBar()
+        self.overview_bar.setTextVisible(False)
+        self.overview_bar.setMaximumHeight(8)
+        self.overview_bar.setMinimumWidth(160)
+        top.addWidget(self.overview_bar, 1)
+        self.overview_fresh = QLabel('')
+        self.overview_fresh.setObjectName('sectionHint')
+        top.addWidget(self.overview_fresh)
+        lay.addLayout(top)
+        self.overview_definition = QLabel('')
+        self.overview_definition.setObjectName('sectionHint')
+        self.overview_definition.setWordWrap(True)
+        lay.addWidget(self.overview_definition)
+        self.overview_list = QListWidget()
+        self.overview_list.setMaximumHeight(170)
+        self.overview_list.setToolTip('Click an item to go to it.')
+        self.overview_list.itemClicked.connect(self.open_overview_target)
+        lay.addWidget(self.overview_list)
+        self.overview_study = None
+        self.last_refresh_at = None
+        self._show_overview_lines(ov.not_connected())
+        self.overview_bar.setVisible(False)
+        return box
+
+    def _show_overview_lines(self, lines):
+        self.overview_list.clear()
+        indent = '    ' if any(line.heading for line in lines) else ''
+        for line in lines:
+            item = QListWidgetItem(line.text if line.heading else indent + line.text)
+            if line.heading:
+                font = item.font()
+                font.setBold(True)
+                item.setFont(font)
+                item.setFlags(Qt.ItemIsEnabled)
+            else:
+                item.setData(Qt.UserRole, line.target)
+                if line.target is None:
+                    item.setFlags(Qt.ItemIsEnabled)
+                colors = status_colors({'fail': 'failed', 'warn': 'open'}.get(line.tone), self.theme_name)
+                if colors is not None:
+                    item.setForeground(colors[1])
+            self.overview_list.addItem(item)
+
+    def show_overview(self):
+        """Fill the overview from the board just read, or with guidance when there is no board."""
+        self.overview_list.setEnabled(True)
+        if self.connection is None:
+            self.overview_study = None
+            self.overview_progress.setText('')
+            self.overview_definition.setText('')
+            self.overview_fresh.setText('')
+            self.overview_bar.setVisible(False)
+            self._show_overview_lines(ov.not_connected())
+            return
+        if self.current is None:
+            self.overview_study = None
+            self.overview_progress.setText('No studies')
+            self.overview_definition.setText('')
+            self.overview_fresh.setText(f'Refreshed {self.last_refresh_at}' if self.last_refresh_at else '')
+            self.overview_bar.setVisible(False)
+            self._show_overview_lines(ov.empty_workspace(str(self.connection.working_dir),
+                                                         str(self.connection.config)))
+            return
+        snap = self.current
+        progress = ov.progress(snap)
+        self.overview_study = snap['study']['id']
+        self.overview_progress.setText(f"{snap['study']['name']} · {snap['study']['status']} · {progress.text}")
+        self.overview_bar.setVisible(progress.applicable > 0)
+        self.overview_bar.setRange(0, max(progress.applicable, 1))
+        self.overview_bar.setValue(progress.done)
+        self.overview_definition.setText(progress.definition)
+        self.overview_fresh.setText(f'Refreshed {self.last_refresh_at}')
+        lines = ov.attention(snap)
+        self._show_overview_lines((lines or [ov.Line('Nothing needs your attention now.')]) + ov.next_steps(snap))
+
+    def _overview_stale(self, reason: str):
+        when = QTime.currentTime().toString(Qt.ISODate)
+        last = f' Last successful refresh: {self.last_refresh_at}.' if self.last_refresh_at else ''
+        self.overview_fresh.setText(f'STALE since {when}')
+        self.overview_definition.setText(f'STALE: {reason}.{last} What is shown is the last recorded board; links '
+                                         f'and actions are off until a refresh succeeds.')
+        self.overview_list.setEnabled(False)
+
+    def open_overview_target(self, item):
+        """Go to the item's exact target: a task row, a request, a pending review or a feedback thread."""
+        target = item.data(Qt.UserRole)
+        if target and target[0] == 'copy':          # a command to run in a terminal: no board needed
+            QApplication.clipboard().setText(target[1])
+            self.statusBar().showMessage('Command copied: paste it in a terminal.')
+            return
+        if not target or not self.board_fresh or self.current is None \
+                or self.current['study']['id'] != self.overview_study:
+            return
+        kind = target[0]
+        if kind == 'task':
+            self.tabs.setCurrentWidget(self.workflow_page)
+            for row in range(self.workflow.rowCount()):
+                if self.workflow.item(row, 0) and self.workflow.item(row, 0).text() == target[1]:
+                    self.workflow.selectRow(row)
+                    break
+        elif kind == 'request':
+            self.tabs.setCurrentWidget(self.request_page)
+            for row in range(self.requests.rowCount()):
+                if self.requests.item(row, 0) and self.requests.item(row, 0).text() == str(target[1]):
+                    self.requests.selectRow(row)
+                    break
+        elif kind == 'feedback':
+            self.review_thread_id = target[1]
+            if self.tabs.currentWidget() is self.reviews_page:
+                self.refresh()
+            else:
+                self.tabs.setCurrentWidget(self.reviews_page)       # refreshes, and selects the thread
+        elif kind == 'review':
+            if self.tabs.currentWidget() is self.reviews_page:
+                self.refresh()
+            else:
+                self.tabs.setCurrentWidget(self.reviews_page)
+            for row, pending in enumerate(getattr(self, 'pending_review_rows', [])):
+                if (pending['review'], pending['kind'], pending['core_id']) == target[1:]:
+                    self.pending_reviews.selectRow(row)
+                    break
 
     def populate(self, studies):
         old = self.selector.currentData() if self.current is not None else None
@@ -1787,6 +1923,7 @@ class Studio(QMainWindow):
         self.statusBar().showMessage(f'STALE — {reason}')
         self._set_connection_badge('STALE', 'stale')
         self.summary.setText('STALE — refresh failed. The last recorded board is not current.')
+        self._overview_stale(reason)
         for observation in (self.loaded_data, self.raw_inbox):
             if observation.observed or observation is self.pending_observation:
                 observation.clear('Unknown. The study board became stale. Recheck after it refreshes.')
@@ -1817,6 +1954,8 @@ class Studio(QMainWindow):
             self._rebuild_project_tree()
             self._update_property_editor()
             self.set_actions(False)
+            self.last_refresh_at = QTime.currentTime().toString(Qt.ISODate)
+            self.show_overview()
             return
         if self.current and self.current['study']['id'] != study_id:
             self.current = None
@@ -1842,13 +1981,15 @@ class Studio(QMainWindow):
             return
         self.current = snap
         self.board_fresh = True
+        self.last_refresh_at = QTime.currentTime().toString(Qt.ISODate)
+        self.show_overview()
         self._evidence_after_refresh()
         st = snap['study']
         tasks = snap['tasks']
         req = snap['requests']
-        self.summary.setText(
-            f"{st['name']}  |  {st['status']}  |  {sum(t['status']=='done' for t in tasks)} / {len(tasks)} "
-            f"recorded tasks done  |  {len(req)} open requests\n{st.get('requirement','')}"
+        self.summary.setText(       # the same count as the overview (#31)
+            f"{st['name']}  |  {st['status']}  |  {ov.progress(snap).text}  |  {len(req)} open requests\n"
+            f"{st.get('requirement','')}"
         )
         fill_table(
             self.workflow,
