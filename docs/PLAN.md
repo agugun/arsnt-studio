@@ -23,6 +23,8 @@ Python 3.11+ / PySide6 Qt Widgets, local-first, independent repository. ARSNT ag
 
 ## AI coordination
 
+The rules are in [AGENTS.md](../AGENTS.md) ("Shared development across the three clients"); this section records the original assignment.
+
 Codex: S01, then adapter implementation and tests. Claude: independent core interface audit / future model forms. Antigravity: UI interaction design, accessibility and independent GUI test. Roles interchangeable; one active implementation owner per task. Use separate worktrees and disposable test databases. Do not run parallel writes on shared test studies. Handover records contain task ID, owner, source commit, branch, files, decisions, commands, tests, blockers, next exact step. Each task ends with review by a different AI when practical and maintainer acceptance. Do not publish without permission.
 
 ## Release gates
