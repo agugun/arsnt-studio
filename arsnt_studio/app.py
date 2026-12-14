@@ -12,17 +12,18 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QTabWidget, QTableWidget, QTableWidgetItem, QPlainTextEdit,
     QFileDialog, QMessageBox, QTreeView, QFileSystemModel, QAbstractItemView, QHeaderView,
     QTreeWidget, QTreeWidgetItem, QSplitter, QDockWidget, QToolBar, QToolButton, QMenu, QFrame,
-    QLineEdit, QDialog, QDialogButtonBox, QFormLayout,
+    QLineEdit, QDialog, QDialogButtonBox, QFormLayout, QListWidget, QListWidgetItem,
 )
 from .ai_dispatch import (
     AIClientInfo, build_headless_command, build_interactive_command,
     build_reusable_terminal_launch, build_tmux_attach_launch,
-    detect_clients, find_existing_tmux_pane, send_prompt_to_tmux_pane, TmuxPaneUnsafe,
+    detect_clients, find_existing_tmux_pane, send_prompt_to_tmux_pane, TmuxPaneUnsafe, terminal_state,
 )
 from .artifacts import MODEL_KINDS, inspect_artifact
 from .backend import (Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory,
                       parse_resinsight_launch, viewer_recovery)
 from .collaboration import continuation_prompt, task_handover_prompt
+from . import evidence as ev
 from .theme import apply_theme, make_icon, status_colors
 from .workbench import NativeQCWorkbench, run_interactive_decision
 
@@ -602,7 +603,283 @@ class Studio(QMainWindow):
         self.ai_dock.setWidget(ai_container)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.ai_dock)
         self.tabifyDockWidget(self.info_dock, self.ai_dock)
+        self._build_evidence_dock()
         self.info_dock.raise_()
+
+    def _build_evidence_dock(self):
+        """Ask an AI client about selected evidence (#33): attach, preview exactly what is sent, then Send."""
+        self.evidence_items: list[ev.Evidence] = []
+        self.evidence_stale: dict[tuple, str] = {}
+        self.evidence_built_for = None
+        self.evidence_dock = QDockWidget('Ask AI about Evidence', self)
+        self.evidence_dock.setObjectName('AIEvidenceDock')
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setSpacing(4)
+        self.evidence_status = QLabel()
+        self.evidence_status.setWordWrap(True)
+        self.evidence_status.setObjectName('sectionHint')
+        lay.addWidget(self.evidence_status)
+        adds = QHBoxLayout()
+        self.evidence_add_buttons = {}
+        for key, text, slot in (('task', 'Add Selected Task', self.add_task_evidence),
+                                ('feedback', 'Add Selected Feedback', self.add_feedback_evidence),
+                                ('pinned', 'Add Pinned Finding / Plot Point', self.add_pinned_evidence),
+                                ('artifact', 'Add Selected Artifact', self.add_artifact_evidence)):
+            btn = QPushButton(text)
+            btn.clicked.connect(slot)
+            adds.addWidget(btn)
+            self.evidence_add_buttons[key] = btn
+        adds.addStretch()
+        lay.addLayout(adds)
+        self.evidence_list = QListWidget()
+        self.evidence_list.setMaximumHeight(110)
+        self.evidence_list.itemChanged.connect(lambda _i: self.update_evidence_controls())
+        lay.addWidget(self.evidence_list)
+        form = QHBoxLayout()
+        form.addWidget(QLabel('Request:'))
+        self.evidence_request = QComboBox()
+        for key, (label, _text) in ev.REQUEST_TYPES.items():
+            self.evidence_request.addItem(label, key)
+        self.evidence_request.currentIndexChanged.connect(lambda _i: self.update_evidence_controls())
+        form.addWidget(self.evidence_request)
+        form.addWidget(QLabel('Question:'))
+        self.evidence_question = QLineEdit()
+        self.evidence_question.setPlaceholderText('What do you want to know? (optional)')
+        self.evidence_question.textChanged.connect(lambda _t: self.update_evidence_controls())
+        form.addWidget(self.evidence_question, 1)
+        lay.addLayout(form)
+        self.evidence_preview = QPlainTextEdit()
+        self.evidence_preview.setPlaceholderText('Build the preview: this exact text, with any edits, is what Send '
+                                                 'sends.')
+        lay.addWidget(self.evidence_preview, 1)
+        bar = QHBoxLayout()
+        self.evidence_build_btn = QPushButton('Build Preview')
+        self.evidence_build_btn.clicked.connect(self.build_evidence_preview)
+        self.evidence_send_btn = QPushButton('Send')
+        self.evidence_send_btn.clicked.connect(self.send_evidence)
+        self.evidence_clear_btn = QPushButton('Clear')
+        self.evidence_clear_btn.clicked.connect(self.clear_evidence)
+        self.evidence_hint = QLabel()
+        self.evidence_hint.setObjectName('sectionHint')
+        self.evidence_hint.setWordWrap(True)
+        for w in (self.evidence_build_btn, self.evidence_send_btn, self.evidence_clear_btn):
+            bar.addWidget(w)
+        bar.addWidget(self.evidence_hint, 1)
+        lay.addLayout(bar)
+        self.evidence_dock.setWidget(box)
+        self.evidence_dock.visibilityChanged.connect(
+            lambda visible: visible and self.update_evidence_controls(observe=True))
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.evidence_dock)
+        self.tabifyDockWidget(self.info_dock, self.evidence_dock)
+
+    # ------------------------------------------------------------ Ask AI about evidence (#33)
+    def _evidence_inputs(self):
+        keys = tuple(item.key for item in self._checked_evidence())
+        return (self.evidence_request.currentData(), self.evidence_question.text(), keys)
+
+    def _checked_evidence(self) -> list:
+        out = []
+        for i in range(self.evidence_list.count()):
+            row = self.evidence_list.item(i)
+            if row.checkState() == Qt.Checked and i < len(self.evidence_items):
+                out.append(self.evidence_items[i])
+        return out
+
+    def _show_evidence_list(self):
+        self.evidence_list.blockSignals(True)
+        checked = {item.key for item in self._checked_evidence()}
+        self.evidence_list.clear()
+        for item in self.evidence_items:
+            why = self.evidence_stale.get(item.key)
+            row = QListWidgetItem(f'{item.label}' + (f'  —  STALE: {why}' if why else ''))
+            if why:
+                row.setFlags(row.flags() & ~Qt.ItemIsUserCheckable & ~Qt.ItemIsEnabled)
+                row.setCheckState(Qt.Unchecked)
+            else:
+                row.setFlags(row.flags() | Qt.ItemIsUserCheckable)
+                row.setCheckState(Qt.Checked if item.key in checked or item.key not in self._listed_keys else
+                                  Qt.Unchecked)
+            self.evidence_list.addItem(row)
+        self._listed_keys = {item.key for item in self.evidence_items}
+        self.evidence_list.blockSignals(False)
+        self.update_evidence_controls()
+
+    _listed_keys: set = set()
+
+    def _add_evidence(self, item):
+        if self.current is None or item.study_id != self.current['study']['id']:
+            return
+        if any(i.key == item.key for i in self.evidence_items):
+            self.statusBar().showMessage('That evidence is already attached.')
+            return
+        if self.evidence_items and self.evidence_items[0].study_id != item.study_id:
+            return
+        self.evidence_items.append(item)
+        self._show_evidence_list()
+        self.evidence_dock.setVisible(True)
+        self.evidence_dock.raise_()
+
+    def add_task_evidence(self):
+        row = self.selected_workflow_task() if self.board_fresh else None
+        if row is None:
+            self.statusBar().showMessage('Select a workflow task first.')
+            return
+        self._add_evidence(ev.from_task(self.current, row))
+
+    def _selected_feedback_row(self):
+        if self.current is None or self.review_thread_id is None:
+            return None
+        reviews = self.current.get('reviews')
+        rows = reviews['feedback'] if reviews else [{**r, 'status': 'open'} for r in self.current['open_feedback']]
+        return next((r for r in rows if r['id'] == self.review_thread_id), None)
+
+    def add_feedback_evidence(self):
+        row = self._selected_feedback_row() if self.board_fresh else None
+        if row is None:
+            self.statusBar().showMessage('Select a feedback item in Reviews first.')
+            return
+        self._add_evidence(ev.from_feedback(self.current, row))
+
+    def add_pinned_evidence(self):
+        pinned = self.workbench_page.pinned_evidence() if self.board_fresh else None
+        if pinned is None:
+            self.statusBar().showMessage('Pin a QC finding or a plot point in the QC workbench first.')
+            return
+        self._add_evidence(ev.from_workbench(self.current, pinned))
+
+    def add_artifact_evidence(self):
+        artifact = self.selected_artifact() if self.board_fresh else None
+        if artifact is None:
+            self.statusBar().showMessage('Select an artifact in the catalog first.')
+            return
+        self._add_evidence(ev.from_artifact(self.current, artifact))
+
+    def clear_evidence(self):
+        self.evidence_items, self.evidence_stale, self.evidence_built_for = [], {}, None
+        self.evidence_preview.clear()
+        self._show_evidence_list()
+
+    def _evidence_after_refresh(self):
+        """Mark what the new board contradicts: another study, or a record that moved on."""
+        if not self.evidence_items or self.current is None:
+            self.update_evidence_controls(observe=True)
+            return
+        for item in self.evidence_items:
+            if item.study_id != self.current['study']['id']:
+                self.evidence_stale[item.key] = f'it belongs to study {item.study}, not {self.current["study"]["name"]}'
+                continue
+            known = item.kind == 'task' or (item.kind == 'artifact' and 'artifacts' in self.current) or \
+                (item.kind not in ('task', 'artifact') and 'reviews' in self.current)
+            why = ev.recheck(item, self.current) if known else None
+            if why:
+                self.evidence_stale[item.key] = why
+        self._show_evidence_list()
+        self.update_evidence_controls(observe=True)
+
+    def build_evidence_preview(self):
+        items = self._checked_evidence()
+        try:
+            text = ev.compose(self.evidence_request.currentData(), self.evidence_question.text(), items,
+                              workspace=str(self.connection.working_dir) if self.connection else '',
+                              stamp=QTime.currentTime().toString(Qt.ISODate))
+        except ValueError as exc:
+            self.evidence_hint.setText(str(exc))
+            return
+        self.evidence_preview.setPlainText(text)
+        self.evidence_built_for = self._evidence_inputs()
+        self.update_evidence_controls()
+
+    def _evidence_send_blocker(self) -> str | None:
+        client = self.selected_ai_client()
+        if self.connection is None:
+            return 'Connect a workspace first.'
+        if not self.board_fresh:
+            return 'The board is stale: refresh it first.'
+        if client is None:
+            return 'No local AI client is available.'
+        if not self._can_send_to_ai():
+            return 'An AI console turn is still running.'
+        if not self._checked_evidence():
+            return 'Attach and tick at least one piece of evidence.'
+        if self.evidence_built_for != self._evidence_inputs():
+            return 'The evidence or request changed: build the preview again.'
+        if not self.evidence_preview.toPlainText().strip():
+            return 'The preview is empty.'
+        return None
+
+    def update_evidence_controls(self, *, observe: bool = False):
+        """observe: look at the client's terminal again (tmux); otherwise the last observation is shown."""
+        if not hasattr(self, 'evidence_send_btn'):
+            return
+        client = self.selected_ai_client()
+        if observe or getattr(self, '_evidence_observed_for', None) != (client and client.key,
+                                                                          self.selected_ai_mode()):
+            self._evidence_terminal = None
+            if client and self.selected_ai_mode() == 'terminal' and self.connection is not None \
+                    and self.evidence_dock.isVisible():
+                self._evidence_terminal = terminal_state(self.connection.working_dir, client.key)
+                self._evidence_observed_for = (client.key, self.selected_ai_mode())
+        task = self.selected_workflow_task() if self.current else None
+        if client is None:
+            state = 'no local AI client found on PATH'
+        elif self.ai_process is not None:
+            state = 'a console turn is running'
+        elif self.selected_ai_mode() == 'terminal':
+            state = self._evidence_terminal or 'terminal not checked yet'
+        else:
+            state = 'idle'
+        mode = self.ai_mode_combo.currentText()
+        self.evidence_status.setText(
+            f"Client: {client.label + ' (' + client.executable + ')' if client else 'none'} · Mode: {mode} · "
+            f"State: {state} · Sign-in: not checked (Studio can't see it; the client reports it when it runs) · "
+            f"Current task: {task['task'] + ' (' + task['status'] + ')' if task else 'none selected'}")
+        blocker = self._evidence_send_blocker()
+        self.evidence_send_btn.setEnabled(blocker is None)
+        self.evidence_build_btn.setEnabled(bool(self._checked_evidence()))
+        self.evidence_hint.setText(blocker or f'Ready: Send sends the preview above to {client.label}.')
+        has_board = bool(self.board_fresh and self.current)
+        for btn in self.evidence_add_buttons.values():
+            btn.setEnabled(has_board)
+
+    def send_evidence(self):
+        blocker = self._evidence_send_blocker()
+        if blocker:
+            QMessageBox.warning(self, 'Not sent', blocker)
+            return
+        items = self._checked_evidence()
+        study_id = items[0].study_id
+        # Read the study again: nothing goes out that the database no longer says
+        try:
+            fresh = self.reader.snapshot(study_id, include_artifacts=True, include_reviews=True)
+        except Exception as exc:
+            QMessageBox.warning(self, 'Not sent', f'Could not read the study again: {exc}')
+            return
+        if self.current is None or self.current['study']['id'] != study_id:
+            QMessageBox.warning(self, 'Not sent', 'The selected study changed. Nothing was sent.')
+            return
+        problems = {item.key: why for item in items if (why := ev.recheck(item, fresh))}
+        if problems:
+            self.evidence_stale.update(problems)
+            self._show_evidence_list()
+            QMessageBox.warning(self, 'Not sent', 'Nothing was sent: some evidence is no longer current.\n\n'
+                                + '\n'.join(f'• {why}' for why in problems.values())
+                                + '\n\nRemove or re-add it, then build the preview again.')
+            return
+        client = self.selected_ai_client()
+        text = self.evidence_preview.toPlainText()
+        if QMessageBox.question(
+                self, 'Send evidence to AI client',
+                f'Send exactly the preview ({len(text)} characters, {len(items)} attachment(s)) to {client.label} '
+                f'via {self.ai_mode_combo.currentText()}?\n\nThe client runs under its own identity and the '
+                f'workspace permissions; human review decisions stay with you.') != QMessageBox.Yes:
+            self._log_info('Evidence not sent: cancelled.')
+            return
+        label = 'evidence: ' + '; '.join(item.label for item in items)
+        self._log_info(f'Sending {len(items)} piece(s) of evidence to {client.label}: '
+                       + '; '.join(item.label for item in items))
+        self.send_prompt_to_ai(text, label=label, confirmed=True)
 
     def _build_toolbars(self):
         # Workspace toolbar
@@ -736,6 +1013,7 @@ class Studio(QMainWindow):
         view_menu.addAction(self.property_dock.toggleViewAction())
         view_menu.addAction(self.info_dock.toggleViewAction())
         view_menu.addAction(self.ai_dock.toggleViewAction())
+        view_menu.addAction(self.evidence_dock.toggleViewAction())
         view_menu.addSeparator()
         view_menu.addAction(self.workspace_toolbar.toggleViewAction())
         view_menu.addAction(self.study_toolbar.toggleViewAction())
@@ -796,6 +1074,8 @@ class Studio(QMainWindow):
         self.addDockWidget(Qt.BottomDockWidgetArea, self.info_dock)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.ai_dock)
         self.tabifyDockWidget(self.info_dock, self.ai_dock)
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.evidence_dock)
+        self.tabifyDockWidget(self.info_dock, self.evidence_dock)
         self.info_dock.raise_()
         self.resizeDocks([self.project_dock, self.property_dock], [270, 270], Qt.Horizontal)
         self.resizeDocks([self.project_dock, self.property_dock], [360, 280], Qt.Vertical)
@@ -1198,6 +1478,7 @@ class Studio(QMainWindow):
 
     def _on_workflow_selected(self):
         self.update_workflow_actions()
+        self.update_evidence_controls()
         self._inspect_table_row('Workflow Task', self.workflow)
 
     def workflow_actions_for(self, task_row: dict) -> list[tuple[str, str, object, bool]]:
@@ -1424,6 +1705,7 @@ class Studio(QMainWindow):
             QMessageBox.warning(self, 'Connection failed', str(exc))
             return
         self.connection, self.reader = conn, reader
+        self.clear_evidence()          # evidence from another workspace never carries over
         self.path_label.setText(str(conn.config))
         self.current = None
         self.board_fresh = False
@@ -1474,6 +1756,7 @@ class Studio(QMainWindow):
         self._log_info(f'STALE: {reason}')
         self._update_property_editor()
         self.set_actions(False)
+        self.update_evidence_controls()
 
     def refresh(self, *_):
         if not self.reader:
@@ -1520,6 +1803,7 @@ class Studio(QMainWindow):
             return
         self.current = snap
         self.board_fresh = True
+        self._evidence_after_refresh()
         st = snap['study']
         tasks = snap['tasks']
         req = snap['requests']
@@ -2218,6 +2502,7 @@ class Studio(QMainWindow):
         if client and not client.supports_continue:
             self.ai_continue_check.setChecked(False)
         self.ai_stop_btn.setEnabled(running)
+        self.update_evidence_controls()
         if self.current is not None:
             self.update_workflow_actions()
             can_copy = self.board_fresh and bool(self.handover.toPlainText())
@@ -2234,7 +2519,7 @@ class Studio(QMainWindow):
         if self.board_fresh and self.handover.toPlainText().strip():
             self.send_prompt_to_ai(self.handover.toPlainText(), label='study handover')
 
-    def send_prompt_to_ai(self, prompt: str, *, label: str):
+    def send_prompt_to_ai(self, prompt: str, *, label: str, confirmed: bool = False):
         if self.selected_ai_mode() == 'terminal':
             self.open_prompt_in_terminal(prompt, label=label)
             return
@@ -2249,7 +2534,7 @@ class Studio(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, 'Cannot send prompt to AI', str(exc))
             return
-        if QMessageBox.question(
+        if not confirmed and QMessageBox.question(
             self, 'Send prompt to local AI client',
             f'Send {label} prompt to {client.label}'
             + (' (continuing last session)' if use_continue else '')
@@ -2276,6 +2561,7 @@ class Studio(QMainWindow):
         process.finished.connect(lambda code, status: self._ai_turn_finished(process, code, status, client.label))
         process.errorOccurred.connect(lambda err: self._ai_turn_error(process, err, client.label))
         process.start()
+        process.closeWriteChannel()     # the prompt is an argument: no input, so no client waits on stdin
 
     def _append_ai_stream(self, process: QProcess, *, stderr: bool):
         data = process.readAllStandardError() if stderr else process.readAllStandardOutput()
