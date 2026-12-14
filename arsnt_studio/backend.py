@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .artifacts import MODEL_KINDS, linked_decks, linked_model_versions, read_catalog
+from .artifacts import MODEL_KINDS, linked_decks, linked_model_versions, read_catalog, study_runs, task_result_id
 from .collaboration import TASK_ORDER, read_reviews
 
 REVIEW_SEVERITIES = ('change', 'question', 'note')
@@ -211,6 +211,10 @@ def readonly(path: Path):
 def rows(con, sql, args=()):
     return [dict(r) for r in con.execute(sql, args)]
 
+VIEWER_TASKS = {'run': ('run', 'run_id'), 'deck': ('deck', 'deck_id'), 'geo': ('geo', 'version_id')}
+UNSET = object()      # viewer_target: no board_recorded given (a launch from a list, not from the board)
+
+
 class StudyReader:
     def __init__(self, connection: Connection):
         self.connection = connection
@@ -261,10 +265,14 @@ class StudyReader:
                 snapshot['reviews'] = read_reviews(con, study[0], tasks, spec, feedback_id)
             return snapshot
 
-    def viewer_target(self, study_id: int, kind: str, target_id: int) -> str:
+    def viewer_target(self, study_id: int, kind: str, target_id: int, *, board_recorded=UNSET) -> str:
         """Read again, just before a ResInsight launch: the run, deck or geo version still belongs to this study (and
         a run has finished). Returns what will open, e.g. "run #3 of deck SPE1, study SPE1"; ValueError says why
-        not. Core opens any ID it is given, whatever the study, so this check is Studio's."""
+        not. Core opens any ID it is given, whatever the study, so this check is Studio's.
+
+        board_recorded: for a launch from the board ("the study's run"), what the board showed its task recording
+        (an ID, or None). If Core now records something else, the board is out of date and nothing opens (#58).
+        A run's folder must resolve inside the workspace's file store (#58)."""
         if kind not in VIEWER_KINDS or type(target_id) is not int or target_id <= 0:
             raise ValueError(f'Unsupported ResInsight target: {kind} {target_id!r}.')
         with readonly(self.connection.database) as con:
@@ -278,17 +286,32 @@ class StudyReader:
             tasks = {t['task']: t for t in rows(con, 'SELECT task, status, result_json FROM study_tasks '
                                                      'WHERE study_id=?', (study_id,))}
             decks = {d['id']: d for d in linked_decks(con, study, tasks, spec)}
+            if board_recorded is not UNSET:
+                task, field = VIEWER_TASKS[kind]
+                now = task_result_id(tasks, task, field)
+                if now != board_recorded:
+                    shown = f'#{board_recorded}' if board_recorded is not None else 'nothing'
+                    recorded = f'#{now}' if now is not None else 'nothing'
+                    raise ValueError(f"The board is out of date: study {name}'s {task} task now records {recorded}, "
+                                     f'not {shown}.')
             if kind == 'run':
-                run = con.execute('SELECT id, deck_id, status FROM runs WHERE id=?', (target_id,)).fetchone()
-                if run is None or run['deck_id'] not in decks:
+                run = con.execute('SELECT id, deck_id, status, out_dir FROM runs WHERE id=?', (target_id,)).fetchone()
+                if (run is None or run['deck_id'] not in decks
+                        or target_id not in study_runs(con, study, tasks, spec, decks.values())):
                     raise ValueError(f'Run #{target_id} is not a run of study {name}.')
                 if run['status'] not in ('done', 'stored'):
                     raise ValueError(f"Run #{target_id} is {run['status']}, not finished: there is nothing to open "
                                      f'yet.')
+                if not _inside(run['out_dir'], self.connection.file_store):
+                    raise ValueError(f"Run #{target_id}'s folder resolves outside this workspace's file store "
+                                     f'({self.connection.file_store}): Studio opens only cases inside it.')
                 return f"run #{target_id} of deck {decks[run['deck_id']]['name']}, study {name}"
             if kind == 'deck':
                 if target_id not in decks:
                     raise ValueError(f'Deck #{target_id} is not a deck of study {name}.')
+                if decks[target_id]['path'] and not _inside(decks[target_id]['path'], self.connection.file_store):
+                    raise ValueError(f"Deck #{target_id}'s file resolves outside this workspace's file store "
+                                     f'({self.connection.file_store}): Studio opens only cases inside it.')
                 return f"initial state of deck #{target_id} ({decks[target_id]['name']}), study {name}"
             versions = {v for v in linked_model_versions('geo', tasks, decks.values()) if v is not None}
             row = con.execute(f"""
@@ -500,4 +523,14 @@ def config_file_exists(path: str) -> bool:
     try:
         return Path(path).expanduser().is_file()
     except (RuntimeError, OSError):
+        return False
+
+
+def _inside(path: str | None, root: Path) -> bool:
+    """Whether a recorded path, symlinks resolved, is inside root."""
+    if not path:
+        return False
+    try:
+        return Path(path).resolve().is_relative_to(root.resolve())
+    except (OSError, ValueError, RuntimeError):
         return False

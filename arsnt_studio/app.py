@@ -22,7 +22,8 @@ from .ai_dispatch import (
 from .artifacts import MODEL_KINDS, inspect_artifact
 from .backend import (Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory,
                       config_file_exists, config_not_found_message, core_failure_message, core_output_for_log,
-                      parse_resinsight_launch, viewer_recovery)
+                      parse_resinsight_launch, viewer_recovery, VIEWER_TASKS)
+from .artifacts import task_result_id
 from .collaboration import continuation_prompt, task_handover_prompt
 from . import evidence as ev
 from .theme import apply_theme, make_icon, status_colors
@@ -1529,7 +1530,8 @@ class Studio(QMainWindow):
             actions.append(('Open Reviews', 'feedback', lambda: self.tabs.setCurrentWidget(self.reviews_page), active))
             if task == 'geo' and vid is not None:
                 actions.append(('Open 3D in ResInsight', 'grid',
-                                lambda v=vid: self.open_in_resinsight(geo_version_id=v, label=f'geo static view (ID {v})'),
+                                lambda v=vid: self.open_in_resinsight(geo_version_id=v, label=f'geo static view (ID {v})',
+                                                                       from_board=True),
                                 viewer_idle))
             if state == 'done':
                 actions.append((f'Reopen {task}', 'refresh',
@@ -1542,7 +1544,8 @@ class Studio(QMainWindow):
                                 lambda: self.run_workflow_action('deck', 'build', 'Build simulation deck'), cli_idle))
             if did is not None:
                 actions.append(('Initial State in ResInsight', 'grid',
-                                lambda d=did: self.open_in_resinsight(deck_id=d, label=f'initial state of deck #{d}'),
+                                lambda d=did: self.open_in_resinsight(deck_id=d, label=f'initial state of deck #{d}',
+                                                                       from_board=True),
                                 viewer_idle))
             actions.append(('Open Reviews', 'feedback', lambda: self.tabs.setCurrentWidget(self.reviews_page), active))
             if state == 'done':
@@ -1556,7 +1559,8 @@ class Studio(QMainWindow):
                                 lambda: self.run_workflow_action('run', 'run', 'Run OPM Flow simulation'), cli_idle))
             if rid is not None:
                 actions.append(('Open Run in ResInsight', 'grid',
-                                lambda r=rid: self.open_in_resinsight(run_id=r, label=f'run #{r}'), viewer_idle))
+                                lambda r=rid: self.open_in_resinsight(run_id=r, label=f'run #{r}', from_board=True),
+                                viewer_idle))
             if state == 'done':
                 actions.append(('Reopen Run', 'refresh',
                                 lambda: self.run_workflow_action('run', 'reopen', 'Reopen run task'), cli_idle))
@@ -2331,13 +2335,13 @@ class Studio(QMainWindow):
     def open_study_run_in_resinsight(self):
         targets = self._study_resinsight_targets()
         if targets['run_id'] is not None:
-            self.open_in_resinsight(run_id=targets['run_id'], label=f"run #{targets['run_id']}")
+            self.open_in_resinsight(run_id=targets['run_id'], label=f"run #{targets['run_id']}", from_board=True)
 
     def open_study_init_in_resinsight(self):
         targets = self._study_resinsight_targets()
         if targets['deck_id'] is not None:
             self.open_in_resinsight(
-                deck_id=targets['deck_id'], label=f"initial state of deck #{targets['deck_id']}",
+                deck_id=targets['deck_id'], label=f"initial state of deck #{targets['deck_id']}", from_board=True,
             )
 
     def open_study_geo_in_resinsight(self):
@@ -2345,7 +2349,7 @@ class Studio(QMainWindow):
         if targets['geo_version_id'] is not None:
             self.open_in_resinsight(
                 geo_version_id=targets['geo_version_id'],
-                label=f"geo static view (ID {targets['geo_version_id']})",
+                label=f"geo static view (ID {targets['geo_version_id']})", from_board=True,
             )
 
     def open_selected_review_in_resinsight(self):
@@ -2377,7 +2381,7 @@ class Studio(QMainWindow):
                 self.open_in_resinsight(deck_id=did, label=f'initial state of deck #{did}')
 
     def open_in_resinsight(self, *, run_id: int | None = None, deck_id: int | None = None,
-                           geo_version_id: int | None = None, label: str | None = None):
+                           geo_version_id: int | None = None, label: str | None = None, from_board: bool = False):
         """Open one record of the study on screen. Studio checks it is still that study's (Core opens any ID) and
         never lets Core choose a run: the target is the one shown, or nothing opens."""
         if not self.board_fresh or self.reader is None or self.connection is None or self.viewer_process is not None:
@@ -2393,7 +2397,12 @@ class Studio(QMainWindow):
                                 'The selected study changed. Nothing was opened: refresh the board and choose again.')
             return
         try:
-            desc = self.reader.viewer_target(study_id, kind, target)
+            if from_board:      # "the study's run": what the board showed its task recording must still hold (#58)
+                task, field = VIEWER_TASKS[kind]
+                shown = task_result_id({t['task']: t for t in self.current.get('tasks') or []}, task, field)
+                desc = self.reader.viewer_target(study_id, kind, target, board_recorded=shown)
+            else:
+                desc = self.reader.viewer_target(study_id, kind, target)
             program, args = self.reader.resinsight_command(
                 run_id=run_id, deck_id=deck_id, geo_version_id=geo_version_id,
             )
@@ -2446,14 +2455,19 @@ class Studio(QMainWindow):
         # Core started the process; whether its window shows the case, Studio can't see
         started = f'process {launch.pid}' if launch.pid else 'process'
         self._log_info(f'ResInsight started ({started}) for {desc}: {launch.case or detail}. {detail}')
-        self.statusBar().showMessage(f'ResInsight started for {desc}; checking it is still running…')
         if launch.pid and not launch.windows:
+            self.statusBar().showMessage(f'ResInsight started for {desc}; checking it is still running…')
             QTimer.singleShot(VIEWER_CHECK_MS, self, lambda: self._viewer_still_running(launch, desc))
+        else:   # a Windows process (WSL) or no process ID: Studio can't follow it (#58)
+            self.statusBar().showMessage(f'ResInsight started for {desc}. Studio cannot check it from here: look for '
+                                         f'its window.')
 
     def _viewer_still_running(self, launch, desc: str):
         """A few seconds after the launch: still running is all Studio can confirm, not what the window shows."""
         try:
             os.kill(launch.pid, 0)
+            if _exited_unreaped(launch.pid):      # a zombie answers kill(0) but has exited (#58)
+                raise ProcessLookupError
         except ProcessLookupError:
             tail = ''
             if launch.log:
@@ -2750,6 +2764,15 @@ class Studio(QMainWindow):
             detail = bytes(process.readAllStandardError()).decode('utf-8', errors='replace')[:1000].strip()
             observation.clear(f'Unknown. {exc}\n{detail}'.strip())
             self._log_info(f'Data observation failed: {exc}')
+
+
+def _exited_unreaped(pid: int) -> bool:
+    """Whether a process exists only as a zombie (exited, not yet reaped), on Linux; False where /proc can't tell."""
+    try:
+        stat = Path(f'/proc/{pid}/stat').read_text()
+    except OSError:
+        return False
+    return stat[stat.rfind(')') + 2:].startswith('Z')
 
 
 def start_detached(program: str, args: list[str], working_dir: str) -> bool:
