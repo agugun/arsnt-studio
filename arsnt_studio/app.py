@@ -28,6 +28,7 @@ from .collaboration import continuation_prompt, task_handover_prompt
 from . import evidence as ev
 from .theme import apply_theme, make_icon, status_colors
 from . import overview as ov
+from .graph_view import WorkflowGraphPage
 from .workbench import NativeQCWorkbench, run_interactive_decision
 
 
@@ -524,6 +525,11 @@ class Studio(QMainWindow):
         self.workbench_page.status_message.connect(self._log_info)
         self.workbench_page.decision_recorded.connect(self.refresh)
         self.tabs.addTab(self.workbench_page, make_icon('grid'), 'QC && Visualization')
+
+        # 9: Workflow graph (#29)
+        self.graph_page = WorkflowGraphPage(lambda target: self.open_target(target, self.graph_page.study_id),
+                                            lambda: self.theme_name)
+        self.tabs.addTab(self.graph_page, make_icon('workflow'), 'Workflow graph')
 
         self.tabs.currentChanged.connect(self.refresh_detail_tab)
         self.tabs.currentChanged.connect(self._sync_project_tree_from_tabs)
@@ -1205,6 +1211,7 @@ class Studio(QMainWindow):
         counted = ov.progress(self.current) if self.current is not None else None      # the overview's count
         wf_label = f'Workflow ({counted.done}/{counted.applicable})' if tasks and counted else 'Workflow'
         add_node(root, wf_label, 'workflow', 0)
+        add_node(root, 'Workflow Graph', 'workflow', 9)
 
         data_group = add_node(root, 'Data Readiness', 'data', 2)
         add_node(data_group, 'Loaded Inventory', 'data', 2, 0)
@@ -1749,6 +1756,7 @@ class Studio(QMainWindow):
         self._show_sign_in(None)       # nor does an offer to sign in
         self.path_label.setText(str(conn.config))
         self.last_refresh_at = None
+        self.graph_page.show_message('Loading the board…')
         self.current = None
         self.board_fresh = False
         self.folder = None
@@ -1789,6 +1797,7 @@ class Studio(QMainWindow):
         self.overview_list.setMaximumHeight(170)
         self.overview_list.setToolTip('Click an item to go to it.')
         self.overview_list.itemClicked.connect(self.open_overview_target)
+        self.overview_list.itemActivated.connect(self.open_overview_target)        # Enter
         lay.addWidget(self.overview_list)
         self.overview_study = None
         self.last_refresh_at = None
@@ -1856,22 +1865,42 @@ class Studio(QMainWindow):
         self.overview_list.setEnabled(False)
 
     def open_overview_target(self, item):
-        """Go to the item's exact target: a task row, a request, a pending review or a feedback thread."""
-        target = item.data(Qt.UserRole)
+        self.open_target(item.data(Qt.UserRole), self.overview_study)
+
+    def open_target(self, target, study_id):
+        """Go to a link's exact target: a task row, a request, a pending review, a feedback thread or the artifacts.
+        study_id: the study the link was made for; a link from another study, or on a stale board, does nothing."""
         if target and target[0] == 'copy':          # a command to run in a terminal: no board needed
             QApplication.clipboard().setText(target[1])
             self.statusBar().showMessage('Command copied: paste it in a terminal.')
             return
-        if not target or not self.board_fresh or self.current is None \
-                or self.current['study']['id'] != self.overview_study:
+        if not target or not self.board_fresh or self.current is None or self.current['study']['id'] != study_id:
             return
         kind = target[0]
+        if kind == 'artifact':                  # ('artifact', kind, reference prefix, text in the reference)
+            self.artifact_table.clearSelection()     # the refresh must not restore another artifact
+            if self.tabs.currentWidget() is self.artifact_page:
+                self.refresh()
+            else:
+                self.tabs.setCurrentWidget(self.artifact_page)
+            self.artifact_table.clearSelection()
+            for row, artifact in enumerate(self.catalog):
+                if artifact.kind == target[1] and artifact.reference.startswith(target[2]) \
+                        and target[3] in artifact.reference:
+                    self.artifact_table.selectRow(row)
+                    break
+            else:
+                self._overview_target_gone(f'{target[1]} {target[2].strip()} is not in the catalog')
+            return
         if kind == 'task':
             self.tabs.setCurrentWidget(self.workflow_page)
             for row in range(self.workflow.rowCount()):
                 if self.workflow.item(row, 0) and self.workflow.item(row, 0).text() == target[1]:
                     self.workflow.selectRow(row)
                     break
+            else:
+                self.workflow.clearSelection()      # never leave another task's actions on offer
+                self._overview_target_gone(f'Task {target[1]} is not on the board')
         elif kind == 'request':
             self.tabs.setCurrentWidget(self.request_page)
             for row in range(self.requests.rowCount()):
@@ -1937,6 +1966,7 @@ class Studio(QMainWindow):
         self._set_connection_badge('STALE', 'stale')
         self.summary.setText('STALE — refresh failed. The last recorded board is not current.')
         self._overview_stale(reason)
+        self.graph_page.set_stale(reason)
         for observation in (self.loaded_data, self.raw_inbox):
             if observation.observed or observation is self.pending_observation:
                 observation.clear('Unknown. The study board became stale. Recheck after it refreshes.')
@@ -1974,6 +2004,7 @@ class Studio(QMainWindow):
             self.set_actions(False)
             self.last_refresh_at = QTime.currentTime().toString(Qt.ISODate)
             self.show_overview()
+            self.graph_page.show_message('No studies in this workspace: see the Workflow page to create one.')
             return
         if self.current and self.current['study']['id'] != study_id:
             self.current = None
@@ -1986,6 +2017,7 @@ class Studio(QMainWindow):
                 fill_table(t, [], theme=self.theme_name)
             self.clear_collaboration()
             self.display_artifacts([])
+            self.graph_page.show_message('Loading the selected study…')     # never the previous study's graph
         try:
             page = self.tabs.currentWidget()
             if page is self.artifact_page:
@@ -2001,6 +2033,7 @@ class Studio(QMainWindow):
         self.board_fresh = True
         self.last_refresh_at = QTime.currentTime().toString(Qt.ISODate)
         self.show_overview()
+        self.graph_page.set_board(snap)
         self._evidence_after_refresh()
         st = snap['study']
         tasks = snap['tasks']
