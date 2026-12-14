@@ -31,6 +31,28 @@ def workspace(tmp_path):
                                  comment TEXT,severity TEXT,status TEXT,reviewer TEXT,created_at TEXT,response TEXT);
     CREATE TABLE review_messages(id INTEGER PRIMARY KEY,feedback_id INTEGER,author_role TEXT,author TEXT,body TEXT,
                                  kind TEXT,created_at TEXT);
+    CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT, sha256 TEXT, size_bytes INTEGER);
+    CREATE TABLE decks(id INTEGER PRIMARY KEY, name TEXT, status TEXT, deck_file_id INTEGER,
+               fluid_version_id INTEGER, geo_version_id INTEGER, res_version_id INTEGER,
+               well_version_id INTEGER);
+    CREATE TABLE runs(id INTEGER PRIMARY KEY, deck_id INTEGER, status TEXT, out_dir TEXT, log_path TEXT,
+              smspec_path TEXT);
+    CREATE TABLE hm_studies(id INTEGER PRIMARY KEY, study TEXT, deck_id INTEGER);
+    CREATE TABLE hm_proposals(hm_id INTEGER, confirm_run_id INTEGER);
+    CREATE TABLE scenarios(study_id INTEGER, deck_id INTEGER);
+    CREATE TABLE init_reviews(id INTEGER PRIMARY KEY,deck_id INTEGER,decision TEXT);
+    CREATE TABLE fluid_models(id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE fluid_model_versions(id INTEGER PRIMARY KEY, fluid_model_id INTEGER, version INTEGER, status TEXT,
+                                    qc_report_file_id INTEGER);
+    CREATE TABLE geo_models(id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE geo_model_versions(id INTEGER PRIMARY KEY, geo_model_id INTEGER, version INTEGER, status TEXT,
+                                    qc_report_file_id INTEGER);
+    CREATE TABLE res_models(id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE res_model_versions(id INTEGER PRIMARY KEY, res_model_id INTEGER, version INTEGER, status TEXT,
+                                    qc_report_file_id INTEGER);
+    CREATE TABLE well_models(id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE well_model_versions(id INTEGER PRIMARY KEY, well_model_id INTEGER, version INTEGER, status TEXT,
+                                    qc_report_file_id INTEGER);
     INSERT INTO study_tasks VALUES(1,1,'fluid','waiting','data',NULL,NULL),(2,1,'data','ready','',NULL,NULL),(3,2,'data','done','',NULL,NULL);
     INSERT INTO study_requests VALUES
         (1,1,'fluid','data','missing_data','PVT','open',NULL,'2026-12-10',NULL),
@@ -73,16 +95,6 @@ def artifact_workspace(workspace):
 
     with sqlite3.connect(workspace.database) as con:
         con.executescript("""
-        CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT, sha256 TEXT, size_bytes INTEGER);
-        CREATE TABLE decks(id INTEGER PRIMARY KEY, name TEXT, status TEXT, deck_file_id INTEGER,
-                           fluid_version_id INTEGER, geo_version_id INTEGER, res_version_id INTEGER,
-                           well_version_id INTEGER);
-        CREATE TABLE runs(id INTEGER PRIMARY KEY, deck_id INTEGER, status TEXT, out_dir TEXT, log_path TEXT,
-                          smspec_path TEXT);
-        CREATE TABLE hm_studies(id INTEGER PRIMARY KEY, study TEXT, deck_id INTEGER);
-        CREATE TABLE hm_proposals(hm_id INTEGER, confirm_run_id INTEGER);
-        CREATE TABLE scenarios(study_id INTEGER, deck_id INTEGER);
-        CREATE TABLE init_reviews(id INTEGER PRIMARY KEY,deck_id INTEGER,decision TEXT);
         INSERT INTO decks VALUES (7,'linked deck','validated',2,101,NULL,NULL,NULL),
                                  (8,'unrelated deck','validated',3,999,NULL,NULL,NULL),
                                  (9,'linked scenario','validated',NULL,NULL,NULL,NULL,NULL);
@@ -91,12 +103,6 @@ def artifact_workspace(workspace):
         INSERT INTO study_tasks VALUES (4,1,'deck','waiting','','reopened','{"deck_id":7}'),
                                        (5,1,'run','waiting','','reopened','{"run_id":1}');
         """)
-        for kind in ('fluid', 'geo', 'res', 'well'):
-            con.executescript(f"""
-            CREATE TABLE {kind}_models(id INTEGER PRIMARY KEY, name TEXT);
-            CREATE TABLE {kind}_model_versions(id INTEGER PRIMARY KEY, {kind}_model_id INTEGER,
-                version INTEGER, status TEXT, qc_report_file_id INTEGER);
-            """)
         con.execute("INSERT INTO fluid_models VALUES (1,'SPE1_Oil'),(2,'OTHER_Oil')")
         con.execute("INSERT INTO fluid_model_versions VALUES (101,1,1,'approved',1),(999,2,1,'qc_ready',3)")
         con.executemany("INSERT INTO files VALUES (?,?,?,?)", [
