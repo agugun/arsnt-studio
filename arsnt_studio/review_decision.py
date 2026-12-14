@@ -13,7 +13,9 @@ reaching the wrong target. Core refuses:
 Studio's own guards: a stale or disconnected board, a target no longer on the board, and a version superseded by a
 newer qc_ready or approved version of the same model (approval only: rejecting an old version stays possible).
 
-Before recording, the caller reads the study again and asks `changed` whether anything the engineer saw moved.
+Before recording, the caller reads the study again and asks `changed` whether anything the engineer saw moved,
+the evidence included (the QC report's ID and hash, the initialisation view's hash). Between that last read and Core's
+write a change can still slip in: only Core can check and write in one step (agugun/arsnt#325).
 """
 from __future__ import annotations
 
@@ -33,11 +35,12 @@ class Eligibility:
     notes: list = field(default_factory=list)        # worth knowing, blocks nothing
     confirm_word: str = 'approve'                     # what the engineer types for Core's confirmation
     has_qc_report: bool = True
+    evidence: tuple = ()                              # the QC report (ID, hash) or the init view's hash
 
     @property
     def state(self) -> tuple:
         """What the engineer decided on: compared again before recording."""
-        return (self.target, self.title, self.status, self.approve, self.reject, tuple(self.blockers))
+        return (self.target, self.title, self.status, self.evidence, self.approve, self.reject, tuple(self.blockers))
 
     def summary(self) -> str:
         if self.approve:
@@ -72,7 +75,7 @@ def _model(reviews, target) -> Eligibility:
         return Eligibility(target, f'{kind} version ID {vid}', '',
                            blockers=[f'{kind} version ID {vid} is not a model of this study any more.'])
     title = f"{kind} {row['model_name']} v{row['version']} (version ID {vid})"
-    e = Eligibility(target, title, row['status'])
+    e = Eligibility(target, title, row['status'], evidence=(row.get('qc_report_file_id'), row.get('qc_report_sha256')))
     if row['status'] != 'qc_ready':
         e.blockers.append(f"v{row['version']} is {row['status']}: it is not waiting for a decision.")
         return e
@@ -107,7 +110,13 @@ def _deck(reviews, target) -> Eligibility:
     if row is None:
         return Eligibility(target, title, '', confirm_word='accept',
                            blockers=[f'Deck #{deck_id} is no longer waiting for an initial-state decision.'])
-    return Eligibility(target, title, 'awaiting decision', approve=True, reject=True, confirm_word='accept')
+    view = row.get('init_view_sha256')
+    if not view:            # Core refuses either decision until the view exists (init_review._view)
+        return Eligibility(target, title, 'no initialisation view', confirm_word='accept',
+                           blockers=[f'Deck #{deck_id} has no initialisation view: make it with '
+                                     f'`arsnt deck init {deck_id}`, look at it, then decide.'])
+    return Eligibility(target, title, 'awaiting decision', approve=True, reject=True, confirm_word='accept',
+                       evidence=(view,))
 
 
 def changed(before: Eligibility, after: Eligibility, action: str) -> str | None:
@@ -117,6 +126,9 @@ def changed(before: Eligibility, after: Eligibility, action: str) -> str | None:
     allowed = after.approve if action == 'approve' else after.reject
     if not allowed:
         return '; '.join(after.blockers) or f'{after.title} can no longer be decided'
+    if after.evidence != before.evidence:
+        return (f'the evidence of {after.title} changed since you opened the decision (a new QC report or '
+                'initialisation view): look at it again')
     if after.state != before.state:
         what = [b for b in after.blockers if b not in before.blockers]
         return (f'{after.title} changed since you opened the decision'

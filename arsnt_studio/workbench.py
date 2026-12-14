@@ -397,7 +397,7 @@ class NativeQCWorkbench(QWidget):
         self.context_label.setStyleSheet('font-weight: 700;')
         self.context_label.setWordWrap(True)
         self.context_label.setAccessibleName('Review context')
-        root.addWidget(self.context_label)
+        outer.insertWidget(0, self.context_label)      # fixed above the scroll area: always in sight (#32 review)
 
         self.status_label = QLabel(
             'Select a model version and click "Load QC & Visualization" to inspect QC findings, '
@@ -1152,11 +1152,16 @@ class NativeQCWorkbench(QWidget):
         return self.board_check(*loaded)
 
     def _show_board(self, board):
-        """Studio's guards (stale, disconnected, superseded, gone) beside Core's own state."""
-        if board is None or (board.approve and not board.notes):
-            self.board_label.setVisible(False)
-            return
-        lines = [f'⚠ {b}' for b in board.blockers if 'change comment' not in b] + [f'· {n}' for n in board.notes]
+        """Studio's guards (stale, disconnected, superseded, gone, a change comment Core's panel doesn't list yet)
+        and a missing QC report, beside Core's own state."""
+        lines = []
+        if self._meta is not None and not self._meta.get('qc_report', True):
+            lines.append("⚠ No QC report recorded: Core's workbench records no decision on this version.")
+        if board is not None:
+            shown = (self._shown_decision or ((), (), ()))[2]          # the change comments Core's panel lists
+            lines += [f'⚠ {b}' for b in board.blockers
+                      if not any(b.startswith(f'Open change comment #{i}:') for i in shown)]
+            lines += [f'· {n}' for n in board.notes if 'no QC report' not in n]
         self.board_label.setText('\n'.join(lines))
         self.board_label.setVisible(bool(lines))
 
@@ -1171,7 +1176,9 @@ class NativeQCWorkbench(QWidget):
         board = self._board()
         self._show_board(board)
         board_ok = board is None or board.reject or board.approve
-        ready = self._active and board_ok and (dec.get('status') == 'qc_ready') and bool(dec.get('can_decide'))
+        has_report = bool(self._meta.get('qc_report', True))   # Core's decide_version refuses without one
+        ready = self._active and board_ok and has_report and (dec.get('status') == 'qc_ready') \
+            and bool(dec.get('can_decide'))
         self.confirm_input.setEnabled(ready)
         self.decision_comment.setEnabled(ready)
         confirm_ok = ready and (self.confirm_input.text().strip() == (dec.get('confirm_text') or ''))
@@ -1229,6 +1236,8 @@ class NativeQCWorkbench(QWidget):
         now = (dec.get('status') or meta.get('status') or 'unknown', dec.get('confirm_text') or
                f"{meta.get('model_name', '')} v{meta.get('version', '')}", tuple(dec.get('blockers') or []),
                bool(dec.get('can_decide')))
+        if meta.get('qc_report') != self._meta.get('qc_report'):
+            return f'{kind} version ID {vid} has another QC report now'
         if now != self._shown_decision:
             return (f"{kind} version ID {vid} changed since it was shown: now {now[0]}"
                     + (f", open change comment(s) {', '.join(f'#{i}' for i in now[2])}" if now[2] else ''))

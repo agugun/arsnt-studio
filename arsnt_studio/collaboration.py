@@ -4,11 +4,28 @@ from __future__ import annotations
 import json
 import re
 
+import hashlib
+from pathlib import Path
+
 from .artifacts import MODEL_KINDS, linked_decks, linked_model_versions
 
 TASK_ORDER = ('data', 'fluid', 'geo', 'res', 'well', 'deck', 'run', 'view', 'match', 'forecast')
 TASK_STATES = ('waiting', 'ready', 'in_progress', 'blocked', 'done', 'failed')
 REQUEST_KINDS = ('missing_data', 'improve_data', 'question', 'match')
+
+
+def init_view_file(file_store, deck) -> Path:
+    """Where Core keeps a deck's initialisation view (arsnt/deck/init_view.py, folder_of): the file an
+    initial-state decision is recorded against (init_review._view)."""
+    return Path(file_store) / 'init_views' / f"{deck['name']}_deck{deck['id']}" / 'init_view.json'
+
+
+def init_view_sha256(file_store, deck) -> str | None:
+    path = init_view_file(file_store, deck)
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    except OSError:
+        return None
 
 
 def read_reviews(con, study, task_rows, spec, feedback_id):
@@ -27,9 +44,10 @@ def read_reviews(con, study, task_rows, spec, feedback_id):
                    v.qc_report_file_id IS NOT NULL AS has_qc_report, v.qc_report_file_id,
                    (SELECT sha256 FROM files WHERE id = v.qc_report_file_id) AS qc_report_sha256
             FROM {kind}_model_versions v JOIN {kind}_models m ON m.id = v.{kind}_model_id
-            WHERE (m.name = ? OR v.id IN ({placeholders}))
+            WHERE (m.name = ? OR m.id IN (SELECT {kind}_model_id FROM {kind}_model_versions
+                                         WHERE id IN ({placeholders})))
             ORDER BY m.name, v.version DESC, v.id DESC
-            """, parameters))
+            """, parameters))     # every version of a linked model: a newer one supersedes (#32 review)
         pending_models.extend({'kind': kind, **dict(row)} for row in con.execute(f"""
             SELECT v.id AS version_id, m.name AS model_name, v.version, v.status
             FROM {kind}_model_versions v JOIN {kind}_models m ON m.id = v.{kind}_model_id

@@ -381,10 +381,8 @@ class Studio(QMainWindow):
         self.approve_review_btn = QPushButton('Approve / Accept…')
         self.approve_review_btn.setIcon(make_icon('pending'))
         self.approve_review_btn.clicked.connect(lambda: self.open_decision_dialog(reject=False))
-        pend_bar.addWidget(self.approve_review_btn)
         self.reject_review_btn = QPushButton('Reject…')
         self.reject_review_btn.clicked.connect(lambda: self.open_decision_dialog(reject=True))
-        pend_bar.addWidget(self.reject_review_btn)
         pend_bar.addStretch()
         pending_layout.addLayout(pend_bar)
         pend_bar = QHBoxLayout()            # a second row: the page fits a narrow window (#32)
@@ -490,7 +488,11 @@ class Studio(QMainWindow):
         self.review_decision_detail = QLabel('')
         self.review_decision_detail.setWordWrap(True)
         self.review_decision_detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        bar_layout.addWidget(self.review_decision_title)
+        bar_top = QHBoxLayout()
+        bar_top.addWidget(self.review_decision_title, 1)
+        bar_top.addWidget(self.approve_review_btn)      # in the fixed bar: never scrolled away (#32 review)
+        bar_top.addWidget(self.reject_review_btn)
+        bar_layout.addLayout(bar_top)
         bar_layout.addWidget(self.review_decision_detail)
         reviews_layout.addWidget(self.review_decision_bar)
         self.tabs.addTab(self.reviews_page, make_icon('feedback'), 'Reviews')
@@ -1524,6 +1526,11 @@ class Studio(QMainWindow):
             button.setText(words)
             button.setVisible(bool(words))
 
+    def _from_task(self, go):
+        """A Workflow table button into a review: remember the task first, for the way back."""
+        self._set_review_origin()
+        go()
+
     def return_from_review(self):
         if self.review_origin is not None:
             self.tabs.setCurrentWidget(self.review_origin[0])
@@ -1654,9 +1661,10 @@ class Studio(QMainWindow):
                                 lambda t=task: self.run_workflow_action(t, 'build', f'Build {t} model'), cli_idle))
             if vid is not None:
                 actions.append(('Open QC & Visualization', 'grid',
-                                lambda t=task, v=vid: self.launch_embedded_workbench(t, v, f'{t} version #{v}'),
+                                lambda t=task, v=vid: self._from_task(lambda: self.launch_embedded_workbench(t, v, f'{t} version #{v}')),
                                 cli_idle))
-            actions.append(('Open Reviews', 'feedback', lambda: self.tabs.setCurrentWidget(self.reviews_page), active))
+            actions.append(('Open Reviews', 'feedback',
+                            lambda: self._from_task(lambda: self.tabs.setCurrentWidget(self.reviews_page)), active))
             if task == 'geo' and vid is not None:
                 actions.append(('Open 3D in ResInsight', 'grid',
                                 lambda v=vid: self.open_in_resinsight(geo_version_id=v, label=f'geo static view (ID {v})',
@@ -1676,7 +1684,8 @@ class Studio(QMainWindow):
                                 lambda d=did: self.open_in_resinsight(deck_id=d, label=f'initial state of deck #{d}',
                                                                        from_board=True),
                                 viewer_idle))
-            actions.append(('Open Reviews', 'feedback', lambda: self.tabs.setCurrentWidget(self.reviews_page), active))
+            actions.append(('Open Reviews', 'feedback',
+                            lambda: self._from_task(lambda: self.tabs.setCurrentWidget(self.reviews_page)), active))
             if state == 'done':
                 actions.append(('Reopen Deck', 'refresh',
                                 lambda: self.run_workflow_action('deck', 'reopen', 'Reopen deck task'), cli_idle))
@@ -1705,7 +1714,8 @@ class Studio(QMainWindow):
         elif task in ('match', 'forecast'):
             if targets.get('run_id') is not None:
                 actions.append(('Open Run in ResInsight', 'grid', self.open_study_run_in_resinsight, viewer_idle))
-            actions.append(('Open Reviews', 'feedback', lambda: self.tabs.setCurrentWidget(self.reviews_page), active))
+            actions.append(('Open Reviews', 'feedback',
+                            lambda: self._from_task(lambda: self.tabs.setCurrentWidget(self.reviews_page)), active))
             if state == 'done':
                 actions.append((f'Reopen {task}', 'refresh',
                                 lambda t=task: self.run_workflow_action(t, 'reopen', f'Reopen {t} task'), cli_idle))
@@ -2504,6 +2514,12 @@ class Studio(QMainWindow):
         def do_copy():
             text = cmd_view.toPlainText().strip()
             if text and copy_btn.isEnabled():
+                why = self._recheck_decision((pending['review'], pending['kind'], pending['core_id']), action, before)
+                if why:                     # the command would decide on what changed (#32 review)
+                    QMessageBox.warning(self, 'Not copied', f"Nothing was copied: {why.rstrip('.')}.")
+                    dialog.reject()
+                    self.refresh()
+                    return
                 QApplication.clipboard().setText(text)
                 self._log_info(f'Copied human review command: {text}')
                 dialog.accept()
@@ -2658,12 +2674,13 @@ class Studio(QMainWindow):
                 self.open_selected_review_in_resinsight()
                 return
         if self.tabs.currentWidget() is self.workbench_page:
-            row = self.workbench_page.selected_model_version()
-            if row is not None and row.get('kind') == 'geo':
-                self.open_in_resinsight(
-                    geo_version_id=int(row['version_id']),
-                    label=f"geo static view (ID {row['version_id']})",
-                )
+            loaded = self.workbench_page.loaded_version()
+            target = self.workbench_page._resinsight_target()       # the version under review, when one is loaded
+            if target is not None:
+                self.open_in_resinsight(geo_version_id=target, label=f"geo static view (ID {target})")
+                return
+            if loaded is not None:                                  # a non-geo version under review: not another
+                self.statusBar().showMessage('The version under review has no 3D grid to open in ResInsight.')
                 return
         targets = self._study_resinsight_targets()
         if targets['run_id'] is not None:
