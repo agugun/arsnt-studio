@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- One set of instructions for Claude Code, Codex CLI and Antigravity CLI: `AGENTS.md` is finalized to match Core's workflow, with rules for issue ownership, handovers and independent review between clients, and `docs/handover/1.2.0-evidence.md` reconciles #1–#6 with their recorded evidence for the 1.2.0 release (#23).
 - When Codex refuses an AI Console turn because it doesn't trust the workspace (not a git repository), Studio now says what to do: open Codex once in the workspace and answer its trust question, or make the workspace a git repository. Studio still never bypasses Codex's check (#49).
 - Recorded the 1.2.0 check of the collaboration views against Core on SPE1 and SPE9: requests, feedback threads and pending reviews match Core after refresh and study switching, and inspecting them changes no record (#5).
 - Recorded the 1.2.0 desktop startup check from a clean installation: PySide6 6.12.1 from PyPI, the suite passing with the installed package, and native Wayland startup on SPE1 and SPE9 with every config source (#1).
