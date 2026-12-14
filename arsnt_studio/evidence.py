@@ -88,7 +88,9 @@ def from_workbench(snapshot, pinned: dict) -> Evidence:
     model = f"{pinned['kind']} {pinned['model_name']} v{pinned['version']}"
     facts = {'source': pinned.get('source') or 'ARSNT review workbench', 'study': study, 'model': model,
              'version_id': pinned['version_id'], 'version_status': pinned.get('status') or ''}
-    if pinned.get('finding'):
+    if pinned.get('version_only'):              # the version under review itself (#32)
+        kind, what = 'model_version', 'Model version under review'
+    elif pinned.get('finding'):
         kind, what = 'qc_finding', f"QC finding · {pinned['finding'].get('area', '')}: {pinned['finding'].get('check', '')}"
         facts['finding'] = pinned['finding']
     else:
@@ -136,7 +138,7 @@ def recheck(item: Evidence, snapshot) -> str | None:
         if _qc_report(snapshot, item.model_kind, item.version_id) != item.state.get('qc_report'):
             return f'{item.model_kind} version ID {item.version_id} has another QC report now'
         return None
-    if item.kind in ('qc_finding', 'plot_point'):
+    if item.kind in ('qc_finding', 'plot_point', 'model_version'):
         row = next((m for m in reviews.get('model_versions') or []
                     if m.get('kind') == item.model_kind and m.get('version_id') == item.version_id), None)
         if row is None:

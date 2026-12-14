@@ -1,0 +1,124 @@
+"""Whether a human review decision can be recorded on a target, and why not (#32).
+
+Pure functions over a study snapshot, with no GUI. Core is the authority: every rule here either restates a refusal
+Core makes, so the engineer sees it before typing the confirmation, or is a Studio guard that keeps a decision from
+reaching the wrong target. Core refuses:
+- a model version that is not qc_ready (models.decide, the approvals_require_qc_ready trigger);
+- a rejection without a reason (models.decide, init_review.reject);
+- an initial-state decision on a deck that already has one (init_review._record);
+- in its review workbench only (review_app.decide_version): approving a version with open "change" comments, and
+  any decision on a version without a QC report. `arsnt review approve`, which the Reviews page runs, checks
+  neither (for agugun/arsnt#325). Studio applies the change-comment rule on both paths, as the Reviews page
+  did before #32; a missing QC report is shown, and blocks only the workbench, where Core refuses it.
+Studio's own guards: a stale or disconnected board, a target no longer on the board, and a version superseded by a
+newer qc_ready or approved version of the same model (approval only: rejecting an old version stays possible).
+
+Before recording, the caller reads the study again and asks `changed` whether anything the engineer saw moved.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+MODEL, DECK = 'Model QC', 'Initial state'
+
+
+@dataclass
+class Eligibility:
+    target: tuple                     # (MODEL, kind, version_id) or (DECK, 'deck', deck_id)
+    title: str                        # 'fluid SPE1_Oil v2 (version ID 102)'
+    status: str                       # Core's status of the target, or '' when it isn't on the board
+    approve: bool = False
+    reject: bool = False
+    blockers: list = field(default_factory=list)     # why approval (or any decision) can't be recorded now
+    notes: list = field(default_factory=list)        # worth knowing, blocks nothing
+    confirm_word: str = 'approve'                     # what the engineer types for Core's confirmation
+    has_qc_report: bool = True
+
+    @property
+    def state(self) -> tuple:
+        """What the engineer decided on: compared again before recording."""
+        return (self.target, self.title, self.status, self.approve, self.reject, tuple(self.blockers))
+
+    def summary(self) -> str:
+        if self.approve:
+            return f'{self.title}: {self.status}, eligible for a decision.'
+        if self.reject:
+            return f'{self.title}: {self.status}, approval blocked; rejecting is possible.'
+        return f'{self.title}: no decision can be recorded now.'
+
+
+def eligibility(snapshot, target: tuple, *, fresh: bool = True, connected: bool = True,
+                stale_reason: str = '') -> Eligibility:
+    reviews = (snapshot or {}).get('reviews') or {}
+    if target[0] == MODEL:
+        e = _model(reviews, target)
+    else:
+        e = _deck(reviews, target)
+    if not connected:
+        e.blockers.insert(0, 'Studio is not connected to an ARSNT workspace.')
+        e.approve = e.reject = False
+    elif not fresh:
+        e.blockers.insert(0, 'The board is stale' + (f' ({stale_reason})' if stale_reason else '')
+                          + ': refresh before deciding.')
+        e.approve = e.reject = False
+    return e
+
+
+def _model(reviews, target) -> Eligibility:
+    _, kind, vid = target
+    versions = [m for m in reviews.get('model_versions') or [] if m.get('kind') == kind]
+    row = next((m for m in versions if m.get('version_id') == vid), None)
+    if row is None:
+        return Eligibility(target, f'{kind} version ID {vid}', '',
+                           blockers=[f'{kind} version ID {vid} is not a model of this study any more.'])
+    title = f"{kind} {row['model_name']} v{row['version']} (version ID {vid})"
+    e = Eligibility(target, title, row['status'])
+    if row['status'] != 'qc_ready':
+        e.blockers.append(f"v{row['version']} is {row['status']}: it is not waiting for a decision.")
+        return e
+    e.has_qc_report = bool(row.get('has_qc_report') or row.get('qc_report_file_id'))
+    if not e.has_qc_report:
+        e.notes.append(f"v{row['version']} has no QC report recorded: the QC workbench can't decide on it.")
+    e.reject = True
+    newer = [m for m in versions if m['model_name'] == row['model_name'] and m['version'] > row['version']]
+    superseding = [m for m in newer if m['status'] in ('qc_ready', 'approved')]
+    if superseding:
+        m = max(superseding, key=lambda m: m['version'])
+        e.blockers.append(f"Superseded by v{m['version']} ({m['status']}, version ID {m['version_id']}): review "
+                          'that version. Rejecting this one is still possible.')
+    e.notes += [f"v{m['version']} is {m['status']} (version ID {m['version_id']})." for m in newer
+                if m not in superseding]
+    open_fb = [f for f in reviews.get('feedback') or []
+               if f.get('model_kind') == kind and f.get('version_id') == vid and (f.get('status') or 'open') == 'open']
+    for f in open_fb:
+        if f.get('severity') == 'change':
+            e.blockers.append(f"Open change comment #{f['id']}: {f.get('comment') or ''} (answer it before "
+                              'approving; rejecting is possible).')
+        else:
+            e.notes.append(f"Open {f.get('severity') or 'note'} #{f['id']}: {f.get('comment') or ''}")
+    e.approve = not e.blockers
+    return e
+
+
+def _deck(reviews, target) -> Eligibility:
+    _, _, deck_id = target
+    row = next((d for d in reviews.get('pending_decks') or [] if d.get('id') == deck_id), None)
+    title = f"initial state of deck #{deck_id}" + (f" ({row['name']})" if row and row.get('name') else '')
+    if row is None:
+        return Eligibility(target, title, '', confirm_word='accept',
+                           blockers=[f'Deck #{deck_id} is no longer waiting for an initial-state decision.'])
+    return Eligibility(target, title, 'awaiting decision', approve=True, reject=True, confirm_word='accept')
+
+
+def changed(before: Eligibility, after: Eligibility, action: str) -> str | None:
+    """Why the decision must not go ahead after a fresh read, or None. action: 'approve' (accept) or 'reject'."""
+    if after.target != before.target:
+        return 'the decision target changed'
+    allowed = after.approve if action == 'approve' else after.reject
+    if not allowed:
+        return '; '.join(after.blockers) or f'{after.title} can no longer be decided'
+    if after.state != before.state:
+        what = [b for b in after.blockers if b not in before.blockers]
+        return (f'{after.title} changed since you opened the decision'
+                + (': ' + '; '.join(what) if what else f' (now {after.status})'))
+    return None

@@ -21,7 +21,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
-    QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QFrame, QScrollArea, QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -299,6 +299,8 @@ class NativeQCWorkbench(QWidget):
     resinsight_requested = Signal(str, int)  # kind, version_id
     status_message = Signal(str)
     decision_recorded = Signal()             # emitted after Core approves/rejects or posts comment
+    ask_ai_requested = Signal()              # the engineer asks AI about the version under review (#32)
+    back_requested = Signal()                # back to the task the review was opened from (#32)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -314,22 +316,42 @@ class NativeQCWorkbench(QWidget):
         self._comments: list[dict] = []
         self._arg_widgets: dict[str, QWidget] = {}
         self._building_controls = False
+        self._study = ''
+        # set by the app (#32): board_check(kind, version_id) -> review_decision.Eligibility on the board as it is;
+        # recheck(kind, version_id, action, before) -> why not, after reading the study again, or None
+        self.board_check = None
+        self.recheck = None
+        self._shown_decision: tuple | None = None   # Core's decision state as rendered, compared before deciding
 
         self.server = WorkbenchServer(self)
         self.server.ready.connect(self._on_server_ready)
         self.server.failed.connect(self._on_server_failed)
         self.server.stopped.connect(self._on_server_stopped)
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setSpacing(6)
+        # everything but the decision bar scrolls in a small window; the decision bar stays in sight (#32)
+        self.review_scroll = QScrollArea()
+        self.review_scroll.setWidgetResizable(True)
+        self.review_scroll.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        content.setMinimumHeight(380)
+        root = QVBoxLayout(content)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(6)
 
         # Top toolbar
         top = QHBoxLayout()
         top.setSpacing(6)
+        self.back_btn = QPushButton('')
+        self.back_btn.setIcon(make_icon('workflow'))
+        self.back_btn.setVisible(False)
+        self.back_btn.clicked.connect(self.back_requested.emit)
+        top.addWidget(self.back_btn)
         top.addWidget(QLabel('Model version:'))
         self.model_combo = QComboBox()
-        self.model_combo.setMinimumWidth(260)
+        self.model_combo.setMinimumWidth(150)
         self.model_combo.currentIndexChanged.connect(self._update_buttons)
         top.addWidget(self.model_combo)
 
@@ -343,6 +365,10 @@ class NativeQCWorkbench(QWidget):
         self.refresh_btn.clicked.connect(self.reload_session)
         top.addWidget(self.refresh_btn)
 
+        top.addStretch()
+        root.addLayout(top)
+        top = QHBoxLayout()                 # a second row: the page fits a narrow window (#32)
+        top.setSpacing(6)
         self.reset_zoom_btn = QPushButton('Reset zoom')
         self.reset_zoom_btn.clicked.connect(lambda: self.canvas.reset_view())
         top.addWidget(self.reset_zoom_btn)
@@ -356,8 +382,22 @@ class NativeQCWorkbench(QWidget):
         self.resinsight_btn.setToolTip('Open the selected geo model static 3D grid in ResInsight via ARSNT Core')
         self.resinsight_btn.clicked.connect(self._emit_resinsight_selected)
         top.addWidget(self.resinsight_btn)
+
+        self.ask_ai_btn = QPushButton('Ask AI…')
+        self.ask_ai_btn.setIcon(make_icon('feedback'))
+        self.ask_ai_btn.setToolTip('Add the version under review, or the pinned finding or point, to the AI evidence')
+        self.ask_ai_btn.clicked.connect(self.ask_ai_requested.emit)
+        top.addWidget(self.ask_ai_btn)
         top.addStretch()
         root.addLayout(top)
+
+        # What is under review, always in sight (#32)
+        self.context_label = QLabel('No model version loaded.')
+        self.context_label.setObjectName('reviewContext')
+        self.context_label.setStyleSheet('font-weight: 700;')
+        self.context_label.setWordWrap(True)
+        self.context_label.setAccessibleName('Review context')
+        root.addWidget(self.context_label)
 
         self.status_label = QLabel(
             'Select a model version and click "Load QC & Visualization" to inspect QC findings, '
@@ -381,7 +421,7 @@ class NativeQCWorkbench(QWidget):
         ctrl_bar.setSpacing(6)
         ctrl_bar.addWidget(QLabel('View:'))
         self.view_combo = QComboBox()
-        self.view_combo.setMinimumWidth(140)
+        self.view_combo.setMinimumWidth(110)
         self.view_combo.currentIndexChanged.connect(self._on_view_changed)
         ctrl_bar.addWidget(self.view_combo)
 
@@ -447,10 +487,13 @@ class NativeQCWorkbench(QWidget):
         right_layout.setContentsMargins(4, 0, 0, 0)
         right_layout.setSpacing(8)
 
-        # 1) Native Approval Group
-        approval_group = QGroupBox('Human Approval Panel')
+        # 1) The decision bar: built here, placed under the splitter so it stays in sight in any window size
+        approval_group = QGroupBox('Human decision')
+        approval_group.setAccessibleName('Human decision')
+        self.decision_bar = approval_group
         app_layout = QVBoxLayout(approval_group)
-        app_layout.setSpacing(6)
+        app_layout.setContentsMargins(8, 4, 8, 4)
+        app_layout.setSpacing(4)
 
         self.decision_header = QLabel('No model loaded.')
         self.decision_header.setStyleSheet('font-weight: 700;')
@@ -463,22 +506,32 @@ class NativeQCWorkbench(QWidget):
         self.blocker_label.setVisible(False)
         app_layout.addWidget(self.blocker_label)
 
-        dec_form = QFormLayout()
-        dec_form.setSpacing(5)
+        self.board_label = QLabel('')
+        self.board_label.setStyleSheet('color: #9B1C1C; font-weight: 600;')
+        self.board_label.setWordWrap(True)
+        self.board_label.setVisible(False)
+        app_layout.addWidget(self.board_label)
+
+        note_row = QHBoxLayout()
+        note_row.setSpacing(6)
+        note_row.addWidget(QLabel('Note / reason:'))
         self.decision_comment = QLineEdit()
         self.decision_comment.setPlaceholderText('Optional approval note / required rejection reason…')
         self.decision_comment.textChanged.connect(self._update_decision_buttons)
-        dec_form.addRow('Note / Reason:', self.decision_comment)
-
-        self.confirm_input = QLineEdit()
-        self.confirm_input.setPlaceholderText('Type confirmation text to unlock decision')
-        self.confirm_input.textChanged.connect(self._update_decision_buttons)
-        self.confirm_label = QLabel('Confirm:')
-        dec_form.addRow(self.confirm_label, self.confirm_input)
-        app_layout.addLayout(dec_form)
+        self.decision_comment.setMinimumWidth(80)
+        note_row.addWidget(self.decision_comment, 1)
+        app_layout.addLayout(note_row)
 
         dec_btns = QHBoxLayout()
         dec_btns.setSpacing(6)
+
+        self.confirm_label = QLabel('Confirm:')
+        dec_btns.addWidget(self.confirm_label)
+        self.confirm_input = QLineEdit()
+        self.confirm_input.setPlaceholderText('Type confirmation text to unlock decision')
+        self.confirm_input.textChanged.connect(self._update_decision_buttons)
+        self.confirm_input.setMinimumWidth(80)
+        dec_btns.addWidget(self.confirm_input, 1)
         self.approve_btn = QPushButton('Approve')
         self.approve_btn.setStyleSheet(
             'QPushButton { background-color: #166534; color: white; font-weight: 600; padding: 5px 12px; }'
@@ -495,7 +548,6 @@ class NativeQCWorkbench(QWidget):
         self.reject_btn.clicked.connect(lambda: self._submit_decision('reject'))
         dec_btns.addWidget(self.reject_btn)
         app_layout.addLayout(dec_btns)
-        right_layout.addWidget(approval_group)
 
         # 2) Anchored Review Comment Group
         comment_group = QGroupBox('Post Review Comment')
@@ -559,7 +611,11 @@ class NativeQCWorkbench(QWidget):
 
         main_split.addWidget(right_pane)
         main_split.setSizes([860, 380])
+        main_split.setChildrenCollapsible(False)
         root.addWidget(main_split, 1)
+        self.review_scroll.setWidget(content)
+        outer.addWidget(self.review_scroll, 1)
+        outer.addWidget(approval_group)
 
         self._update_buttons()
         self._update_decision_buttons()
@@ -570,6 +626,48 @@ class NativeQCWorkbench(QWidget):
         self.canvas.set_theme(self._theme)
         if self._meta is not None:
             self._render_findings(self._meta.get('findings') or [])
+
+    def set_study(self, name: str):
+        self._study = name or ''
+        self._show_context()
+
+    def _show_context(self):
+        """Study, model, version, status, QC and comment counts of the version under review (#32)."""
+        meta = self._meta
+        if meta is None:
+            self.context_label.setText(f'Study {self._study} · no model version loaded.' if self._study
+                                       else 'No model version loaded.')
+            return
+        findings = meta.get('findings') or []
+        words = [str(f.get('status') or 'unknown').lower() for f in findings]
+        order = ['pass', 'warn', 'fail'] + sorted(set(words) - {'pass', 'warn', 'fail'})
+        qc = ', '.join(f'{words.count(w)} {w}' for w in order if w in ('pass', 'warn', 'fail') or words.count(w)) \
+            if findings else 'no findings recorded'
+        open_ = [c for c in self._comments if (c.get('status') or 'open') == 'open']
+        change = sum(1 for c in open_ if c.get('severity') == 'change')
+        self.context_label.setText(
+            (f'Study {self._study} · ' if self._study else '')
+            + f"{meta.get('kind', '')} {meta.get('model_name', '')} v{meta.get('version', '')} "
+            f"(version ID {self._version_id}) · {meta.get('status', '')} · "
+            f"QC {qc} · "
+            f"{len(open_)} open comment(s), {change} change")
+
+    def loaded_version(self) -> tuple | None:
+        """(kind, version_id) of the session shown, or None."""
+        if self._meta is None or self._version_id is None:
+            return None
+        return self._meta.get('kind', ''), self._version_id
+
+    def version_evidence(self) -> dict | None:
+        """The pinned finding or point, or else the version under review itself, for Ask AI."""
+        pinned = self.pinned_evidence()
+        if pinned is not None or self._meta is None or self._version_id is None:
+            return pinned
+        meta = self._meta
+        return {'kind': meta.get('kind', ''), 'model_name': meta.get('model_name', ''),
+                'version': meta.get('version', ''), 'status': meta.get('status', ''),
+                'version_id': self._version_id, 'version_only': True,
+                'source': 'ARSNT review workbench (the version under review)'}
 
     def set_active(self, active: bool):
         self._active = active
@@ -613,11 +711,18 @@ class NativeQCWorkbench(QWidget):
         label = f"{row['kind']} {row['model_name']} v{row['version']}"
         self.open_requested.emit(row['kind'], row['version_id'], label)
 
-    def _emit_resinsight_selected(self):
+    def _resinsight_target(self) -> int | None:
+        """The geo version to open: the one under review when a session is loaded, else the selected one."""
+        loaded = self.loaded_version()
+        if loaded is not None:
+            return loaded[1] if loaded[0] == 'geo' else None
         row = self.selected_model_version()
-        if not self._active or row is None or row.get('kind') != 'geo':
-            return
-        self.resinsight_requested.emit('geo', int(row['version_id']))
+        return int(row['version_id']) if row is not None and row.get('kind') == 'geo' else None
+
+    def _emit_resinsight_selected(self):
+        target = self._resinsight_target()
+        if self._active and target is not None:
+            self.resinsight_requested.emit('geo', target)
 
     def open_model_workbench(self, program: str, args: list[str], working_dir: Path,
                              kind: str, version_id: int, label: str):
@@ -663,10 +768,12 @@ class NativeQCWorkbench(QWidget):
         self.comments_table.setRowCount(0)
         self.thread_view.clear()
         self.decision_header.setText('No model loaded.')
+        self._shown_decision = None
         self.blocker_label.setVisible(False)
         self.confirm_input.clear()
         self.decision_comment.clear()
         self.clear_anchor()
+        self._show_context()
 
     # ------------------------------------------------------------ server callbacks
     def _on_server_ready(self, url: str, kind: str, version_id: int):
@@ -723,6 +830,9 @@ class NativeQCWorkbench(QWidget):
 
         views = meta.get('views') or []
         prev_view = self.view_combo.currentText()
+        prev_spec = self._build_spec() if prev_view else None        # the controls the engineer set
+        prev_ranges = self.canvas.view_ranges()
+        self._show_context()
         self._building_controls = True
         self.view_combo.blockSignals(True)
         self.view_combo.clear()
@@ -735,7 +845,12 @@ class NativeQCWorkbench(QWidget):
         if views:
             self.viz_stack.setCurrentWidget(self.canvas)
             self._rebuild_view_controls()
+            same_view = prev_spec is not None and prev_spec.get('fig') == self.view_combo.currentText()
+            if same_view:
+                self._restore_controls(prev_spec)
             self._fetch_and_render_view()
+            if same_view and self._build_spec() == prev_spec:
+                self.canvas.restore_ranges(prev_ranges)                 # the zoom and pan, kept (#32)
         else:
             self._clear_dynamic_controls()
             self._render_spec_tree(meta)
@@ -743,6 +858,21 @@ class NativeQCWorkbench(QWidget):
 
         self._update_buttons()
         self._update_decision_buttons()
+
+    def _restore_controls(self, spec: dict):
+        self._building_controls = True
+        for name, widget in self._arg_widgets.items():
+            if name not in spec:
+                continue
+            value = spec[name]
+            if isinstance(widget, QComboBox):
+                index = widget.findData(value)
+                widget.setCurrentIndex(index if index >= 0 else max(0, widget.findText(str(value))))
+            elif isinstance(widget, QSpinBox):
+                widget.setValue(int(value))
+            elif isinstance(widget, QCheckBox):
+                widget.setChecked(bool(value))
+        self._building_controls = False
 
     def _render_spec_tree(self, meta: dict):
         self.spec_tree.clear()
@@ -991,7 +1121,9 @@ class NativeQCWorkbench(QWidget):
         blockers = dec.get('blockers') or []
         can_decide = bool(dec.get('can_decide'))
 
-        self.decision_header.setText(f'{kind.upper()} · {name} v{ver}  [{status}]')
+        self._shown_decision = (status, confirm_text, tuple(blockers), can_decide)
+        self.decision_header.setText(f'Decision on {kind} {name} v{ver} (version ID {self._version_id}) '
+                                     f'[{status}]')
         self.confirm_label.setText(f"Type '{confirm_text}':")
         self.confirm_input.setPlaceholderText(f"Type '{confirm_text}' to unlock")
 
@@ -1012,6 +1144,22 @@ class NativeQCWorkbench(QWidget):
             self.blocker_label.setVisible(False)
         self._update_decision_buttons()
 
+    def _board(self):
+        """The app's eligibility for the version under review, on the board as it is, or None."""
+        loaded = self.loaded_version()
+        if self.board_check is None or loaded is None:
+            return None
+        return self.board_check(*loaded)
+
+    def _show_board(self, board):
+        """Studio's guards (stale, disconnected, superseded, gone) beside Core's own state."""
+        if board is None or (board.approve and not board.notes):
+            self.board_label.setVisible(False)
+            return
+        lines = [f'⚠ {b}' for b in board.blockers if 'change comment' not in b] + [f'· {n}' for n in board.notes]
+        self.board_label.setText('\n'.join(lines))
+        self.board_label.setVisible(bool(lines))
+
     def _update_decision_buttons(self):
         if self._client is None or self._meta is None:
             self.approve_btn.setEnabled(False)
@@ -1020,17 +1168,31 @@ class NativeQCWorkbench(QWidget):
             self.decision_comment.setEnabled(False)
             return
         dec = self._meta.get('decision') or {}
-        ready = (dec.get('status') == 'qc_ready') and bool(dec.get('can_decide'))
+        board = self._board()
+        self._show_board(board)
+        board_ok = board is None or board.reject or board.approve
+        ready = self._active and board_ok and (dec.get('status') == 'qc_ready') and bool(dec.get('can_decide'))
         self.confirm_input.setEnabled(ready)
         self.decision_comment.setEnabled(ready)
         confirm_ok = ready and (self.confirm_input.text().strip() == (dec.get('confirm_text') or ''))
         has_blockers = bool(dec.get('blockers'))
         has_reason = bool(self.decision_comment.text().strip())
-        self.approve_btn.setEnabled(confirm_ok and not has_blockers)
-        self.reject_btn.setEnabled(confirm_ok and has_reason)
+        self.approve_btn.setEnabled(confirm_ok and not has_blockers and (board is None or board.approve))
+        self.reject_btn.setEnabled(confirm_ok and has_reason and (board is None or board.reject))
 
     def _submit_decision(self, action: str):
         if self._client is None or self._version_id is None or self._meta is None:
+            return
+        button = self.approve_btn if action == 'approve' else self.reject_btn
+        if not button.isEnabled():
+            return
+        why = self._why_not_now(action)
+        if why:
+            QMessageBox.warning(self, 'Not recorded', f"Nothing was recorded: {why.rstrip('.')}.\n\n"
+                                'Look at the version again before deciding.')
+            self.status_message.emit(f'Native {action} not recorded: {why}')
+            self.confirm_input.clear()
+            self.reload_session()
             return
         try:
             res = self._client.decide(
@@ -1049,6 +1211,28 @@ class NativeQCWorkbench(QWidget):
         self.decision_comment.clear()
         self.reload_session()
         self.decision_recorded.emit()
+
+    def _why_not_now(self, action: str) -> str | None:
+        """Read Core and the study again: the version, its state and its blockers must be what the engineer saw."""
+        kind, vid = self.loaded_version()
+        if self.recheck is not None:
+            why = self.recheck(kind, vid, action, self._board())
+            if why:
+                return why
+        try:
+            meta = self._client.meta(vid)
+        except ReviewClientError as exc:
+            return f'could not read the version again from Core ({exc})'
+        if meta.get('version_id', vid) != vid or meta.get('kind', kind) != kind:
+            return 'Core answered for another version'
+        dec = meta.get('decision') or {}
+        now = (dec.get('status') or meta.get('status') or 'unknown', dec.get('confirm_text') or
+               f"{meta.get('model_name', '')} v{meta.get('version', '')}", tuple(dec.get('blockers') or []),
+               bool(dec.get('can_decide')))
+        if now != self._shown_decision:
+            return (f"{kind} version ID {vid} changed since it was shown: now {now[0]}"
+                    + (f", open change comment(s) {', '.join(f'#{i}' for i in now[2])}" if now[2] else ''))
+        return None
 
     # ------------------------------------------------------------ comments & replies
     def _render_comments(self, comments: list[dict]):
@@ -1130,7 +1314,8 @@ class NativeQCWorkbench(QWidget):
         has_model = row is not None
         connected = self._client is not None
         self.open_btn.setEnabled(self._active and has_model)
-        self.resinsight_btn.setEnabled(self._active and row is not None and row.get('kind') == 'geo')
+        self.resinsight_btn.setEnabled(self._active and self._resinsight_target() is not None)
+        self.ask_ai_btn.setEnabled(self._active and connected)
         self.refresh_btn.setEnabled(connected)
         self.reset_zoom_btn.setEnabled(connected and self.viz_stack.currentWidget() is self.canvas)
         self.stop_btn.setEnabled(connected or self.server.is_running)
