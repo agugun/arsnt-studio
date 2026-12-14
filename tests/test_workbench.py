@@ -130,10 +130,11 @@ def test_ai_dispatch_tmux_reuse(tmp_path, monkeypatch):
     assert returned_sess == sess
     assert sess in ' '.join(args)
 
-    # Detecting an existing tmux pane prefers the Studio-managed session
+    # Detecting an existing tmux pane prefers the Studio-managed session, by its stable pane id, and only a pane
+    # running the client in the workspace
     fake_out = (
-        f'other\tother:0.0\t1\t{tmp_path}\tagy\t0\n'
-        f'{sess}\t{sess}:0.0\t1\t{tmp_path}\tagy\t0\n'
+        f'other\t%1\t1\t{tmp_path}\tagy\t0\n'
+        f'{sess}\t%2\t1\t{tmp_path}\tagy\t0\n'
     )
     monkeypatch.setattr(
         sp, 'run',
@@ -141,20 +142,24 @@ def test_ai_dispatch_tmux_reuse(tmp_path, monkeypatch):
     )
     match = find_existing_tmux_pane(tmp_path, 'antigravity')
     assert match is not None
-    assert match.pane_target == f'{sess}:0.0'
-    assert match.attached is True
+    assert (match.pane_target, match.session_name, match.attached) == ('%2', sess, True)
+    assert (match.client_key, match.workspace) == ('antigravity', str(tmp_path.resolve()))
 
-    # Sending a prompt loads a named tmux buffer, bracketed-pastes it, and presses Enter
+    # Sending checks the pane, loads its own buffer, checks again, bracketed-pastes, checks again, presses Enter
     calls = []
     def fake_run(cmd, **kw):
         calls.append((cmd, kw.get('input')))
-        return sp.CompletedProcess(cmd, 0, stdout=b'', stderr=b'')
+        out = f'{sess}\t%2\t1\t{tmp_path}\tagy\t0\n' if cmd[1] == 'display-message' else b''
+        return sp.CompletedProcess(cmd, 0, stdout=out, stderr=b'' if isinstance(out, bytes) else '')
 
     monkeypatch.setattr(sp, 'run', fake_run)
-    send_prompt_to_tmux_pane(f'{sess}:0.0', 'Focus on well')
-    assert [c[0][1] for c in calls] == ['load-buffer', 'paste-buffer', 'send-keys']
-    assert calls[0][1] == b'Focus on well'
-    assert calls[2][0][-1] == 'Enter'
+    send_prompt_to_tmux_pane(match, 'Focus on well')
+    assert [c[0][1] for c in calls] == ['display-message', 'load-buffer', 'display-message', 'paste-buffer',
+                                        'display-message', 'send-keys']
+    assert calls[1][1] == b'Focus on well'
+    buffer = calls[1][0][3]
+    assert buffer.startswith('arsnt-studio-') and calls[3][0][calls[3][0].index('-b') + 1] == buffer
+    assert calls[5][0][-3:] == ['-t', '%2', 'Enter']
 
 
 def test_review_client_rejects_non_loopback():

@@ -639,9 +639,11 @@ def test_send_workflow_prompt_reuses_existing_terminal_and_supports_console(qtbo
     sent = []
     monkeypatch.setattr(
         app_mod, 'find_existing_tmux_pane',
-        lambda _ws, _key: TmuxPaneMatch('arsnt-antigravity-demo:0.0', 'arsnt-antigravity-demo', True),
+        lambda _ws, _key: TmuxPaneMatch('arsnt-antigravity-demo:0.0', 'arsnt-antigravity-demo', True,
+                                        'antigravity', str(_ws)),
     )
-    monkeypatch.setattr(app_mod, 'send_prompt_to_tmux_pane', lambda target, prompt: sent.append((target, prompt)))
+    monkeypatch.setattr(app_mod, 'send_prompt_to_tmux_pane',
+                        lambda match, prompt: sent.append((match.pane_target, prompt)))
 
     send_btn = next(b for b in window.workflow_action_buttons if b.text() == 'Send to AI')
     assert send_btn.isEnabled()

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 from .ai_dispatch import (
     AIClientInfo, build_headless_command, build_interactive_command,
     build_reusable_terminal_launch, build_tmux_attach_launch,
-    detect_clients, find_existing_tmux_pane, send_prompt_to_tmux_pane,
+    detect_clients, find_existing_tmux_pane, send_prompt_to_tmux_pane, TmuxPaneUnsafe,
 )
 from .artifacts import MODEL_KINDS, inspect_artifact
 from .backend import Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory, parse_resinsight
@@ -2286,10 +2286,15 @@ class Studio(QMainWindow):
         working_dir = self.connection.working_dir
         stamp = QTime.currentTime().toString(Qt.ISODate)
 
-        existing = find_existing_tmux_pane(working_dir, client.key)
+        try:
+            existing = find_existing_tmux_pane(working_dir, client.key)
+        except TmuxPaneUnsafe as exc:
+            QMessageBox.warning(self, 'Cannot send prompt to existing AI terminal', str(exc))
+            self._log_info(f'Not sent to {client.label}: {exc}')
+            return
         if existing is not None:
             try:
-                send_prompt_to_tmux_pane(existing.pane_target, prompt)
+                send_prompt_to_tmux_pane(existing, prompt)
                 if not existing.attached:
                     attach_exe, attach_args = build_tmux_attach_launch(existing.session_name, working_dir)
                     QProcess.startDetached(attach_exe, attach_args, str(working_dir))
