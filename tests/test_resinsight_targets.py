@@ -192,3 +192,96 @@ def test_core_refusals_show_the_recovery(qtbot, studio):
         qtbot.waitUntil(lambda: w.viewer_process is None, timeout=5000)
         title, text = studio.warnings[-1]
         assert title == 'ResInsight not opened' and summary in text and step in text
+
+
+# ---------------------------------------------------------------- after Codex's review of #44 (#58)
+
+def record(workspace, sql, *args):
+    with sqlite3.connect(workspace.database) as con:
+        con.execute(sql, args)
+
+
+def test_the_board_refuses_a_run_core_has_since_replaced(qtbot, studio, two_studies):
+    """The board shows run #1 as SPE1's run; Core then records run #4. "The study's run" opens nothing, while run #1
+    stays openable as a listed record."""
+    w = studio.window
+    w.reader.resinsight_command = studio.fake_core(studio.running)
+    run_dir = two_studies.file_store / 'runs' / 'run4'
+    run_dir.mkdir(parents=True)
+    record(two_studies, "INSERT INTO runs VALUES (4,7,'stored',?,NULL,NULL)", str(run_dir))
+    record(two_studies, "UPDATE study_tasks SET result_json='{\"run_id\":4}' WHERE study_id=1 AND task='run'")
+    assert w.resinsight_run_action.text() == 'Run Results — run #1'           # the board, not yet refreshed
+    w.resinsight_run_action.trigger()
+    assert studio.calls == []
+    assert "The board is out of date: study SPE1's run task now records #4, not #1" in studio.warnings[-1][1]
+    w.open_in_resinsight(run_id=1, label='run #1')                             # a listed run: still the study's
+    qtbot.waitUntil(lambda: w.viewer_process is None, timeout=5000)
+    assert studio.calls == [{'run_id': 1}]
+    qtbot.waitUntil(lambda: 'ResInsight is running (process' in info(w), timeout=3000)   # its check, before teardown
+    w.refresh()
+    assert w.resinsight_run_action.text() == 'Run Results — run #4'
+
+
+def test_a_deck_two_studies_record_lends_neither_the_others_runs(two_studies):
+    """SPE9 records SPE1's deck 7 and its own run 5 on it (Core accepts any validated deck as a deck result). SPE1 gets
+    neither run 5 in its catalog nor as a target; SPE9 gets run 5, but not SPE1's run 1."""
+    run_dir = two_studies.file_store / 'runs' / 'run5'
+    run_dir.mkdir(parents=True)
+    record(two_studies, "INSERT INTO runs VALUES (5,7,'stored',?,NULL,NULL)", str(run_dir))
+    record(two_studies, "INSERT INTO study_tasks VALUES (8,2,'deck','done','',NULL,'{\"deck_id\":7}')")
+    record(two_studies, "UPDATE study_tasks SET result_json='{\"run_id\":5}' WHERE study_id=2 AND task='run'")
+    reader = StudyReader(two_studies)
+    with pytest.raises(ValueError, match='Run #5 is not a run of study SPE1'):
+        reader.viewer_target(1, 'run', 5)
+    assert reader.viewer_target(1, 'run', 1).startswith('run #1')
+    assert reader.viewer_target(2, 'run', 5).startswith('run #5')
+    with pytest.raises(ValueError, match='Run #1 is not a run of study SPE9'):
+        reader.viewer_target(2, 'run', 1)
+    runs = lambda sid: {a.reference.split(' ')[1] for a in reader.snapshot(sid, include_artifacts=True)['artifacts']
+                        if a.kind == 'Run folder'}
+    assert runs(1) == {'#1'} and runs(2) == {'#5', '#2', '#3'}     # run 3: on SPE9's own deck
+
+
+def test_a_run_folder_that_resolves_outside_the_workspace_opens_nothing(two_studies, tmp_path):
+    outside = tmp_path / 'another-workspace' / 'run'
+    outside.mkdir(parents=True)
+    link = two_studies.file_store / 'runs' / 'linked'
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside)
+    record(two_studies, "UPDATE runs SET out_dir=? WHERE id=1", str(link))
+    with pytest.raises(ValueError, match="Run #1's folder resolves outside this workspace's file store"):
+        StudyReader(two_studies).viewer_target(1, 'run', 1)
+
+
+def test_an_exited_process_not_yet_reaped_counts_as_exited():
+    child = subprocess.Popen([sys.executable, '-c', 'pass'])
+    deadline = __import__('time').monotonic() + 5
+    while not app_mod._exited_unreaped(child.pid) and __import__('time').monotonic() < deadline:
+        __import__('time').sleep(0.05)
+    assert app_mod._exited_unreaped(child.pid)             # a zombie: kill(pid, 0) would still succeed
+    child.wait()
+    assert not app_mod._exited_unreaped(child.pid)
+    running = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)'])
+    assert not app_mod._exited_unreaped(running.pid)
+    running.kill(); running.wait()
+
+
+def test_a_windows_launch_gets_a_final_status(qtbot, studio):
+    w = studio.window
+    reply = json.dumps({'ok': True, 'pid': 77, 'command': ['/mnt/c/RI/ResInsight.exe', '--case', 'C:\\r\\CASE.EGRID'],
+                        'case': 'C:\\r\\CASE.EGRID', 'spoken_summary': 'Opening it in ResInsight'})
+    w.reader.resinsight_command = lambda **kw: (sys.executable, ['-c', f'print({reply!r})'])
+    w.resinsight_run_action.trigger()
+    qtbot.waitUntil(lambda: w.viewer_process is None, timeout=5000)
+    assert 'Studio cannot check it from here' in w.statusBar().currentMessage()
+    assert 'checking it is still running' not in w.statusBar().currentMessage()
+
+
+def test_the_deck_target_is_opened_by_its_id(qtbot, studio):
+    """The initial state goes to Core as --deck <the board's deck>, not a canned answer (#58)."""
+    w = studio.window
+    w.reader.resinsight_command = studio.fake_core(studio.running)
+    w.resinsight_init_action.trigger()
+    qtbot.waitUntil(lambda: w.viewer_process is None, timeout=5000)
+    assert studio.calls == [{'deck_id': 7}]
+    qtbot.waitUntil(lambda: 'ResInsight is running (process' in info(w), timeout=3000)   # its check, before teardown

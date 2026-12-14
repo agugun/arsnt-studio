@@ -65,6 +65,44 @@ def linked_decks(con, study, tasks, spec):
         """, (deck_id, run_id, study['name'], study['name'], study['id'], spec.get('deck') or study['name'])))
 
 
+def _recorded_runs(con, study_id, study_name, run_task_result) -> set[int]:
+    """The runs a study records itself: its run task's result, its forecast scenarios' runs and its history-match
+    confirmation runs."""
+    runs = {run_task_result} if run_task_result is not None else set()
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if 'scenarios' in tables:
+        columns = {r[1] for r in con.execute('PRAGMA table_info(scenarios)')}
+        for column in ('run_id', 'base_run_id'):
+            if column in columns:
+                runs |= {r[0] for r in con.execute(f'SELECT {column} FROM scenarios WHERE study_id = ? '
+                                                   f'AND {column} IS NOT NULL', (study_id,))}
+    if {'hm_proposals', 'hm_studies'} <= tables:
+        runs |= {r[0] for r in con.execute("SELECT p.confirm_run_id FROM hm_proposals p JOIN hm_studies h "
+                                           "ON h.id = p.hm_id WHERE h.study = ? AND p.confirm_run_id IS NOT NULL",
+                                           (study_name,))}
+    return runs
+
+
+def study_runs(con, study, tasks, spec, decks) -> set[int]:
+    """The runs that are this study's (#58). Core's decks have no study: a deck is the study's own by its name (the
+    study's `spec.deck`, as Core's own deck_flow_options decides) or when its deck task records it. A run counts when
+    the study records it, or when it is on one of the study's own decks and no other study records it. So a deck two
+    studies use never lends one study the run the other records."""
+    own_deck = spec.get('deck') or study['name']
+    recorded = _recorded_runs(con, study['id'], study['name'], task_result_id(tasks, 'run', 'run_id'))
+    others = set()
+    for other in con.execute("SELECT id, name FROM studies WHERE id != ?", (study['id'],)):
+        row = con.execute("SELECT result_json FROM study_tasks WHERE study_id = ? AND task = 'run'",
+                          (other['id'],)).fetchone()
+        others |= _recorded_runs(con, other['id'], other['name'],
+                                 task_result_id({'run': dict(row)} if row else {}, 'run', 'run_id'))
+    recorded_deck = task_result_id(tasks, 'deck', 'deck_id')
+    own_decks = [d['id'] for d in decks if d['name'] == own_deck or d['id'] == recorded_deck]
+    on_own = {r[0] for r in con.execute(
+        f"SELECT id FROM runs WHERE deck_id IN ({','.join('?' for _ in own_decks) or 'NULL'})", own_decks)}
+    return recorded | (on_own - others)
+
+
 def linked_model_versions(kind, tasks, decks):
     versions = {deck[f'{kind}_version_id'] for deck in decks}
     versions.add(task_result_id(tasks, kind, 'version_id'))
@@ -76,6 +114,7 @@ def read_catalog(con, study, task_rows, spec) -> list[Artifact]:
     deck_id = task_result_id(tasks, 'deck', 'deck_id')
     run_id = task_result_id(tasks, 'run', 'run_id')
     decks = linked_decks(con, study, tasks, spec)
+    runs_of_study = study_runs(con, study, tasks, spec, decks)
     artifacts = []
     names = spec.get('models', {})
     for kind in MODEL_KINDS:
@@ -101,6 +140,8 @@ def read_catalog(con, study, task_rows, spec) -> list[Artifact]:
         artifacts.append(Artifact('Deck', label, deck['path'], stale, deck['sha256'], deck['size_bytes']))
         for run in con.execute("SELECT id, status, out_dir, log_path, smspec_path FROM runs "
                                "WHERE deck_id = ? ORDER BY id DESC", (deck['id'],)):
+            if run['id'] not in runs_of_study:
+                continue        # another study's run on a deck both record (#58)
             run_stale = stale or (run['id'] == run_id and tasks['run']['status'] != 'done')
             label = f"Run #{run['id']} · Deck #{deck['id']} ({run['status']})"
             artifacts.append(Artifact('Run folder', label, run['out_dir'], run_stale))
