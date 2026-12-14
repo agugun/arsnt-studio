@@ -1,0 +1,953 @@
+"""Pure-PySide6 native 2D scientific plot canvas for ARSNT Core QC figures.
+
+Renders ARSNT Core's structured figure JSON (heatmaps, scatter/line/text, histograms,
+box plots, multi-subplot layouts, shapes, annotations, reversed/log axes, colorbars)
+directly with Qt QPainter/QImage — zero browser, zero WebEngine, zero extra packages.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPolygonF,
+)
+from PySide6.QtWidgets import QSizePolicy, QWidget
+
+PALETTE = [
+    '#1F77B4', '#D62728', '#2CA02C', '#FF7F0E', '#9467BD',
+    '#17BECF', '#8C564B', '#E377C2', '#7F7F7F', '#BCBD22',
+]
+
+# Compact 6-stop scientific colormaps (interpolated smoothly to 256 LUT entries)
+COLORMAP_STOPS = {
+    'viridis': [
+        (0.00, (68, 1, 84)), (0.25, (59, 82, 139)), (0.50, (33, 145, 140)),
+        (0.75, (94, 201, 98)), (1.00, (253, 231, 37)),
+    ],
+    'rdbu': [
+        (0.00, (178, 24, 43)), (0.25, (239, 138, 98)), (0.50, (247, 247, 247)),
+        (0.75, (103, 169, 207)), (1.00, (33, 102, 172)),
+    ],
+    'plasma': [
+        (0.00, (13, 8, 135)), (0.25, (126, 3, 168)), (0.50, (204, 71, 120)),
+        (0.75, (248, 149, 64)), (1.00, (240, 249, 33)),
+    ],
+    'greys': [
+        (0.00, (245, 245, 245)), (0.50, (135, 135, 135)), (1.00, (20, 20, 20)),
+    ],
+}
+
+
+def _build_lut(name: str) -> list[tuple[int, int, int]]:
+    key = (name or 'viridis').lower()
+    if 'rdbu' in key or 'rdylbu' in key or 'bwr' in key:
+        stops = COLORMAP_STOPS['rdbu']
+    elif 'plasma' in key or 'inferno' in key:
+        stops = COLORMAP_STOPS['plasma']
+    elif 'grey' in key or 'gray' in key:
+        stops = COLORMAP_STOPS['greys']
+    else:
+        stops = COLORMAP_STOPS['viridis']
+    lut = []
+    for idx in range(256):
+        t = idx / 255.0
+        for s_idx in range(len(stops) - 1):
+            t0, c0 = stops[s_idx]
+            t1, c1 = stops[s_idx + 1]
+            if t0 <= t <= t1:
+                f = (t - t0) / (t1 - t0) if t1 > t0 else 0.0
+                lut.append((
+                    int(round(c0[0] + f * (c1[0] - c0[0]))),
+                    int(round(c0[1] + f * (c1[1] - c0[1]))),
+                    int(round(c0[2] + f * (c1[2] - c0[2]))),
+                ))
+                break
+        else:
+            lut.append(stops[-1][1])
+    return lut
+
+
+_LUT_CACHE: dict[str, list[tuple[int, int, int]]] = {}
+
+
+def _colormap_lut(name: str) -> list[tuple[int, int, int]]:
+    key = (name or 'viridis').lower()
+    if key not in _LUT_CACHE:
+        _LUT_CACHE[key] = _build_lut(key)
+    return _LUT_CACHE[key]
+
+
+def _to_float(val) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _parse_color(spec, fallback: str) -> QColor:
+    if isinstance(spec, str) and spec.strip():
+        s = spec.strip()
+        if s.startswith('rgba(') and s.endswith(')'):
+            parts = [p.strip() for p in s[5:-1].split(',')]
+            if len(parts) == 4:
+                try:
+                    return QColor(int(float(parts[0])), int(float(parts[1])),
+                                  int(float(parts[2])), int(round(float(parts[3]) * 255)))
+                except ValueError:
+                    pass
+        if s.startswith('rgb(') and s.endswith(')'):
+            parts = [p.strip() for p in s[4:-1].split(',')]
+            if len(parts) == 3:
+                try:
+                    return QColor(int(float(parts[0])), int(float(parts[1])), int(float(parts[2])))
+                except ValueError:
+                    pass
+        c = QColor(s)
+        if c.isValid():
+            return c
+    return QColor(fallback)
+
+
+def _axis_key(ref: str | None, prefix: str) -> str:
+    if not ref or ref == prefix:
+        return f'{prefix}axis'
+    suffix = ref[1:] if ref.startswith(prefix) else ref
+    return f'{prefix}axis' if suffix in ('', '1') else f'{prefix}axis{suffix}'
+
+
+def _nice_ticks(lo: float, hi: float, count: int = 5) -> list[float]:
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        return []
+    if lo == hi:
+        return [lo]
+    if lo > hi:
+        lo, hi = hi, lo
+    span = hi - lo
+    raw_step = span / max(count, 1)
+    exp = math.floor(math.log10(raw_step)) if raw_step > 0 else 0
+    frac = raw_step / (10 ** exp)
+    if frac <= 1.5:
+        nice = 1.0
+    elif frac <= 3.0:
+        nice = 2.0
+    elif frac <= 7.0:
+        nice = 5.0
+    else:
+        nice = 10.0
+    step = nice * (10 ** exp)
+    start = math.ceil(lo / step) * step
+    ticks = []
+    cur = start
+    guard = 0
+    while cur <= hi + step * 1e-6 and guard < 20:
+        ticks.append(0.0 if abs(cur) < step * 1e-9 else cur)
+        cur += step
+        guard += 1
+    return ticks
+
+
+def _fmt_num(val: float) -> str:
+    if val == 0:
+        return '0'
+    av = abs(val)
+    if av >= 1e5 or av < 1e-3:
+        return f'{val:.2e}'
+    if av >= 100:
+        return f'{val:.0f}'
+    if av >= 1:
+        return f'{val:.2f}'.rstrip('0').rstrip('.')
+    return f'{val:.3f}'.rstrip('0').rstrip('.')
+
+
+@dataclass
+class _Subplot:
+    x_key: str
+    y_key: str
+    x_domain: tuple[float, float]
+    y_domain: tuple[float, float]
+    x_min: float
+    x_max: float
+    y_min: float
+    y_max: float
+    x_rev: bool
+    y_rev: bool
+    x_log: bool
+    y_log: bool
+    x_title: str
+    y_title: str
+    x_categories: list[str]
+    y_categories: list[str]
+    traces: list[tuple[int, dict]]   # (curveNumber, trace)
+    rect: QRectF = field(default_factory=QRectF)
+
+
+class NativePlotCanvas(QWidget):
+    """Native Qt interactive 2D scientific plot widget rendering ARSNT Core figure JSON."""
+
+    point_clicked = Signal(str, dict)   # role, point dict for Core /api/locate
+    hover_changed = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setMinimumSize(320, 240)
+        self.setMouseTracking(True)
+        self._theme = 'light'
+        self._figure: dict | None = None
+        self._title = ''
+        self._subplots: list[_Subplot] = []
+        self._base_ranges: list[tuple[float, float, float, float]] = []
+        self._colorbar: tuple[str, float, float, str] | None = None  # (colorscale, zmin, zmax, title)
+        self._panning_idx: int | None = None
+        self._pan_start: QPointF | None = None
+        self._pan_orig: tuple[float, float, float, float] | None = None
+        self._empty_text = 'No plot loaded.'
+
+    def set_theme(self, theme: str):
+        self._theme = 'dark' if theme == 'dark' else 'light'
+        self.update()
+
+    def clear(self, message: str = 'No plot loaded.'):
+        self._figure = None
+        self._title = ''
+        self._subplots = []
+        self._base_ranges = []
+        self._colorbar = None
+        self._empty_text = message
+        self.hover_changed.emit('')
+        self.update()
+
+    def set_figure(self, figure: dict | None):
+        if not figure or not isinstance(figure, dict):
+            self.clear('No figure returned by ARSNT Core.')
+            return
+        self._figure = figure
+        layout = figure.get('layout') or {}
+        title = layout.get('title')
+        self._title = title.get('text', '') if isinstance(title, dict) else str(title or '')
+        self._build_subplots(figure)
+        self.update()
+
+    def reset_view(self):
+        for sp, base in zip(self._subplots, self._base_ranges):
+            sp.x_min, sp.x_max, sp.y_min, sp.y_max = base
+        self.update()
+
+    def _build_subplots(self, figure: dict):
+        traces = figure.get('data') or []
+        layout = figure.get('layout') or {}
+        groups: dict[tuple[str, str], list[tuple[int, dict]]] = {}
+        self._colorbar = None
+
+        for idx, tr in enumerate(traces):
+            if not isinstance(tr, dict):
+                continue
+            xk = _axis_key(tr.get('xaxis'), 'x')
+            yk = _axis_key(tr.get('yaxis'), 'y')
+            groups.setdefault((xk, yk), []).append((idx, tr))
+
+        subplots: list[_Subplot] = []
+        base_ranges: list[tuple[float, float, float, float]] = []
+
+        for (xk, yk), grp in groups.items():
+            x_cfg = layout.get(xk) or {}
+            y_cfg = layout.get(yk) or {}
+            x_dom = tuple(x_cfg.get('domain') or (0.0, 1.0))
+            y_dom = tuple(y_cfg.get('domain') or (0.0, 1.0))
+            x_log = x_cfg.get('type') == 'log'
+            y_log = y_cfg.get('type') == 'log'
+            x_rev = x_cfg.get('autorange') == 'reversed'
+            y_rev = y_cfg.get('autorange') == 'reversed'
+
+            x_cats: list[str] = []
+            y_cats: list[str] = []
+            xs_all: list[float] = []
+            ys_all: list[float] = []
+
+            for _, tr in grp:
+                ttype = (tr.get('type') or 'scatter').lower()
+                if ttype == 'heatmap':
+                    z = tr.get('z') or []
+                    rows = len(z)
+                    cols = max((len(r) for r in z if isinstance(r, (list, tuple))), default=0)
+                    tx = tr.get('x') or list(range(1, cols + 1))
+                    ty = tr.get('y') or list(range(1, rows + 1))
+                    xs_all.extend(f for f in (_to_float(v) for v in tx) if f is not None)
+                    ys_all.extend(f for f in (_to_float(v) for v in ty) if f is not None)
+                    zvals = [f for r in z if isinstance(r, (list, tuple)) for v in r if (f := _to_float(v)) is not None]
+                    if zvals and self._colorbar is None:
+                        zmin = _to_float(tr.get('zmin'))
+                        zmax = _to_float(tr.get('zmax'))
+                        cscale = tr.get('colorscale')
+                        cname = cscale if isinstance(cscale, str) else 'Viridis'
+                        cb = tr.get('colorbar') or {}
+                        cb_title = cb.get('title')
+                        if isinstance(cb_title, dict):
+                            cb_title = cb_title.get('text', '')
+                        self._colorbar = (
+                            cname,
+                            zmin if zmin is not None else min(zvals),
+                            zmax if zmax is not None else max(zvals),
+                            str(cb_title or ''),
+                        )
+                elif ttype == 'histogram':
+                    vals = [f for v in (tr.get('x') or []) if (f := _to_float(v)) is not None]
+                    if vals:
+                        lo, hi = min(vals), max(vals)
+                        xs_all.extend([lo, hi])
+                        bins = self._histogram_bins(vals)
+                        ys_all.extend([0.0, float(max((c for _, _, c in bins), default=1))])
+                elif ttype == 'box':
+                    raw_x = tr.get('x')
+                    raw_y = tr.get('y') or []
+                    yvals = [f for v in raw_y if (f := _to_float(v)) is not None]
+                    ys_all.extend(yvals)
+                    label = str(tr.get('name') or (raw_x[0] if isinstance(raw_x, list) and raw_x else 'Series'))
+                    if label not in x_cats:
+                        x_cats.append(label)
+                    xs_all.append(float(x_cats.index(label)))
+                else:
+                    # scatter / bar
+                    raw_x = tr.get('x') or []
+                    raw_y = tr.get('y') or []
+                    for v in raw_x:
+                        f = _to_float(v)
+                        if f is not None:
+                            xs_all.append(f)
+                        elif isinstance(v, str):
+                            if v not in x_cats:
+                                x_cats.append(v)
+                            xs_all.append(float(x_cats.index(v)))
+                    for v in raw_y:
+                        f = _to_float(v)
+                        if f is not None:
+                            ys_all.append(f)
+                        elif isinstance(v, str):
+                            if v not in y_cats:
+                                y_cats.append(v)
+                            ys_all.append(float(y_cats.index(v)))
+
+            x_min, x_max = self._compute_bounds(xs_all, x_cfg.get('range'), x_log)
+            y_min, y_max = self._compute_bounds(ys_all, y_cfg.get('range'), y_log)
+            if x_cfg.get('range') and len(x_cfg['range']) == 2:
+                r0, r1 = _to_float(x_cfg['range'][0]), _to_float(x_cfg['range'][1])
+                if r0 is not None and r1 is not None and r0 > r1:
+                    x_rev = True
+            if y_cfg.get('range') and len(y_cfg['range']) == 2:
+                r0, r1 = _to_float(y_cfg['range'][0]), _to_float(y_cfg['range'][1])
+                if r0 is not None and r1 is not None and r0 > r1:
+                    y_rev = True
+
+            x_title = x_cfg.get('title')
+            y_title = y_cfg.get('title')
+            sp = _Subplot(
+                x_key=xk, y_key=yk,
+                x_domain=(float(x_dom[0]), float(x_dom[1])),
+                y_domain=(float(y_dom[0]), float(y_dom[1])),
+                x_min=x_min, x_max=x_max, y_min=y_min, y_max=y_max,
+                x_rev=x_rev, y_rev=y_rev, x_log=x_log, y_log=y_log,
+                x_title=x_title.get('text', '') if isinstance(x_title, dict) else str(x_title or ''),
+                y_title=y_title.get('text', '') if isinstance(y_title, dict) else str(y_title or ''),
+                x_categories=x_cats, y_categories=y_cats,
+                traces=grp,
+            )
+            subplots.append(sp)
+            base_ranges.append((x_min, x_max, y_min, y_max))
+
+        self._subplots = subplots
+        self._base_ranges = base_ranges
+
+    @staticmethod
+    def _compute_bounds(vals: list[float], explicit_range, is_log: bool) -> tuple[float, float]:
+        if explicit_range and len(explicit_range) == 2:
+            r0, r1 = _to_float(explicit_range[0]), _to_float(explicit_range[1])
+            if r0 is not None and r1 is not None and r0 != r1:
+                lo, hi = (r0, r1) if r0 < r1 else (r1, r0)
+                if is_log:
+                    lo = max(lo, 1e-12)
+                    hi = max(hi, lo * 10.0)
+                return lo, hi
+        if is_log:
+            vals = [v for v in vals if v > 0]
+        if not vals:
+            return (0.1, 10.0) if is_log else (0.0, 1.0)
+        lo, hi = min(vals), max(vals)
+        if lo == hi:
+            pad = abs(lo) * 0.1 if lo != 0 else 1.0
+            lo, hi = lo - pad, hi + pad
+        else:
+            pad = (hi - lo) * 0.04
+            lo, hi = lo - pad, hi + pad
+        if is_log:
+            lo = max(lo, min(vals) * 0.8, 1e-12)
+        return lo, hi
+
+    @staticmethod
+    def _histogram_bins(vals: list[float], nbins: int = 24) -> list[tuple[float, float, int]]:
+        if not vals:
+            return []
+        lo, hi = min(vals), max(vals)
+        if lo == hi:
+            return [(lo - 0.5, hi + 0.5, len(vals))]
+        width = (hi - lo) / nbins
+        counts = [0] * nbins
+        for v in vals:
+            idx = min(nbins - 1, max(0, int((v - lo) / width)))
+            counts[idx] += 1
+        return [(lo + i * width, lo + (i + 1) * width, counts[i]) for i in range(nbins)]
+
+    def _data_to_px(self, sp: _Subplot, x: float, y: float) -> QPointF:
+        if sp.x_log:
+            lx0, lx1 = math.log10(max(sp.x_min, 1e-12)), math.log10(max(sp.x_max, 1e-11))
+            fx = (math.log10(max(x, 1e-12)) - lx0) / (lx1 - lx0) if lx1 > lx0 else 0.5
+        else:
+            fx = (x - sp.x_min) / (sp.x_max - sp.x_min) if sp.x_max > sp.x_min else 0.5
+        if sp.x_rev:
+            fx = 1.0 - fx
+
+        if sp.y_log:
+            ly0, ly1 = math.log10(max(sp.y_min, 1e-12)), math.log10(max(sp.y_max, 1e-11))
+            fy = (math.log10(max(y, 1e-12)) - ly0) / (ly1 - ly0) if ly1 > ly0 else 0.5
+        else:
+            fy = (y - sp.y_min) / (sp.y_max - sp.y_min) if sp.y_max > sp.y_min else 0.5
+        if sp.y_rev:
+            fy = 1.0 - fy
+
+        px = sp.rect.left() + fx * sp.rect.width()
+        py = sp.rect.bottom() - fy * sp.rect.height()
+        return QPointF(px, py)
+
+    def _px_to_data(self, sp: _Subplot, pos: QPointF) -> tuple[float, float]:
+        fx = (pos.x() - sp.rect.left()) / sp.rect.width() if sp.rect.width() > 0 else 0.0
+        fy = (sp.rect.bottom() - pos.y()) / sp.rect.height() if sp.rect.height() > 0 else 0.0
+        if sp.x_rev:
+            fx = 1.0 - fx
+        if sp.y_rev:
+            fy = 1.0 - fy
+        if sp.x_log:
+            lx0, lx1 = math.log10(max(sp.x_min, 1e-12)), math.log10(max(sp.x_max, 1e-11))
+            x = 10 ** (lx0 + fx * (lx1 - lx0))
+        else:
+            x = sp.x_min + fx * (sp.x_max - sp.x_min)
+        if sp.y_log:
+            ly0, ly1 = math.log10(max(sp.y_min, 1e-12)), math.log10(max(sp.y_max, 1e-11))
+            y = 10 ** (ly0 + fy * (ly1 - ly0))
+        else:
+            y = sp.y_min + fy * (sp.y_max - sp.y_min)
+        return x, y
+
+    def _layout_rects(self):
+        left = 68.0
+        right = 88.0 if self._colorbar is not None else 24.0
+        top = 34.0 if self._title else 16.0
+        bottom = 46.0
+        avail_w = max(80.0, self.width() - left - right)
+        avail_h = max(80.0, self.height() - top - bottom)
+
+        for sp in self._subplots:
+            x0, x1 = sp.x_domain
+            y0, y1 = sp.y_domain
+            # Pad inner gaps slightly when multiple domains share the canvas
+            px0 = left + x0 * avail_w + (26.0 if x0 > 0.02 else 0.0)
+            px1 = left + x1 * avail_w - (12.0 if x1 < 0.98 else 0.0)
+            py_top = top + (1.0 - y1) * avail_h + (16.0 if y1 < 0.98 else 0.0)
+            py_bot = top + (1.0 - y0) * avail_h - (28.0 if y0 > 0.02 else 0.0)
+            sp.rect = QRectF(px0, py_top, max(40.0, px1 - px0), max(40.0, py_bot - py_top))
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+
+        dark = self._theme == 'dark'
+        bg = QColor('#1E2228' if dark else '#FFFFFF')
+        plot_bg = QColor('#252A32' if dark else '#FAFBFC')
+        fg = QColor('#E5E9F0' if dark else '#1F2933')
+        muted = QColor('#9AA5B1' if dark else '#616E7C')
+        grid_color = QColor('#363D47' if dark else '#E4E7EB')
+        border_color = QColor('#4B5563' if dark else '#CBD2D9')
+
+        painter.fillRect(self.rect(), bg)
+
+        if not self._subplots:
+            painter.setPen(muted)
+            painter.drawText(self.rect().adjusted(24, 24, -24, -24), Qt.AlignCenter | Qt.TextWordWrap,
+                             self._empty_text)
+            return
+
+        self._layout_rects()
+
+        # Figure title
+        if self._title:
+            title_font = QFont(self.font())
+            title_font.setPointSize(max(10, title_font.pointSize() + 1))
+            title_font.setBold(True)
+            painter.setFont(title_font)
+            painter.setPen(fg)
+            painter.drawText(QRectF(12, 6, self.width() - 24, 24), Qt.AlignCenter, self._title)
+
+        axis_font = QFont(self.font())
+        axis_font.setPointSize(max(8, axis_font.pointSize() - 1))
+        painter.setFont(axis_font)
+        fm = QFontMetricsF(axis_font)
+
+        layout = (self._figure or {}).get('layout') or {}
+        shapes = layout.get('shapes') or []
+
+        for sp in self._subplots:
+            painter.fillRect(sp.rect, plot_bg)
+
+            # Gridlines & ticks
+            xticks = _nice_ticks(sp.x_min, sp.x_max, 5)
+            yticks = _nice_ticks(sp.y_min, sp.y_max, 5)
+            painter.setPen(QPen(grid_color, 1, Qt.SolidLine))
+            for xv in xticks:
+                pt = self._data_to_px(sp, xv, sp.y_min)
+                if sp.rect.left() <= pt.x() <= sp.rect.right():
+                    painter.drawLine(QPointF(pt.x(), sp.rect.top()), QPointF(pt.x(), sp.rect.bottom()))
+            for yv in yticks:
+                pt = self._data_to_px(sp, sp.x_min, yv)
+                if sp.rect.top() <= pt.y() <= sp.rect.bottom():
+                    painter.drawLine(QPointF(sp.rect.left(), pt.y()), QPointF(sp.rect.right(), pt.y()))
+
+            # Clip to plot area for data traces
+            painter.save()
+            painter.setClipRect(sp.rect)
+            for idx, tr in sp.traces:
+                self._draw_trace(painter, sp, idx, tr, fg)
+            self._draw_shapes(painter, sp, shapes)
+            painter.restore()
+
+            # Plot border
+            painter.setPen(QPen(border_color, 1))
+            painter.drawRect(sp.rect)
+
+            # Tick labels
+            painter.setPen(muted)
+            for xv in xticks:
+                pt = self._data_to_px(sp, xv, sp.y_min)
+                if sp.rect.left() - 2 <= pt.x() <= sp.rect.right() + 2:
+                    if sp.x_categories and 0 <= round(xv) < len(sp.x_categories):
+                        lbl = sp.x_categories[round(xv)]
+                    else:
+                        lbl = _fmt_num(xv)
+                    w = fm.horizontalAdvance(lbl) + 6
+                    painter.drawText(QRectF(pt.x() - w / 2, sp.rect.bottom() + 3, w, fm.height() + 2),
+                                     Qt.AlignCenter, lbl)
+            for yv in yticks:
+                pt = self._data_to_px(sp, sp.x_min, yv)
+                if sp.rect.top() - 2 <= pt.y() <= sp.rect.bottom() + 2:
+                    if sp.y_categories and 0 <= round(yv) < len(sp.y_categories):
+                        lbl = sp.y_categories[round(yv)]
+                    else:
+                        lbl = _fmt_num(yv)
+                    painter.drawText(QRectF(4, pt.y() - fm.height() / 2, sp.rect.left() - 10, fm.height() + 2),
+                                     Qt.AlignRight | Qt.AlignVCenter, lbl)
+
+            # Axis titles
+            painter.setPen(fg)
+            if sp.x_title:
+                painter.drawText(QRectF(sp.rect.left(), sp.rect.bottom() + fm.height() + 6,
+                                        sp.rect.width(), fm.height() + 4),
+                                 Qt.AlignCenter, sp.x_title)
+            if sp.y_title:
+                painter.save()
+                painter.translate(14, sp.rect.center().y())
+                painter.rotate(-90)
+                painter.drawText(QRectF(-sp.rect.height() / 2, -10, sp.rect.height(), 20),
+                                 Qt.AlignCenter, sp.y_title)
+                painter.restore()
+
+            # Compact legend for named non-heatmap traces
+            self._draw_legend(painter, sp, fg, plot_bg, border_color)
+
+        if self._colorbar is not None:
+            self._draw_colorbar(painter, fg, muted, border_color)
+
+    def _draw_trace(self, painter: QPainter, sp: _Subplot, idx: int, tr: dict, fg: QColor):
+        ttype = (tr.get('type') or 'scatter').lower()
+        color = PALETTE[idx % len(PALETTE)]
+
+        if ttype == 'heatmap':
+            self._draw_heatmap(painter, sp, tr)
+            return
+
+        if ttype == 'histogram':
+            vals = [f for v in (tr.get('x') or []) if (f := _to_float(v)) is not None]
+            bins = self._histogram_bins(vals)
+            fill = _parse_color((tr.get('marker') or {}).get('color'), color)
+            fill.setAlpha(185)
+            painter.setBrush(QBrush(fill))
+            painter.setPen(QPen(fill.darker(120), 1))
+            for x0, x1, count in bins:
+                p0 = self._data_to_px(sp, x0, float(count))
+                p1 = self._data_to_px(sp, x1, 0.0)
+                painter.drawRect(QRectF(p0, p1).normalized())
+            return
+
+        if ttype == 'box':
+            yvals = sorted(f for v in (tr.get('y') or []) if (f := _to_float(v)) is not None)
+            if not yvals:
+                return
+            label = str(tr.get('name') or 'Series')
+            cx = float(sp.x_categories.index(label)) if label in sp.x_categories else 0.0
+            n = len(yvals)
+            q1 = yvals[n // 4]
+            med = yvals[n // 2]
+            q3 = yvals[(3 * n) // 4]
+            lo, hi = yvals[0], yvals[-1]
+            c = _parse_color((tr.get('marker') or {}).get('color'), color)
+            p_lo = self._data_to_px(sp, cx, lo)
+            p_hi = self._data_to_px(sp, cx, hi)
+            p_q1 = self._data_to_px(sp, cx, q1)
+            p_q3 = self._data_to_px(sp, cx, q3)
+            p_med = self._data_to_px(sp, cx, med)
+            painter.setPen(QPen(c, 1.5))
+            painter.drawLine(p_lo, p_hi)
+            box_w = min(28.0, sp.rect.width() * 0.14)
+            box_rect = QRectF(p_med.x() - box_w / 2, min(p_q1.y(), p_q3.y()),
+                              box_w, max(2.0, abs(p_q3.y() - p_q1.y())))
+            fill = QColor(c)
+            fill.setAlpha(90)
+            painter.setBrush(QBrush(fill))
+            painter.drawRect(box_rect)
+            painter.setPen(QPen(c.darker(130), 2.2))
+            painter.drawLine(QPointF(box_rect.left(), p_med.y()), QPointF(box_rect.right(), p_med.y()))
+            return
+
+        # Scatter / line / markers / text
+        raw_x = tr.get('x') or []
+        raw_y = tr.get('y') or []
+        texts = tr.get('text')
+        mode = (tr.get('mode') or 'lines').lower()
+        line_cfg = tr.get('line') or {}
+        marker_cfg = tr.get('marker') or {}
+        line_color = _parse_color(line_cfg.get('color') or marker_cfg.get('color'), color)
+        line_width = float(line_cfg.get('width') or 1.8)
+        dash = (line_cfg.get('dash') or 'solid').lower()
+        pen_style = Qt.DashLine if 'dash' in dash else (Qt.DotLine if 'dot' in dash else Qt.SolidLine)
+
+        pts: list[tuple[QPointF, str]] = []
+        segments: list[list[QPointF]] = [[]]
+        n = min(len(raw_x), len(raw_y))
+        for i in range(n):
+            vx = _to_float(raw_x[i])
+            if vx is None and isinstance(raw_x[i], str) and raw_x[i] in sp.x_categories:
+                vx = float(sp.x_categories.index(raw_x[i]))
+            vy = _to_float(raw_y[i])
+            if vy is None and isinstance(raw_y[i], str) and raw_y[i] in sp.y_categories:
+                vy = float(sp.y_categories.index(raw_y[i]))
+            if vx is None or vy is None:
+                if segments[-1]:
+                    segments.append([])
+                continue
+            pt = self._data_to_px(sp, vx, vy)
+            segments[-1].append(pt)
+            lbl = ''
+            if isinstance(texts, list) and i < len(texts) and texts[i] is not None:
+                lbl = str(texts[i])
+            elif isinstance(texts, str):
+                lbl = texts
+            pts.append((pt, lbl))
+
+        if 'lines' in mode:
+            painter.setPen(QPen(line_color, line_width, pen_style))
+            painter.setBrush(Qt.NoBrush)
+            for seg in segments:
+                if len(seg) >= 2:
+                    path = QPainterPath(seg[0])
+                    for p in seg[1:]:
+                        path.lineTo(p)
+                    painter.drawPath(path)
+
+        if 'markers' in mode:
+            msize = float(marker_cfg.get('size') or 6.0)
+            radius = max(2.2, min(9.0, msize * 0.5))
+            mcolor = _parse_color(marker_cfg.get('color'), line_color.name())
+            painter.setBrush(QBrush(mcolor))
+            painter.setPen(QPen(QColor('#FFFFFF') if self._theme == 'light' else QColor('#111827'), 0.8))
+            symbol = str(marker_cfg.get('symbol') or 'circle').lower()
+            for pt, _ in pts:
+                if 'diamond' in symbol or 'star' in symbol:
+                    poly = QPolygonF([
+                        QPointF(pt.x(), pt.y() - radius * 1.2),
+                        QPointF(pt.x() + radius * 1.2, pt.y()),
+                        QPointF(pt.x(), pt.y() + radius * 1.2),
+                        QPointF(pt.x() - radius * 1.2, pt.y()),
+                    ])
+                    painter.drawPolygon(poly)
+                else:
+                    painter.drawEllipse(pt, radius, radius)
+
+        if 'text' in mode:
+            painter.setPen(fg)
+            for pt, lbl in pts:
+                if lbl:
+                    painter.drawText(QPointF(pt.x() + 5, pt.y() - 4), lbl)
+
+    def _draw_heatmap(self, painter: QPainter, sp: _Subplot, tr: dict):
+        z = tr.get('z') or []
+        rows = len(z)
+        if rows == 0:
+            return
+        cols = max((len(r) for r in z if isinstance(r, (list, tuple))), default=0)
+        if cols == 0:
+            return
+        tx = [f for v in (tr.get('x') or list(range(1, cols + 1))) if (f := _to_float(v)) is not None]
+        ty = [f for v in (tr.get('y') or list(range(1, rows + 1))) if (f := _to_float(v)) is not None]
+        if not tx or not ty:
+            return
+
+        cscale = tr.get('colorscale')
+        lut = _colormap_lut(cscale if isinstance(cscale, str) else 'Viridis')
+        zvals = [f for r in z if isinstance(r, (list, tuple)) for v in r if (f := _to_float(v)) is not None]
+        if not zvals:
+            return
+        zmin = _to_float(tr.get('zmin'))
+        zmax = _to_float(tr.get('zmax'))
+        zmin = zmin if zmin is not None else min(zvals)
+        zmax = zmax if zmax is not None else max(zvals)
+        zspan = zmax - zmin if zmax > zmin else 1.0
+
+        img = QImage(cols, rows, QImage.Format_ARGB32)
+        img.fill(Qt.transparent)
+        for r_idx in range(rows):
+            row = z[r_idx]
+            if not isinstance(row, (list, tuple)):
+                continue
+            # QImage y=0 is top; invert row order if y-axis increases upward
+            img_y = r_idx if sp.y_rev else (rows - 1 - r_idx)
+            for c_idx in range(min(cols, len(row))):
+                val = _to_float(row[c_idx])
+                if val is None:
+                    continue
+                t = max(0.0, min(1.0, (val - zmin) / zspan))
+                rr, gg, bb = lut[int(round(t * 255))]
+                img_x = (cols - 1 - c_idx) if sp.x_rev else c_idx
+                img.setPixelColor(img_x, img_y, QColor(rr, gg, bb, 255))
+
+        dx = (tx[1] - tx[0]) / 2.0 if len(tx) > 1 else 0.5
+        dy = (ty[1] - ty[0]) / 2.0 if len(ty) > 1 else 0.5
+        p0 = self._data_to_px(sp, min(tx) - abs(dx), min(ty) - abs(dy))
+        p1 = self._data_to_px(sp, max(tx) + abs(dx), max(ty) + abs(dy))
+        target = QRectF(p0, p1).normalized()
+        painter.drawImage(target, img)
+
+    def _draw_shapes(self, painter: QPainter, sp: _Subplot, shapes: list):
+        for sh in shapes:
+            if not isinstance(sh, dict) or sh.get('type') != 'line':
+                continue
+            x0, x1 = _to_float(sh.get('x0')), _to_float(sh.get('x1'))
+            y0, y1 = _to_float(sh.get('y0')), _to_float(sh.get('y1'))
+            xref = sh.get('xref') or 'x'
+            yref = sh.get('yref') or 'y'
+            if xref == 'paper':
+                x0 = sp.x_min if x0 is None else sp.x_min + x0 * (sp.x_max - sp.x_min)
+                x1 = sp.x_max if x1 is None else sp.x_min + x1 * (sp.x_max - sp.x_min)
+            if yref == 'paper':
+                y0 = sp.y_min if y0 is None else sp.y_min + y0 * (sp.y_max - sp.y_min)
+                y1 = sp.y_max if y1 is None else sp.y_min + y1 * (sp.y_max - sp.y_min)
+            if x0 is None or x1 is None or y0 is None or y1 is None:
+                continue
+            line_cfg = sh.get('line') or {}
+            col = _parse_color(line_cfg.get('color'), '#9CA3AF')
+            dash = (line_cfg.get('dash') or 'solid').lower()
+            style = Qt.DashLine if 'dash' in dash else (Qt.DotLine if 'dot' in dash else Qt.SolidLine)
+            painter.setPen(QPen(col, float(line_cfg.get('width') or 1.2), style))
+            painter.drawLine(self._data_to_px(sp, x0, y0), self._data_to_px(sp, x1, y1))
+
+    def _draw_legend(self, painter: QPainter, sp: _Subplot, fg: QColor, bg: QColor, border: QColor):
+        entries = [
+            (idx, str(tr.get('name')), tr)
+            for idx, tr in sp.traces
+            if tr.get('name') and tr.get('showlegend', True) is not False
+            and (tr.get('type') or 'scatter').lower() != 'heatmap'
+        ]
+        if not entries or len(entries) > 8:
+            return
+        fm = painter.fontMetrics()
+        max_w = max(fm.horizontalAdvance(name) for _, name, _ in entries)
+        box_w = max_w + 28
+        line_h = fm.height() + 3
+        box_h = len(entries) * line_h + 8
+        if box_w > sp.rect.width() * 0.45 or box_h > sp.rect.height() * 0.5:
+            return
+        rect = QRectF(sp.rect.right() - box_w - 6, sp.rect.top() + 6, box_w, box_h)
+        bg_c = QColor(bg)
+        bg_c.setAlpha(215)
+        painter.fillRect(rect, bg_c)
+        painter.setPen(QPen(border, 1))
+        painter.drawRect(rect)
+        for row_i, (idx, name, tr) in enumerate(entries):
+            y = rect.top() + 4 + (row_i + 0.5) * line_h
+            col = _parse_color((tr.get('line') or {}).get('color') or (tr.get('marker') or {}).get('color'),
+                               PALETTE[idx % len(PALETTE)])
+            painter.setPen(QPen(col, 2.5))
+            painter.drawLine(QPointF(rect.left() + 6, y), QPointF(rect.left() + 18, y))
+            painter.setPen(fg)
+            painter.drawText(QPointF(rect.left() + 22, y + fm.ascent() * 0.35), name)
+
+    def _draw_colorbar(self, painter: QPainter, fg: QColor, muted: QColor, border: QColor):
+        if self._colorbar is None:
+            return
+        cname, zmin, zmax, title = self._colorbar
+        lut = _colormap_lut(cname)
+        bar_x = self.width() - 72.0
+        bar_top = 42.0
+        bar_h = max(80.0, self.height() - 96.0)
+        bar_w = 14.0
+        img = QImage(1, 256, QImage.Format_RGB32)
+        for i in range(256):
+            rr, gg, bb = lut[255 - i]
+            img.setPixelColor(0, i, QColor(rr, gg, bb))
+        rect = QRectF(bar_x, bar_top, bar_w, bar_h)
+        painter.drawImage(rect, img)
+        painter.setPen(QPen(border, 1))
+        painter.drawRect(rect)
+        painter.setPen(muted)
+        for frac, val in ((0.0, zmax), (0.5, (zmin + zmax) * 0.5), (1.0, zmin)):
+            y = bar_top + frac * bar_h
+            painter.drawText(QRectF(bar_x + bar_w + 4, y - 8, 52, 16), Qt.AlignLeft | Qt.AlignVCenter, _fmt_num(val))
+        if title:
+            painter.setPen(fg)
+            painter.drawText(QRectF(bar_x - 8, bar_top - 18, 74, 16), Qt.AlignLeft, title[:14])
+
+    # ------------------------------------------------------------ interactivity
+    def _subplot_at(self, pos: QPointF) -> tuple[int, _Subplot] | None:
+        for idx, sp in enumerate(self._subplots):
+            if sp.rect.contains(pos):
+                return idx, sp
+        return None
+
+    def wheelEvent(self, event):
+        hit = self._subplot_at(event.position())
+        if hit is None:
+            return
+        _, sp = hit
+        factor = 0.82 if event.angleDelta().y() > 0 else 1.22
+        cx, cy = self._px_to_data(sp, event.position())
+        if not sp.x_log:
+            sp.x_min = cx - (cx - sp.x_min) * factor
+            sp.x_max = cx + (sp.x_max - cx) * factor
+        if not sp.y_log:
+            sp.y_min = cy - (cy - sp.y_min) * factor
+            sp.y_max = cy + (sp.y_max - cy) * factor
+        self.update()
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event):
+        self.reset_view()
+        event.accept()
+
+    def mousePressEvent(self, event):
+        hit = self._subplot_at(event.position())
+        if hit is None:
+            return
+        idx, sp = hit
+        if event.button() in (Qt.RightButton, Qt.MiddleButton) or (
+            event.button() == Qt.LeftButton and event.modifiers() & Qt.ShiftModifier
+        ):
+            self._panning_idx = idx
+            self._pan_start = event.position()
+            self._pan_orig = (sp.x_min, sp.x_max, sp.y_min, sp.y_max)
+            self.setCursor(Qt.ClosedHandCursor)
+            event.accept()
+            return
+        if event.button() == Qt.LeftButton:
+            self._emit_click_anchor(sp, event.position())
+            event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self._panning_idx is not None and self._pan_start is not None and self._pan_orig is not None:
+            sp = self._subplots[self._panning_idx]
+            dx_px = event.position().x() - self._pan_start.x()
+            dy_px = event.position().y() - self._pan_start.y()
+            x0, x1, y0, y1 = self._pan_orig
+            if not sp.x_log and sp.rect.width() > 0:
+                dx = (dx_px / sp.rect.width()) * (x1 - x0) * (-1.0 if not sp.x_rev else 1.0)
+                sp.x_min, sp.x_max = x0 + dx, x1 + dx
+            if not sp.y_log and sp.rect.height() > 0:
+                dy = (dy_px / sp.rect.height()) * (y1 - y0) * (1.0 if not sp.y_rev else -1.0)
+                sp.y_min, sp.y_max = y0 + dy, y1 + dy
+            self.update()
+            return
+
+        hit = self._subplot_at(event.position())
+        if hit is None:
+            self.hover_changed.emit('')
+            return
+        _, sp = hit
+        x, y = self._px_to_data(sp, event.position())
+        z_part = self._sample_heatmap_z(sp, x, y)
+        msg = f'X: {_fmt_num(x)}   Y: {_fmt_num(y)}' + (f'   Z: {_fmt_num(z_part)}' if z_part is not None else '')
+        self.hover_changed.emit(msg)
+
+    def mouseReleaseEvent(self, event):
+        if self._panning_idx is not None:
+            self._panning_idx = None
+            self._pan_start = None
+            self._pan_orig = None
+            self.unsetCursor()
+            event.accept()
+
+    def _sample_heatmap_z(self, sp: _Subplot, x: float, y: float) -> float | None:
+        for _, tr in sp.traces:
+            if (tr.get('type') or '').lower() != 'heatmap':
+                continue
+            z = tr.get('z') or []
+            if not z:
+                continue
+            rows = len(z)
+            cols = max((len(r) for r in z if isinstance(r, (list, tuple))), default=0)
+            tx = [f for v in (tr.get('x') or list(range(1, cols + 1))) if (f := _to_float(v)) is not None]
+            ty = [f for v in (tr.get('y') or list(range(1, rows + 1))) if (f := _to_float(v)) is not None]
+            if not tx or not ty:
+                continue
+            ci = min(range(len(tx)), key=lambda i: abs(tx[i] - x))
+            ri = min(range(len(ty)), key=lambda i: abs(ty[i] - y))
+            if ri < len(z) and isinstance(z[ri], (list, tuple)) and ci < len(z[ri]):
+                return _to_float(z[ri][ci])
+        return None
+
+    def _emit_click_anchor(self, sp: _Subplot, pos: QPointF):
+        # Prefer nearest scatter/pin marker within 14px; else fall back to heatmap/axes click
+        best_dist = 14.0
+        best_payload: tuple[str, dict] | None = None
+        for curve_idx, tr in sp.traces:
+            ttype = (tr.get('type') or 'scatter').lower()
+            meta = tr.get('meta') if isinstance(tr.get('meta'), dict) else {}
+            role = str(meta.get('role') or '')
+            if ttype == 'heatmap' or not role:
+                continue
+            raw_x = tr.get('x') or []
+            raw_y = tr.get('y') or []
+            texts = tr.get('text')
+            for i in range(min(len(raw_x), len(raw_y))):
+                vx = _to_float(raw_x[i])
+                vy = _to_float(raw_y[i])
+                if vx is None or vy is None:
+                    continue
+                pt = self._data_to_px(sp, vx, vy)
+                dist = math.hypot(pt.x() - pos.x(), pt.y() - pos.y())
+                if dist < best_dist:
+                    best_dist = dist
+                    txt = texts[i] if isinstance(texts, list) and i < len(texts) else (texts if isinstance(texts, str) else None)
+                    best_payload = (role, {
+                        'x': vx, 'y': vy, 'curveNumber': curve_idx, 'pointNumber': i,
+                        **({'text': txt} if txt is not None else {}),
+                    })
+        if best_payload is not None:
+            self.point_clicked.emit(*best_payload)
+            return
+
+        x, y = self._px_to_data(sp, pos)
+        for curve_idx, tr in sp.traces:
+            meta = tr.get('meta') if isinstance(tr.get('meta'), dict) else {}
+            role = str(meta.get('role') or '')
+            if role:
+                self.point_clicked.emit(role, {'x': x, 'y': y, 'curveNumber': curve_idx})
+                return

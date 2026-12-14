@@ -118,12 +118,62 @@ class Connection:
             args.extend(['--comment', clean_comment])
         return args
 
-    def review_workbench_args(self, kind: str, version_id: int) -> list[str]:
+    def review_workbench_args(self, kind: str, version_id: int, *,
+                              no_open: bool = False, port: int | None = None) -> list[str]:
         if kind not in MODEL_KINDS:
             raise ValueError(f'Unsupported model kind: {kind}')
         if type(version_id) is not int or version_id <= 0:
             raise ValueError('Model version ID must be a positive integer.')
-        return ['--config', str(self.config), 'review', 'open', kind, str(version_id)]
+        args = ['--config', str(self.config), 'review', 'open', kind, str(version_id)]
+        if port is not None:
+            if type(port) is not int or port < 0 or port > 65535:
+                raise ValueError('Port must be an integer between 0 and 65535.')
+            args.extend(['--port', str(port)])
+        if no_open:
+            args.append('--no-open')
+        return args
+
+    def resinsight_args(self, *, study: str | None = None, run_id: int | None = None,
+                        deck_id: int | None = None, geo_version_id: int | None = None) -> list[str]:
+        chosen = sum(x is not None for x in (study, run_id, deck_id, geo_version_id))
+        if chosen != 1:
+            raise ValueError('Specify exactly one ResInsight target (study, run_id, deck_id, or geo_version_id).')
+        args = ['--config', str(self.config), 'results', 'open']
+        if study is not None:
+            if not study or study.startswith('-'):
+                raise ValueError('Unsupported study name for ResInsight launch.')
+            args.extend(['--study', study])
+        elif run_id is not None:
+            if type(run_id) is not int or run_id <= 0:
+                raise ValueError('Run ID must be a positive integer.')
+            args.extend(['--run', str(run_id)])
+        elif deck_id is not None:
+            if type(deck_id) is not int or deck_id <= 0:
+                raise ValueError('Deck ID must be a positive integer.')
+            args.extend(['--deck', str(deck_id), '--init'])
+        elif geo_version_id is not None:
+            if type(geo_version_id) is not int or geo_version_id <= 0:
+                raise ValueError('Geo version ID must be a positive integer.')
+            args.extend(['--geo', str(geo_version_id)])
+        return args
+
+    def workflow_action_args(self, study: str, task: str, action: str) -> list[str]:
+        if not study or study.startswith('-'):
+            raise ValueError('Unsupported study name for workflow action.')
+        if task not in TASK_ORDER:
+            raise ValueError(f'Unsupported workflow task: {task}')
+        base = ['--config', str(self.config)]
+        if action == 'data_load' and task == 'data':
+            return [*base, 'data', 'load', study, '--complete']
+        if action == 'build' and task in (*MODEL_KINDS, 'deck'):
+            return [*base, 'study', 'build', task, study, '--complete']
+        if action == 'run' and task == 'run':
+            return [*base, 'study', 'run', study]
+        if action == 'report' and task == 'view':
+            return [*base, 'study', 'report', study]
+        if action == 'reopen':
+            return [*base, 'study', 'task', study, task, 'reopen']
+        raise ValueError(f'Unsupported workflow action {action!r} for task {task!r}.')
 
 @contextmanager
 def readonly(path: Path):
@@ -234,6 +284,31 @@ class StudyReader:
     def review_reply_command(self, feedback_id: int, reply: str) -> tuple[str, list[str]]:
         executable = self._verified_cli()
         return executable, self.connection.review_reply_args(feedback_id, reply)
+
+    def review_decision_command(self, review_type: str, kind: str, target_id: int, action: str, *,
+                                comment: str | None = None) -> tuple[str, list[str]]:
+        executable = self._verified_cli()
+        return executable, self.connection.review_decision_args(
+            review_type, kind, target_id, action, comment=comment,
+        )
+
+    def review_workbench_command(self, kind: str, version_id: int, *,
+                                 no_open: bool = True, port: int = 0) -> tuple[str, list[str]]:
+        executable = self._verified_cli()
+        return executable, self.connection.review_workbench_args(
+            kind, version_id, no_open=no_open, port=port,
+        )
+
+    def resinsight_command(self, *, study: str | None = None, run_id: int | None = None,
+                           deck_id: int | None = None, geo_version_id: int | None = None) -> tuple[str, list[str]]:
+        executable = self._verified_cli()
+        return executable, self.connection.resinsight_args(
+            study=study, run_id=run_id, deck_id=deck_id, geo_version_id=geo_version_id,
+        )
+
+    def workflow_action_command(self, study: str, task: str, action: str) -> tuple[str, list[str]]:
+        executable = self._verified_cli()
+        return executable, self.connection.workflow_action_args(study, task, action)
 
     def review_decision_shell_command(self, review_type: str, kind: str, target_id: int, action: str, *,
                                       comment: str | None = None) -> str:

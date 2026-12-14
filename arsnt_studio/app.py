@@ -1,21 +1,29 @@
 from __future__ import annotations
 import argparse
+import json
 import os
+import re
 import sys
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QProcess, QUrl, QDir, QTime, QSize
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFont
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QLabel, QPushButton, QComboBox,
+    QApplication, QMainWindow, QWidget, QLabel, QPushButton, QComboBox, QCheckBox,
     QVBoxLayout, QHBoxLayout, QTabWidget, QTableWidget, QTableWidgetItem, QPlainTextEdit,
     QFileDialog, QMessageBox, QTreeView, QFileSystemModel, QAbstractItemView, QHeaderView,
-    QTreeWidget, QTreeWidgetItem, QSplitter, QDockWidget, QToolBar, QFrame,
+    QTreeWidget, QTreeWidgetItem, QSplitter, QDockWidget, QToolBar, QToolButton, QMenu, QFrame,
     QLineEdit, QDialog, QDialogButtonBox, QFormLayout,
 )
-from .artifacts import inspect_artifact
+from .ai_dispatch import (
+    AIClientInfo, build_headless_command, build_interactive_command,
+    build_reusable_terminal_launch, build_tmux_attach_launch,
+    detect_clients, find_existing_tmux_pane, send_prompt_to_tmux_pane,
+)
+from .artifacts import MODEL_KINDS, inspect_artifact
 from .backend import Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory
-from .collaboration import continuation_prompt
+from .collaboration import continuation_prompt, task_handover_prompt
 from .theme import apply_theme, make_icon, status_colors
+from .workbench import NativeQCWorkbench, run_interactive_decision
 
 
 def make_table(headers):
@@ -166,6 +174,9 @@ class Studio(QMainWindow):
         self.board_fresh = False
         self.folder = None
         self.process = None
+        self.viewer_process = None
+        self.ai_process = None
+        self.ai_clients: list[AIClientInfo] = []
         self.pending_observation = None
         self.pending_review_action = None
         self.review_thread_id = None
@@ -189,6 +200,7 @@ class Studio(QMainWindow):
 
         self.statusBar().showMessage('Disconnected')
         self._set_connection_badge('Disconnected', 'idle')
+        self._refresh_ai_clients(None)
         self._rebuild_project_tree()
         self._update_property_editor()
         self.set_actions(False)
@@ -222,15 +234,38 @@ class Studio(QMainWindow):
         banner_layout.addWidget(self.path_label)
         layout.addWidget(banner)
 
-        # Document-style tabbed workbench (preserving all 9 tabs in original order)
+        # Section header reflecting the active Project Tree item (replaces duplicated tab strip)
+        self.view_title_label = QLabel('Workflow')
+        self.view_title_label.setObjectName('sectionHeader')
+        layout.addWidget(self.view_title_label)
+
+        # Stacked detail workspace driven by the Project Tree (tab bar hidden to avoid duplication)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().hide()
         layout.addWidget(self.tabs, 1)
 
-        # 0: Workflow
+        # 0: Workflow (with dynamic per-item action bar + right-click context menu)
+        self.workflow_page = QWidget()
+        wf_layout = QVBoxLayout(self.workflow_page)
+        wf_layout.setContentsMargins(8, 8, 8, 8)
+        wf_layout.setSpacing(6)
+        self.workflow_action_layout = QHBoxLayout()
+        self.workflow_action_layout.setSpacing(6)
+        self.workflow_action_hint = QLabel('Select a workflow item to see available actions (or right-click a row).')
+        self.workflow_action_hint.setObjectName('sectionHint')
+        self.workflow_action_layout.addWidget(self.workflow_action_hint)
+        self.workflow_action_layout.addStretch()
+        wf_layout.addLayout(self.workflow_action_layout)
+        self.workflow_action_buttons: list[QPushButton] = []
+
         self.workflow = make_table(['Task', 'State', 'Dependencies', 'Note', 'Result (recorded)'])
-        self.workflow.itemSelectionChanged.connect(lambda: self._inspect_table_row('Workflow Task', self.workflow))
-        self.tabs.addTab(self.workflow, make_icon('workflow'), 'Workflow')
+        self.workflow.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.workflow.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.workflow.customContextMenuRequested.connect(self._show_workflow_context_menu)
+        self.workflow.itemSelectionChanged.connect(self._on_workflow_selected)
+        wf_layout.addWidget(self.workflow, 1)
+        self.tabs.addTab(self.workflow_page, make_icon('workflow'), 'Workflow')
 
         # 1: Agent requests
         request_page = QWidget()
@@ -252,9 +287,10 @@ class Studio(QMainWindow):
         request_layout.addWidget(self.requests, 1)
         self.tabs.addTab(request_page, make_icon('requests'), 'Agent requests')
 
-        # 2: Data readiness
+        # 2: Data readiness (sub-views driven by Project Tree -> Data Readiness)
         self.data_tabs = QTabWidget()
         self.data_tabs.setDocumentMode(True)
+        self.data_tabs.tabBar().hide()
         self.loaded_data = DataObservation(raw_inbox=False)
         self.raw_inbox = DataObservation(raw_inbox=True)
         self.loaded_data.check.clicked.connect(lambda: self.read_data(self.loaded_data))
@@ -331,16 +367,27 @@ class Studio(QMainWindow):
         self.reject_review_btn = QPushButton('Reject…')
         self.reject_review_btn.clicked.connect(lambda: self.open_decision_dialog(reject=True))
         pend_bar.addWidget(self.reject_review_btn)
-        self.open_workbench_btn = QPushButton('Copy workbench command')
-        self.open_workbench_btn.setIcon(make_icon('handover'))
-        self.open_workbench_btn.clicked.connect(self.copy_workbench_command)
+        self.open_workbench_btn = QPushButton('Open QC && Visualization')
+        self.open_workbench_btn.setIcon(make_icon('grid'))
+        self.open_workbench_btn.clicked.connect(self.open_selected_workbench)
         pend_bar.addWidget(self.open_workbench_btn)
+        self.review_resinsight_btn = QPushButton('Open in ResInsight')
+        self.review_resinsight_btn.setIcon(make_icon('grid'))
+        self.review_resinsight_btn.setToolTip('Open initial state (deck) or geo static 3D grid in ResInsight')
+        self.review_resinsight_btn.clicked.connect(self.open_selected_review_in_resinsight)
+        pend_bar.addWidget(self.review_resinsight_btn)
+        self.copy_workbench_cmd_btn = QPushButton('Copy CLI')
+        self.copy_workbench_cmd_btn.setIcon(make_icon('handover'))
+        self.copy_workbench_cmd_btn.setToolTip('Copy the ARSNT Review Workbench terminal command')
+        self.copy_workbench_cmd_btn.clicked.connect(self.copy_workbench_command)
+        pend_bar.addWidget(self.copy_workbench_cmd_btn)
         pend_bar.addStretch()
         pending_layout.addLayout(pend_bar)
 
         self.pending_reviews = make_table(['Review', 'Kind', 'Name', 'Version', 'Core ID', 'State'])
         self.pending_reviews.setSelectionMode(QAbstractItemView.SingleSelection)
         self.pending_reviews.itemSelectionChanged.connect(self._on_pending_review_selected)
+        self.pending_reviews.cellDoubleClicked.connect(lambda _row, _col: self.open_selected_workbench())
         pending_layout.addWidget(self.pending_reviews, 1)
         reviews_splitter.addWidget(pending_pane)
 
@@ -412,6 +459,11 @@ class Studio(QMainWindow):
         self.open_artifact.setIcon(make_icon('artifact'))
         self.open_artifact.clicked.connect(self.launch_artifact)
         art_bar.addWidget(self.open_artifact)
+        self.artifact_resinsight_btn = QPushButton('Open in ResInsight')
+        self.artifact_resinsight_btn.setIcon(make_icon('grid'))
+        self.artifact_resinsight_btn.setToolTip('Open selected run or deck initial state in ResInsight')
+        self.artifact_resinsight_btn.clicked.connect(self.open_selected_artifact_in_resinsight)
+        art_bar.addWidget(self.artifact_resinsight_btn)
         self.artifact_note = QLabel('Select a study to view its recorded artifacts.')
         self.artifact_note.setObjectName('sectionHint')
         art_bar.addWidget(self.artifact_note)
@@ -437,17 +489,32 @@ class Studio(QMainWindow):
         hl.setContentsMargins(8, 8, 8, 8)
         hl.setSpacing(6)
         h_bar = QHBoxLayout()
+        self.send_handover_btn = QPushButton('Send to AI')
+        self.send_handover_btn.setIcon(make_icon('handover'))
+        self.send_handover_btn.setToolTip('Send prompt to an existing AI terminal in this workspace, or open a reusable one')
+        self.send_handover_btn.clicked.connect(self.send_handover_to_ai)
+        h_bar.addWidget(self.send_handover_btn)
         self.copy_prompt = QPushButton('Copy continuation prompt')
         self.copy_prompt.setIcon(make_icon('handover'))
         self.copy_prompt.clicked.connect(self.copy_handover)
         h_bar.addWidget(self.copy_prompt)
-        h_hint = QLabel('Review the prompt before copying it into your configured ARSNT client.')
+        h_hint = QLabel('Send directly to your local AI client, open interactively, or copy to clipboard.')
         h_hint.setObjectName('sectionHint')
         h_bar.addWidget(h_hint)
         h_bar.addStretch()
         hl.addLayout(h_bar)
         hl.addWidget(self.handover, 1)
         self.tabs.addTab(self.handover_page, make_icon('handover'), 'AI handover')
+
+        # 8: Native Desktop QC, Visualization & Approval Workbench
+        self.workbench_page = NativeQCWorkbench(self)
+        self.workbench_page.open_requested.connect(self.launch_embedded_workbench)
+        self.workbench_page.resinsight_requested.connect(
+            lambda _kind, vid: self.open_in_resinsight(geo_version_id=vid, label=f'geo static view (ID {vid})')
+        )
+        self.workbench_page.status_message.connect(self._log_info)
+        self.workbench_page.decision_recorded.connect(self.refresh)
+        self.tabs.addTab(self.workbench_page, make_icon('grid'), 'QC && Visualization')
 
         self.tabs.currentChanged.connect(self.refresh_detail_tab)
         self.tabs.currentChanged.connect(self._sync_project_tree_from_tabs)
@@ -495,6 +562,44 @@ class Studio(QMainWindow):
         self.info_dock.setWidget(self.info_view)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.info_dock)
 
+        # Bottom dock (tabbed with Result Info): AI Console for direct local AI client turns
+        self.ai_dock = QDockWidget('AI Console', self)
+        self.ai_dock.setObjectName('AIConsoleDock')
+        self.ai_dock.setAllowedAreas(Qt.BottomDockWidgetArea | Qt.TopDockWidgetArea)
+        ai_container = QWidget()
+        ai_layout = QVBoxLayout(ai_container)
+        ai_layout.setContentsMargins(6, 4, 6, 4)
+        ai_layout.setSpacing(4)
+
+        ai_bar = QHBoxLayout()
+        ai_bar.setSpacing(6)
+        self.ai_stop_btn = QPushButton('Stop')
+        self.ai_stop_btn.clicked.connect(self.stop_ai_turn)
+        ai_bar.addWidget(self.ai_stop_btn)
+
+        ai_clear_btn = QPushButton('Clear')
+        ai_clear_btn.clicked.connect(lambda: self.ai_console_view.clear())
+        ai_bar.addWidget(ai_clear_btn)
+
+        self.ai_status_label = QLabel('Idle')
+        self.ai_status_label.setObjectName('sectionHint')
+        ai_bar.addWidget(self.ai_status_label)
+        ai_bar.addStretch()
+        ai_layout.addLayout(ai_bar)
+
+        self.ai_console_view = QPlainTextEdit()
+        self.ai_console_view.setReadOnly(True)
+        self.ai_console_view.setMaximumBlockCount(1000)
+        self.ai_console_view.setFont(mono)
+        self.ai_console_view.setPlaceholderText(
+            'Use "Send to AI" on any Workflow item or in AI Handover to stream a local AI client turn here.'
+        )
+        ai_layout.addWidget(self.ai_console_view, 1)
+        self.ai_dock.setWidget(ai_container)
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.ai_dock)
+        self.tabifyDockWidget(self.info_dock, self.ai_dock)
+        self.info_dock.raise_()
+
     def _build_toolbars(self):
         # Workspace toolbar
         self.workspace_toolbar = QToolBar('Workspace', self)
@@ -535,6 +640,35 @@ class Studio(QMainWindow):
         self.selector.currentIndexChanged.connect(self.refresh)
         self.study_toolbar.addWidget(self.selector)
 
+        # AI Client selector toolbar (top-level client & dispatch mode controls)
+        self.ai_toolbar = QToolBar('AI Client', self)
+        self.ai_toolbar.setObjectName('AIClientToolBar')
+        self.ai_toolbar.setMovable(True)
+        self.ai_toolbar.setIconSize(QSize(16, 16))
+        self.addToolBar(Qt.TopToolBarArea, self.ai_toolbar)
+
+        self.ai_toolbar.addWidget(QLabel('  AI Client: '))
+        self.ai_client_combo = QComboBox()
+        self.ai_client_combo.setMinimumWidth(190)
+        self.ai_client_combo.currentIndexChanged.connect(self._update_ai_controls)
+        self.ai_toolbar.addWidget(self.ai_client_combo)
+
+        self.ai_toolbar.addWidget(QLabel('  Mode: '))
+        self.ai_mode_combo = QComboBox()
+        self.ai_mode_combo.addItem('Reuse terminal', 'terminal')
+        self.ai_mode_combo.addItem('In-Studio console', 'console')
+        self.ai_mode_combo.setToolTip(
+            'Reuse terminal: detects an existing AI terminal for this workspace and sends to it (or opens one reusable terminal).\n'
+            'In-Studio console: runs a headless turn and streams output here.'
+        )
+        self.ai_mode_combo.currentIndexChanged.connect(self._update_ai_controls)
+        self.ai_toolbar.addWidget(self.ai_mode_combo)
+
+        self.ai_toolbar.addWidget(QLabel('  '))
+        self.ai_continue_check = QCheckBox('Continue session')
+        self.ai_continue_check.setToolTip('Pass --continue to clients that support resuming the latest conversation')
+        self.ai_toolbar.addWidget(self.ai_continue_check)
+
         # Quick engineering observation actions toolbar
         self.actions_toolbar = QToolBar('Inspection', self)
         self.actions_toolbar.setObjectName('InspectionToolBar')
@@ -555,6 +689,31 @@ class Studio(QMainWindow):
         self.copy_handover_action.triggered.connect(self.copy_handover)
         self.actions_toolbar.addAction(self.copy_handover_action)
 
+        self.actions_toolbar.addSeparator()
+        self.resinsight_run_action = QAction(make_icon('grid'), 'Run Results (3D & Summary)', self)
+        self.resinsight_run_action.triggered.connect(self.open_study_run_in_resinsight)
+        self.resinsight_init_action = QAction(make_icon('grid'), 'Initial State (Time Zero)', self)
+        self.resinsight_init_action.triggered.connect(self.open_study_init_in_resinsight)
+        self.resinsight_geo_action = QAction(make_icon('grid'), 'Geo Static View (3D Grid)', self)
+        self.resinsight_geo_action.triggered.connect(self.open_study_geo_in_resinsight)
+
+        self.resinsight_menu = QMenu(self)
+        self.resinsight_menu.addAction(self.resinsight_run_action)
+        self.resinsight_menu.addAction(self.resinsight_init_action)
+        self.resinsight_menu.addAction(self.resinsight_geo_action)
+
+        self.resinsight_toolbar_btn = QToolButton(self)
+        self.resinsight_toolbar_btn.setIcon(make_icon('grid'))
+        self.resinsight_toolbar_btn.setText('Open in ResInsight')
+        self.resinsight_toolbar_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.resinsight_toolbar_btn.setPopupMode(QToolButton.MenuButtonPopup)
+        self.resinsight_toolbar_btn.setMenu(self.resinsight_menu)
+        self.resinsight_toolbar_btn.setToolTip(
+            'Open the active study run results, deck initial state, or geo static 3D grid in ResInsight'
+        )
+        self.resinsight_toolbar_btn.clicked.connect(self.open_smart_resinsight)
+        self.actions_toolbar.addWidget(self.resinsight_toolbar_btn)
+
     def _build_menus(self):
         menubar = self.menuBar()
 
@@ -572,9 +731,11 @@ class Studio(QMainWindow):
         view_menu.addAction(self.project_dock.toggleViewAction())
         view_menu.addAction(self.property_dock.toggleViewAction())
         view_menu.addAction(self.info_dock.toggleViewAction())
+        view_menu.addAction(self.ai_dock.toggleViewAction())
         view_menu.addSeparator()
         view_menu.addAction(self.workspace_toolbar.toggleViewAction())
         view_menu.addAction(self.study_toolbar.toggleViewAction())
+        view_menu.addAction(self.ai_toolbar.toggleViewAction())
         view_menu.addAction(self.actions_toolbar.toggleViewAction())
         view_menu.addSeparator()
         reset_layout = QAction('Reset Window Layout', self)
@@ -597,6 +758,11 @@ class Studio(QMainWindow):
         study_menu = menubar.addMenu('&Study')
         study_menu.addAction(self.read_loaded_action)
         study_menu.addAction(self.check_inbox_action)
+        study_menu.addSeparator()
+        resinsight_submenu = study_menu.addMenu('Open in ResInsight')
+        resinsight_submenu.addAction(self.resinsight_run_action)
+        resinsight_submenu.addAction(self.resinsight_init_action)
+        resinsight_submenu.addAction(self.resinsight_geo_action)
         study_menu.addSeparator()
         study_menu.addAction(self.copy_handover_action)
 
@@ -624,6 +790,9 @@ class Studio(QMainWindow):
         self.addDockWidget(Qt.LeftDockWidgetArea, self.property_dock)
         self.splitDockWidget(self.project_dock, self.property_dock, Qt.Vertical)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.info_dock)
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.ai_dock)
+        self.tabifyDockWidget(self.info_dock, self.ai_dock)
+        self.info_dock.raise_()
         self.resizeDocks([self.project_dock, self.property_dock], [270, 270], Qt.Horizontal)
         self.resizeDocks([self.project_dock, self.property_dock], [360, 280], Qt.Vertical)
         self.resizeDocks([self.info_dock], [105], Qt.Vertical)
@@ -635,6 +804,7 @@ class Studio(QMainWindow):
         apply_theme(self, self.theme_name)
         self.loaded_data.set_theme(self.theme_name)
         self.raw_inbox.set_theme(self.theme_name)
+        self.workbench_page.set_theme(self.theme_name)
         if self.current is not None and self.board_fresh:
             self._restyle_current_tables()
 
@@ -654,6 +824,7 @@ class Studio(QMainWindow):
             self.display_feedback(snap)
         if 'reviews' in snap:
             self.display_pending_reviews(snap['reviews'])
+            self.workbench_page.set_model_versions(snap['reviews'].get('model_versions', []))
         if 'artifacts' in snap:
             self.display_artifacts(snap['artifacts'])
 
@@ -734,6 +905,7 @@ class Studio(QMainWindow):
         else:
             rev_label = 'Reviews'
         add_node(collab_group, rev_label, 'feedback', 5)
+        add_node(collab_group, 'QC & Visualization', 'grid', 8)
 
         files_group = QTreeWidgetItem(root, ['Artifacts & Files'])
         files_group.setIcon(0, make_icon('folder'))
@@ -766,10 +938,15 @@ class Studio(QMainWindow):
         self._syncing_nav = False
 
     def _sync_project_tree_from_tabs(self, *_):
-        if self._syncing_nav:
-            return
         tab_index = self.tabs.currentIndex()
         sub_index = self.data_tabs.currentIndex() if tab_index == 2 else None
+        if tab_index == 2 and sub_index is not None:
+            title = f'Data Readiness — {self.data_tabs.tabText(sub_index)}'
+        else:
+            title = self.tabs.tabText(tab_index) or 'Workspace'
+        self.view_title_label.setText(title)
+        if self._syncing_nav:
+            return
         item = self._nav_items.get((tab_index, sub_index)) or self._nav_items.get((tab_index, None))
         if item is not None:
             self._syncing_nav = True
@@ -836,6 +1013,8 @@ class Studio(QMainWindow):
         can_copy = active and bool(self.handover.toPlainText())
         self.copy_prompt.setEnabled(can_copy)
         self.copy_handover_action.setEnabled(can_copy)
+        has_client = self.selected_ai_client() is not None
+        self.send_handover_btn.setEnabled(can_copy and has_client and self._can_send_to_ai())
         for observation in (self.loaded_data, self.raw_inbox):
             observation.check.setEnabled(active and self.process is None)
         self.read_loaded_action.setEnabled(active and self.process is None)
@@ -845,11 +1024,15 @@ class Studio(QMainWindow):
         self.open_folder_action.setEnabled(can_folder)
         self.open_file.setEnabled(can_folder)
         self.refresh_action.setEnabled(self.reader is not None)
+        self.workbench_page.set_active(active and self.process is None)
+        self.update_workflow_actions()
+        self.update_resinsight_actions()
         self.update_artifact_action()
         self.update_review_actions()
 
     def refresh_detail_tab(self, _index):
-        if self.tabs.currentWidget() in (self.artifact_page, self.reviews_page, self.handover_page):
+        if self.tabs.currentWidget() in (self.artifact_page, self.reviews_page,
+                                         self.handover_page, self.workbench_page):
             self.refresh()
 
     def copy_handover(self):
@@ -874,7 +1057,7 @@ class Studio(QMainWindow):
     def _inspect_active_selection(self):
         page = self.tabs.currentWidget()
         mapping = {
-            self.workflow: ('Workflow Task', self.workflow),
+            self.workflow_page: ('Workflow Task', self.workflow),
             self.artifact_page: ('Artifact', self.artifact_table),
             self.events: ('Activity Event', self.events),
         }
@@ -913,6 +1096,11 @@ class Studio(QMainWindow):
         self.approve_review_btn.setEnabled(active and pending is not None)
         self.reject_review_btn.setEnabled(active and pending is not None)
         self.open_workbench_btn.setEnabled(active and is_model)
+        can_ri = active and pending is not None and (
+            pending['review'] == 'Initial state' or (is_model and pending['kind'] == 'geo')
+        )
+        self.review_resinsight_btn.setEnabled(can_ri)
+        self.copy_workbench_cmd_btn.setEnabled(active and is_model)
         can_reply = active and self.review_thread_id is not None and bool(self.reply_input.text().strip())
         self.reply_input.setEnabled(bool(self.board_fresh and self.review_thread_id is not None and self.process is None))
         self.send_reply_btn.setEnabled(can_reply)
@@ -994,6 +1182,177 @@ class Studio(QMainWindow):
         self.pending_reviews.blockSignals(False)
         self.update_review_actions()
 
+    # ------------------------------------------------------------ Workflow task actions
+    def selected_workflow_task(self) -> dict | None:
+        if not self.current:
+            return None
+        tasks = self.current.get('tasks') or []
+        selected = self.workflow.selectedItems()
+        if selected and selected[0].row() < len(tasks):
+            return tasks[selected[0].row()]
+        return None
+
+    def _on_workflow_selected(self):
+        self.update_workflow_actions()
+        self._inspect_table_row('Workflow Task', self.workflow)
+
+    def workflow_actions_for(self, task_row: dict) -> list[tuple[str, str, object, bool]]:
+        """Return context-sensitive (label, icon, callback, enabled) actions for a workflow item."""
+        active = bool(self.board_fresh and self.current is not None)
+        cli_idle = active and self.process is None
+        viewer_idle = active and self.viewer_process is None
+        task = task_row['task']
+        state = task_row['status']
+        try:
+            res = json.loads(task_row.get('result_json') or '{}')
+        except (TypeError, ValueError):
+            res = {}
+        if not isinstance(res, dict):
+            res = {}
+        targets = self._study_resinsight_targets() if active else {}
+        actions: list[tuple[str, str, object, bool]] = []
+
+        if task == 'data':
+            actions.append(('Check Raw Inbox', 'inbox', lambda: self.read_data(self.raw_inbox), cli_idle))
+            actions.append(('Loaded Inventory', 'data', lambda: self.read_data(self.loaded_data), cli_idle))
+            if state != 'done':
+                actions.append(('Load Data (Core)', 'data',
+                                lambda: self.run_workflow_action('data', 'data_load', 'Load study data from inbox'),
+                                cli_idle))
+            else:
+                actions.append(('Reopen Data', 'refresh',
+                                lambda: self.run_workflow_action('data', 'reopen', 'Reopen data task'), cli_idle))
+
+        elif task in MODEL_KINDS:
+            vid = res.get('version_id') if type(res.get('version_id')) is int else None
+            if state in ('ready', 'in_progress', 'blocked', 'failed'):
+                actions.append((f'Build {task.capitalize()} (Core)', 'workflow',
+                                lambda t=task: self.run_workflow_action(t, 'build', f'Build {t} model'), cli_idle))
+            if vid is not None:
+                actions.append(('Open QC & Visualization', 'grid',
+                                lambda t=task, v=vid: self.launch_embedded_workbench(t, v, f'{t} version #{v}'),
+                                cli_idle))
+            actions.append(('Open Reviews', 'feedback', lambda: self.tabs.setCurrentWidget(self.reviews_page), active))
+            if task == 'geo' and vid is not None:
+                actions.append(('Open 3D in ResInsight', 'grid',
+                                lambda v=vid: self.open_in_resinsight(geo_version_id=v, label=f'geo static view (ID {v})'),
+                                viewer_idle))
+            if state == 'done':
+                actions.append((f'Reopen {task}', 'refresh',
+                                lambda t=task: self.run_workflow_action(t, 'reopen', f'Reopen {t} task'), cli_idle))
+
+        elif task == 'deck':
+            did = res.get('deck_id') if type(res.get('deck_id')) is int else targets.get('deck_id')
+            if state in ('ready', 'in_progress', 'blocked', 'failed'):
+                actions.append(('Build Deck (Core)', 'workflow',
+                                lambda: self.run_workflow_action('deck', 'build', 'Build simulation deck'), cli_idle))
+            if did is not None:
+                actions.append(('Initial State in ResInsight', 'grid',
+                                lambda d=did: self.open_in_resinsight(deck_id=d, label=f'initial state of deck #{d}'),
+                                viewer_idle))
+            actions.append(('Open Reviews', 'feedback', lambda: self.tabs.setCurrentWidget(self.reviews_page), active))
+            if state == 'done':
+                actions.append(('Reopen Deck', 'refresh',
+                                lambda: self.run_workflow_action('deck', 'reopen', 'Reopen deck task'), cli_idle))
+
+        elif task == 'run':
+            rid = res.get('run_id') if type(res.get('run_id')) is int else targets.get('run_id')
+            if state in ('ready', 'in_progress', 'blocked', 'failed'):
+                actions.append(('Run Simulation (Flow)', 'workflow',
+                                lambda: self.run_workflow_action('run', 'run', 'Run OPM Flow simulation'), cli_idle))
+            if rid is not None:
+                actions.append(('Open Run in ResInsight', 'grid',
+                                lambda r=rid: self.open_in_resinsight(run_id=r, label=f'run #{r}'), viewer_idle))
+            if state == 'done':
+                actions.append(('Reopen Run', 'refresh',
+                                lambda: self.run_workflow_action('run', 'reopen', 'Reopen run task'), cli_idle))
+
+        elif task == 'view':
+            if state in ('ready', 'in_progress', 'done', 'failed'):
+                actions.append(('Generate Study Report', 'artifact',
+                                lambda: self.run_workflow_action('view', 'report', 'Generate study report'), cli_idle))
+            actions.append(('Open Artifacts', 'artifact', lambda: self.tabs.setCurrentWidget(self.artifact_page), active))
+            if targets.get('run_id') is not None:
+                actions.append(('Open Run in ResInsight', 'grid', self.open_study_run_in_resinsight, viewer_idle))
+
+        elif task in ('match', 'forecast'):
+            if targets.get('run_id') is not None:
+                actions.append(('Open Run in ResInsight', 'grid', self.open_study_run_in_resinsight, viewer_idle))
+            actions.append(('Open Reviews', 'feedback', lambda: self.tabs.setCurrentWidget(self.reviews_page), active))
+            if state == 'done':
+                actions.append((f'Reopen {task}', 'refresh',
+                                lambda t=task: self.run_workflow_action(t, 'reopen', f'Reopen {t} task'), cli_idle))
+
+        # Unified AI client handoff for every workflow item (reuses existing AI terminal when available)
+        has_ai = self.selected_ai_client() is not None
+        actions.append(('Send to AI', 'handover',
+                        lambda row=task_row: self.send_task_to_ai(row),
+                        active and has_ai and self._can_send_to_ai()))
+        actions.append(('Copy AI Prompt', 'handover', lambda row=task_row: self.copy_task_ai_prompt(row), active))
+        return actions
+
+    def update_workflow_actions(self):
+        for btn in self.workflow_action_buttons:
+            self.workflow_action_layout.removeWidget(btn)
+            btn.deleteLater()
+        self.workflow_action_buttons.clear()
+
+        task_row = self.selected_workflow_task()
+        if not self.board_fresh or task_row is None:
+            self.workflow_action_hint.setText('Select a workflow item to see available actions (or right-click a row).')
+            return
+
+        self.workflow_action_hint.setText(f"{task_row['task']} ({task_row['status']}):")
+        insert_at = 1
+        for label, icon_name, callback, enabled in self.workflow_actions_for(task_row):
+            btn = QPushButton(label.replace('&', '&&'))
+            btn.setIcon(make_icon(icon_name))
+            btn.setEnabled(enabled)
+            btn.clicked.connect(lambda _checked=False, cb=callback: cb())
+            self.workflow_action_layout.insertWidget(insert_at, btn)
+            self.workflow_action_buttons.append(btn)
+            insert_at += 1
+
+    def _show_workflow_context_menu(self, pos):
+        item = self.workflow.itemAt(pos)
+        if item is not None:
+            self.workflow.selectRow(item.row())
+        task_row = self.selected_workflow_task()
+        if not self.board_fresh or task_row is None:
+            return
+        menu = QMenu(self)
+        for label, icon_name, callback, enabled in self.workflow_actions_for(task_row):
+            act = menu.addAction(make_icon(icon_name), label)
+            act.setEnabled(enabled)
+            act.triggered.connect(lambda _checked=False, cb=callback: cb())
+        menu.exec(self.workflow.viewport().mapToGlobal(pos))
+
+    def run_workflow_action(self, task: str, action: str, description: str):
+        if not self.board_fresh or self.process is not None or self.reader is None or self.current is None:
+            return
+        study_name = self.current['study']['name']
+        try:
+            program, args = self.reader.workflow_action_command(study_name, task, action)
+        except Exception as exc:
+            QMessageBox.warning(self, 'Cannot run workflow action', str(exc))
+            return
+        if QMessageBox.question(
+            self, 'Run ARSNT workflow action',
+            f'{description} for study "{study_name}" via ARSNT Core?'
+        ) != QMessageBox.Yes:
+            return
+        self._run_review_cli(program, args, f'{description} ({study_name})')
+
+    def copy_task_ai_prompt(self, task_row: dict):
+        if not self.board_fresh or not self.current:
+            return
+        prompt = task_handover_prompt(self.current, task_row)
+        if not prompt:
+            return
+        QApplication.clipboard().setText(prompt)
+        self._log_info(f"Copied focused AI prompt for workflow task '{task_row['task']}' ({task_row['status']}).")
+        self.statusBar().showMessage(f"Copied AI prompt for '{task_row['task']}' to clipboard")
+
     def clear_collaboration(self):
         self.review_thread_id = None
         self.pending_review_rows = []
@@ -1001,6 +1360,7 @@ class Studio(QMainWindow):
         self.display_requests()
         self.display_feedback({})
         fill_table(self.pending_reviews, [], status_columns=(5,), theme=self.theme_name)
+        self.workbench_page.set_model_versions([])
         self.handover.clear()
         self.update_review_actions()
 
@@ -1016,7 +1376,13 @@ class Studio(QMainWindow):
         available = selected and self.artifact_table.item(selected[0].row(), 2).text() in {
             'Available', 'Stale reference',
         }
-        self.open_artifact.setEnabled(bool(self.board_fresh and artifact and available))
+        can_open = bool(self.board_fresh and artifact and available)
+        self.open_artifact.setEnabled(can_open)
+        ri_artifact = bool(
+            self.board_fresh and artifact and self.viewer_process is None
+            and artifact.kind in {'Run folder', 'Run summary', 'Deck'}
+        )
+        self.artifact_resinsight_btn.setEnabled(ri_artifact)
 
     def display_artifacts(self, artifacts):
         previous = self.selected_artifact()
@@ -1058,6 +1424,9 @@ class Studio(QMainWindow):
         self.current = None
         self.board_fresh = False
         self.folder = None
+        self.workbench_page.stop_workbench()
+        self.stop_ai_turn()
+        self._refresh_ai_clients(conn.working_dir)
         self.reset_observations()
         self.clear_collaboration()
         self.display_artifacts([])
@@ -1128,6 +1497,7 @@ class Studio(QMainWindow):
             self.board_fresh = False
             self.folder = None
             self.tree.setVisible(False)
+            self.workbench_page.stop_workbench()
             self.reset_observations()
             for t in (self.workflow, self.events):
                 fill_table(t, [], theme=self.theme_name)
@@ -1137,7 +1507,7 @@ class Studio(QMainWindow):
             page = self.tabs.currentWidget()
             if page is self.artifact_page:
                 snap = self.reader.snapshot(study_id, include_artifacts=True)
-            elif page in (self.reviews_page, self.handover_page):
+            elif page in (self.reviews_page, self.handover_page, self.workbench_page):
                 snap = self.reader.snapshot(study_id, include_reviews=True, feedback_id=self.review_thread_id)
             else:
                 snap = self.reader.snapshot(study_id)
@@ -1169,6 +1539,7 @@ class Studio(QMainWindow):
             self.display_feedback(snap)
         if 'reviews' in snap:
             self.display_pending_reviews(snap['reviews'])
+            self.workbench_page.set_model_versions(snap['reviews'].get('model_versions', []))
         if 'artifacts' in snap:
             self.display_artifacts(snap['artifacts'])
         try:
@@ -1415,6 +1786,7 @@ class Studio(QMainWindow):
         is_model = pending['review'] == 'Model QC'
         action = ('reject' if reject else 'approve') if is_model else ('reject-init' if reject else 'accept-init')
         verb = 'Reject' if reject else ('Approve' if is_model else 'Accept Initial State')
+        confirm_word = 'reject' if reject else ('approve' if is_model else 'accept')
 
         open_changes = 0
         if is_model and self.current and 'reviews' in self.current:
@@ -1426,15 +1798,15 @@ class Studio(QMainWindow):
 
         dialog = QDialog(self)
         dialog.setWindowTitle(f"{verb} — {pending['kind']} {pending['name']}")
-        dialog.resize(560, 290)
+        dialog.resize(580, 340)
         layout = QVBoxLayout(dialog)
 
         info = QLabel(
             f"Target: {pending['review']} · {pending['kind']} {pending['name']}"
             + (f" v{pending['version']}" if pending['version'] is not None else '')
             + f" (Core ID {pending['core_id']})\n\n"
-            'ARSNT Core enforces an interactive human terminal confirmation (TTY) for approvals and rejections. '
-            'Studio generates the verified Core CLI command without bypassing that safeguard.'
+            f"Type '{confirm_word}' below to record this human decision directly through ARSNT Core, "
+            'or copy the verified CLI command to run in your terminal.'
         )
         info.setWordWrap(True)
         layout.addWidget(info)
@@ -1448,20 +1820,31 @@ class Studio(QMainWindow):
 
         comment_edit = QLineEdit(dialog)
         comment_edit.setPlaceholderText('Required reason for rejection…' if reject else 'Optional review comment…')
+        confirm_edit = QLineEdit(dialog)
+        confirm_edit.setPlaceholderText(f"Type '{confirm_word}' to confirm")
         form = QFormLayout()
         form.addRow('Comment:' if not reject else 'Reason (required):', comment_edit)
+        form.addRow(f"Type '{confirm_word}':", confirm_edit)
         layout.addLayout(form)
 
         cmd_view = QPlainTextEdit(dialog)
         cmd_view.setReadOnly(True)
-        cmd_view.setMaximumHeight(68)
+        cmd_view.setMaximumHeight(64)
         mono = QFont('Monospace')
         mono.setStyleHint(QFont.Monospace)
         cmd_view.setFont(mono)
         layout.addWidget(cmd_view)
 
         buttons = QDialogButtonBox(dialog)
-        copy_btn = buttons.addButton('Copy terminal command', QDialogButtonBox.AcceptRole)
+        run_btn = buttons.addButton(f'Confirm && {verb}', QDialogButtonBox.AcceptRole)
+        if not is_model:
+            view_init_btn = buttons.addButton('View Initial State in ResInsight', QDialogButtonBox.ActionRole)
+            view_init_btn.clicked.connect(
+                lambda: self.open_in_resinsight(
+                    deck_id=pending['core_id'], label=f"initial state of deck #{pending['core_id']}",
+                )
+            )
+        copy_btn = buttons.addButton('Copy terminal command', QDialogButtonBox.ActionRole)
         buttons.addButton(QDialogButtonBox.Close)
         layout.addWidget(buttons)
 
@@ -1472,13 +1855,29 @@ class Studio(QMainWindow):
                     comment=comment_edit.text(),
                 )
                 cmd_view.setPlainText(cmd)
-                copy_btn.setEnabled(True)
+                valid_cmd = True
             except Exception as exc:
                 cmd_view.setPlainText(str(exc))
-                copy_btn.setEnabled(False)
+                valid_cmd = False
+            copy_btn.setEnabled(valid_cmd)
+            typed = confirm_edit.text().strip().lower()
+            blocked = (not reject) and open_changes > 0
+            run_btn.setEnabled(valid_cmd and typed == confirm_word and not blocked)
 
         comment_edit.textChanged.connect(refresh_cmd)
+        confirm_edit.textChanged.connect(refresh_cmd)
         refresh_cmd()
+
+        def do_execute():
+            if not run_btn.isEnabled():
+                return
+            ok = self.execute_review_decision(
+                pending['review'], pending['kind'], pending['core_id'], action,
+                confirm_word=confirm_edit.text().strip().lower(),
+                comment=comment_edit.text(),
+            )
+            if ok:
+                dialog.accept()
 
         def do_copy():
             text = cmd_view.toPlainText().strip()
@@ -1487,9 +1886,58 @@ class Studio(QMainWindow):
                 self._log_info(f'Copied human review command: {text}')
                 dialog.accept()
 
+        run_btn.clicked.connect(do_execute)
         copy_btn.clicked.connect(do_copy)
         buttons.rejected.connect(dialog.reject)
         dialog.exec()
+
+    def execute_review_decision(self, review_type: str, kind: str, target_id: int, action: str, *,
+                                confirm_word: str, comment: str | None = None) -> bool:
+        if not self.board_fresh or self.reader is None or self.connection is None:
+            return False
+        try:
+            program, args = self.reader.review_decision_command(
+                review_type, kind, target_id, action, comment=comment,
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, 'Cannot record decision', str(exc))
+            return False
+        self._log_info(f'Recording human review decision via ARSNT Core ({action} {kind} #{target_id})…')
+        try:
+            ok, output = run_interactive_decision(program, args, self.connection.working_dir, confirm_word)
+        except Exception as exc:
+            QMessageBox.warning(self, 'Review decision failed', str(exc))
+            self._log_info(f'Review decision failed: {exc}')
+            return False
+        if not ok:
+            QMessageBox.warning(self, 'Review decision failed', output)
+            self._log_info(f'Review decision failed: {output}')
+            return False
+        self._log_info(f'Decision recorded: {output}')
+        self.statusBar().showMessage(f'Recorded {action} on {kind} #{target_id}')
+        self.refresh()
+        return True
+
+    def open_selected_workbench(self):
+        pending = self.selected_pending_review()
+        if not self.board_fresh or pending is None or pending['review'] != 'Model QC' or self.reader is None:
+            return
+        label = f"{pending['kind']} {pending['name']} v{pending['version']}"
+        self.workbench_page.select_model_version(pending['kind'], pending['core_id'])
+        self.launch_embedded_workbench(pending['kind'], pending['core_id'], label)
+
+    def launch_embedded_workbench(self, kind: str, version_id: int, label: str):
+        if not self.board_fresh or self.reader is None or self.connection is None:
+            return
+        try:
+            program, args = self.reader.review_workbench_command(kind, version_id, no_open=True, port=0)
+        except Exception as exc:
+            QMessageBox.warning(self, 'Cannot start QC & Visualization workbench', str(exc))
+            return
+        self.tabs.setCurrentWidget(self.workbench_page)
+        self.workbench_page.open_model_workbench(
+            program, args, self.connection.working_dir, kind, version_id, label,
+        )
 
     def copy_workbench_command(self):
         pending = self.selected_pending_review()
@@ -1503,6 +1951,374 @@ class Studio(QMainWindow):
         QApplication.clipboard().setText(cmd)
         self._log_info(f'Copied ARSNT Review Workbench command: {cmd}')
         self.statusBar().showMessage('Copied ARSNT Review Workbench command to clipboard')
+
+    # ------------------------------------------------------------ ResInsight handoff
+    def _study_resinsight_targets(self) -> dict[str, int | None]:
+        targets: dict[str, int | None] = {'run_id': None, 'deck_id': None, 'geo_version_id': None}
+        if not self.current:
+            return targets
+        for task in self.current.get('tasks') or []:
+            try:
+                res = json.loads(task.get('result_json') or '{}')
+            except (TypeError, ValueError):
+                res = {}
+            if not isinstance(res, dict):
+                continue
+            if task['task'] == 'run' and type(res.get('run_id')) is int:
+                targets['run_id'] = res['run_id']
+            elif task['task'] == 'deck' and type(res.get('deck_id')) is int:
+                targets['deck_id'] = res['deck_id']
+            elif task['task'] == 'geo' and type(res.get('version_id')) is int:
+                targets['geo_version_id'] = res['version_id']
+        reviews = self.current.get('reviews') or {}
+        if targets['deck_id'] is None and reviews.get('pending_decks'):
+            targets['deck_id'] = reviews['pending_decks'][0]['id']
+        if targets['geo_version_id'] is None:
+            for m in reviews.get('model_versions') or []:
+                if m.get('kind') == 'geo' and type(m.get('version_id')) is int:
+                    targets['geo_version_id'] = m['version_id']
+                    break
+        return targets
+
+    def update_resinsight_actions(self):
+        ready = bool(self.board_fresh and self.current is not None and self.viewer_process is None)
+        targets = self._study_resinsight_targets() if ready else {}
+        has_run = targets.get('run_id') is not None
+        has_deck = targets.get('deck_id') is not None
+        has_geo = targets.get('geo_version_id') is not None
+        self.resinsight_run_action.setEnabled(ready and has_run)
+        self.resinsight_init_action.setEnabled(ready and has_deck)
+        self.resinsight_geo_action.setEnabled(ready and has_geo)
+        self.resinsight_toolbar_btn.setEnabled(ready and (has_run or has_deck or has_geo))
+
+    def open_smart_resinsight(self):
+        if not self.board_fresh or not self.current:
+            return
+        # Prefer the active review/geo context when relevant, otherwise run -> initial state -> geo static
+        if self.tabs.currentWidget() is self.reviews_page:
+            pending = self.selected_pending_review()
+            if pending is not None and (pending['review'] == 'Initial state' or pending['kind'] == 'geo'):
+                self.open_selected_review_in_resinsight()
+                return
+        if self.tabs.currentWidget() is self.workbench_page:
+            row = self.workbench_page.selected_model_version()
+            if row is not None and row.get('kind') == 'geo':
+                self.open_in_resinsight(
+                    geo_version_id=int(row['version_id']),
+                    label=f"geo static view (ID {row['version_id']})",
+                )
+                return
+        targets = self._study_resinsight_targets()
+        if targets['run_id'] is not None:
+            self.open_study_run_in_resinsight()
+        elif targets['deck_id'] is not None:
+            self.open_study_init_in_resinsight()
+        elif targets['geo_version_id'] is not None:
+            self.open_study_geo_in_resinsight()
+
+    def open_study_run_in_resinsight(self):
+        if not self.board_fresh or not self.current:
+            return
+        study_name = self.current['study']['name']
+        self.open_in_resinsight(study=study_name, label=f'run results of study {study_name}')
+
+    def open_study_init_in_resinsight(self):
+        targets = self._study_resinsight_targets()
+        if targets['deck_id'] is not None:
+            self.open_in_resinsight(
+                deck_id=targets['deck_id'], label=f"initial state of deck #{targets['deck_id']}",
+            )
+
+    def open_study_geo_in_resinsight(self):
+        targets = self._study_resinsight_targets()
+        if targets['geo_version_id'] is not None:
+            self.open_in_resinsight(
+                geo_version_id=targets['geo_version_id'],
+                label=f"geo static view (ID {targets['geo_version_id']})",
+            )
+
+    def open_selected_review_in_resinsight(self):
+        pending = self.selected_pending_review()
+        if not self.board_fresh or pending is None:
+            return
+        if pending['review'] == 'Initial state':
+            self.open_in_resinsight(
+                deck_id=pending['core_id'], label=f"initial state of deck #{pending['core_id']}",
+            )
+        elif pending['review'] == 'Model QC' and pending['kind'] == 'geo':
+            self.open_in_resinsight(
+                geo_version_id=pending['core_id'], label=f"geo static view (ID {pending['core_id']})",
+            )
+
+    def open_selected_artifact_in_resinsight(self):
+        artifact = self.selected_artifact()
+        if not self.board_fresh or artifact is None:
+            return
+        if artifact.kind in {'Run folder', 'Run summary'}:
+            m = re.search(r'Run #(\d+)', artifact.reference)
+            if m:
+                rid = int(m.group(1))
+                self.open_in_resinsight(run_id=rid, label=f'run #{rid}')
+        elif artifact.kind == 'Deck':
+            m = re.search(r'Deck #(\d+)', artifact.reference)
+            if m:
+                did = int(m.group(1))
+                self.open_in_resinsight(deck_id=did, label=f'initial state of deck #{did}')
+
+    def open_in_resinsight(self, *, study: str | None = None, run_id: int | None = None,
+                           deck_id: int | None = None, geo_version_id: int | None = None,
+                           label: str | None = None):
+        if not self.board_fresh or self.reader is None or self.connection is None or self.viewer_process is not None:
+            return
+        try:
+            program, args = self.reader.resinsight_command(
+                study=study, run_id=run_id, deck_id=deck_id, geo_version_id=geo_version_id,
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, 'Cannot open ResInsight', str(exc))
+            return
+        desc = label or 'selected case'
+        self._log_info(f'Launching ResInsight via ARSNT Core ({desc})…')
+        self.statusBar().showMessage(f'Opening {desc} in ResInsight…')
+        process = QProcess(self)
+        self.viewer_process = process
+        self.update_resinsight_actions()
+        self.update_artifact_action()
+        process.setWorkingDirectory(str(self.connection.working_dir))
+        process.setProgram(program)
+        process.setArguments(args)
+        process.finished.connect(lambda code, status: self._viewer_finished(process, code, status, desc))
+        process.errorOccurred.connect(lambda err: self._viewer_error(process, err))
+        QTimer.singleShot(30000, lambda: process.kill() if self.viewer_process is process else None)
+        process.start()
+
+    def _release_viewer(self, process):
+        if self.viewer_process is not process:
+            return False
+        self.viewer_process = None
+        self.update_resinsight_actions()
+        self.update_artifact_action()
+        process.deleteLater()
+        return True
+
+    def _viewer_error(self, process, error):
+        if error == QProcess.FailedToStart and self._release_viewer(process):
+            msg = f'Could not start ARSNT to launch ResInsight: {process.errorString()}'
+            self._log_info(msg)
+            QMessageBox.warning(self, 'ResInsight launch failed', msg)
+
+    def _viewer_finished(self, process, code, status, desc: str):
+        if not self._release_viewer(process):
+            return
+        stdout = bytes(process.readAllStandardOutput()).decode('utf-8', errors='replace').strip()
+        stderr = bytes(process.readAllStandardError()).decode('utf-8', errors='replace').strip()
+        detail = stdout or stderr or f'ARSNT exited with {code}.'
+        if status != QProcess.NormalExit or code != 0:
+            self._log_info(f'ResInsight ({desc}) failed: {detail}')
+            self.statusBar().showMessage(f'ResInsight could not open {desc}')
+            QMessageBox.warning(self, 'ResInsight not opened', detail)
+            return
+        self._log_info(detail)
+        self.statusBar().showMessage(detail)
+
+    def closeEvent(self, event):
+        self.workbench_page.stop_workbench()
+        self.stop_ai_turn()
+        super().closeEvent(event)
+
+    # ------------------------------------------------------------ Local AI client dispatch
+    def _refresh_ai_clients(self, workspace_dir: Path | None):
+        previous = self.selected_ai_client()
+        prev_key = previous.key if previous else None
+        self.ai_clients = detect_clients(workspace_dir)
+        self.ai_client_combo.blockSignals(True)
+        self.ai_client_combo.clear()
+        for client in self.ai_clients:
+            self.ai_client_combo.addItem(client.display_name, client)
+        if not self.ai_clients:
+            self.ai_client_combo.addItem('No local AI CLI found', None)
+        elif prev_key is not None:
+            for idx, client in enumerate(self.ai_clients):
+                if client.key == prev_key:
+                    self.ai_client_combo.setCurrentIndex(idx)
+                    break
+        self.ai_client_combo.blockSignals(False)
+        self._update_ai_controls()
+
+    def selected_ai_client(self) -> AIClientInfo | None:
+        data = self.ai_client_combo.currentData()
+        return data if isinstance(data, AIClientInfo) else None
+
+    def selected_ai_mode(self) -> str:
+        mode = self.ai_mode_combo.currentData()
+        return mode if mode in ('terminal', 'console') else 'terminal'
+
+    def _can_send_to_ai(self) -> bool:
+        if self.selected_ai_client() is None:
+            return False
+        return self.selected_ai_mode() == 'terminal' or self.ai_process is None
+
+    def _update_ai_controls(self):
+        client = self.selected_ai_client()
+        running = self.ai_process is not None
+        self.ai_continue_check.setEnabled(bool(client and client.supports_continue and not running))
+        if client and not client.supports_continue:
+            self.ai_continue_check.setChecked(False)
+        self.ai_stop_btn.setEnabled(running)
+        if self.current is not None:
+            self.update_workflow_actions()
+            can_copy = self.board_fresh and bool(self.handover.toPlainText())
+            self.send_handover_btn.setEnabled(can_copy and client is not None and self._can_send_to_ai())
+
+    def send_task_to_ai(self, task_row: dict):
+        if not self.board_fresh or not self.current:
+            return
+        prompt = task_handover_prompt(self.current, task_row)
+        if prompt:
+            self.send_prompt_to_ai(prompt, label=f"workflow task '{task_row['task']}'")
+
+    def send_handover_to_ai(self):
+        if self.board_fresh and self.handover.toPlainText().strip():
+            self.send_prompt_to_ai(self.handover.toPlainText(), label='study handover')
+
+    def send_prompt_to_ai(self, prompt: str, *, label: str):
+        if self.selected_ai_mode() == 'terminal':
+            self.open_prompt_in_terminal(prompt, label=label)
+            return
+        client = self.selected_ai_client()
+        if not self.board_fresh or client is None or self.connection is None or self.ai_process is not None:
+            return
+        use_continue = client.supports_continue and self.ai_continue_check.isChecked()
+        try:
+            program, args = build_headless_command(
+                client.key, client.executable, prompt, continue_session=use_continue,
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, 'Cannot send prompt to AI', str(exc))
+            return
+        if QMessageBox.question(
+            self, 'Send prompt to local AI client',
+            f'Send {label} prompt to {client.label}'
+            + (' (continuing last session)' if use_continue else '')
+            + ' in the AI Console?\n\n'
+            'The client runs under its own agent identity and workspace permissions.'
+        ) != QMessageBox.Yes:
+            return
+
+        self.ai_dock.setVisible(True)
+        self.ai_dock.raise_()
+        stamp = QTime.currentTime().toString(Qt.ISODate)
+        self.ai_console_view.appendPlainText(f'\n=== [{stamp}] {client.label} · {label} ===')
+        self.ai_status_label.setText(f'Running {client.label}…')
+        self._log_info(f'Sent {label} prompt to {client.label} (in-Studio AI Console).')
+
+        process = QProcess(self)
+        self.ai_process = process
+        self._update_ai_controls()
+        process.setWorkingDirectory(str(self.connection.working_dir))
+        process.setProgram(program)
+        process.setArguments(args)
+        process.readyReadStandardOutput.connect(lambda: self._append_ai_stream(process, stderr=False))
+        process.readyReadStandardError.connect(lambda: self._append_ai_stream(process, stderr=True))
+        process.finished.connect(lambda code, status: self._ai_turn_finished(process, code, status, client.label))
+        process.errorOccurred.connect(lambda err: self._ai_turn_error(process, err, client.label))
+        process.start()
+
+    def _append_ai_stream(self, process: QProcess, *, stderr: bool):
+        data = process.readAllStandardError() if stderr else process.readAllStandardOutput()
+        text = bytes(data).decode('utf-8', errors='replace')
+        if text:
+            self.ai_console_view.moveCursor(self.ai_console_view.textCursor().MoveOperation.End)
+            self.ai_console_view.insertPlainText(text)
+
+    def _release_ai_process(self, process: QProcess) -> bool:
+        if self.ai_process is not process:
+            return False
+        self.ai_process = None
+        self._update_ai_controls()
+        process.deleteLater()
+        return True
+
+    def _ai_turn_error(self, process: QProcess, error, label: str):
+        if error == QProcess.FailedToStart and self._release_ai_process(process):
+            msg = f'{label} failed to start: {process.errorString()}'
+            self.ai_status_label.setText('Failed')
+            self.ai_console_view.appendPlainText(f'\n[error] {msg}\n')
+            self._log_info(msg)
+            QMessageBox.warning(self, 'AI client failed', msg)
+
+    def _ai_turn_finished(self, process: QProcess, code: int, status, label: str):
+        self._append_ai_stream(process, stderr=False)
+        self._append_ai_stream(process, stderr=True)
+        if not self._release_ai_process(process):
+            return
+        if status != QProcess.NormalExit or code != 0:
+            self.ai_status_label.setText(f'{label} exited ({code})')
+            self.ai_console_view.appendPlainText(f'\n[finished with code {code}]\n')
+            self._log_info(f'{label} finished with exit code {code}.')
+        else:
+            self.ai_status_label.setText(f'{label} done')
+            self.ai_console_view.appendPlainText('\n[done — refreshing study board]\n')
+            self._log_info(f'{label} turn completed; refreshing study board.')
+        self.refresh()
+
+    def stop_ai_turn(self):
+        process = self.ai_process
+        if process is None:
+            return
+        self.ai_process = None
+        process.terminate()
+        if not process.waitForFinished(1500):
+            process.kill()
+            process.waitForFinished(1000)
+        process.deleteLater()
+        self.ai_status_label.setText('Stopped')
+        self.ai_console_view.appendPlainText('\n[stopped by user]\n')
+        self._log_info('Stopped running AI client turn.')
+        self._update_ai_controls()
+
+    def open_prompt_in_terminal(self, prompt: str, *, label: str):
+        client = self.selected_ai_client()
+        if not self.board_fresh or client is None or self.connection is None:
+            return
+        working_dir = self.connection.working_dir
+        stamp = QTime.currentTime().toString(Qt.ISODate)
+
+        existing = find_existing_tmux_pane(working_dir, client.key)
+        if existing is not None:
+            try:
+                send_prompt_to_tmux_pane(existing.pane_target, prompt)
+                if not existing.attached:
+                    attach_exe, attach_args = build_tmux_attach_launch(existing.session_name, working_dir)
+                    QProcess.startDetached(attach_exe, attach_args, str(working_dir))
+            except Exception as exc:
+                QMessageBox.warning(self, 'Cannot send prompt to existing AI terminal', str(exc))
+                return
+            self.ai_status_label.setText(f'Sent to {existing.session_name}')
+            self.ai_console_view.appendPlainText(
+                f'\n=== [{stamp}] {client.label} · {label} -> reused terminal ({existing.pane_target}) ==='
+            )
+            self._log_info(f'Sent {label} prompt to existing {client.label} terminal ({existing.pane_target}).')
+            self.statusBar().showMessage(f'Sent to existing {client.label} terminal ({existing.session_name})')
+            return
+
+        use_continue = client.supports_continue and self.ai_continue_check.isChecked()
+        try:
+            cmd = build_interactive_command(
+                client.key, client.executable, prompt, continue_session=use_continue,
+            )
+            term_exe, term_args, session_name = build_reusable_terminal_launch(cmd, working_dir, client.key)
+        except Exception as exc:
+            QMessageBox.warning(self, 'Cannot open AI in terminal', str(exc))
+            return
+        if not QProcess.startDetached(term_exe, term_args, str(working_dir)):
+            QMessageBox.warning(self, 'Cannot open AI in terminal', 'Failed to start the desktop terminal emulator.')
+            return
+        note = f'reusable session {session_name}' if session_name else 'new terminal'
+        self.ai_status_label.setText(f'Opened ({note})')
+        self.ai_console_view.appendPlainText(f'\n=== [{stamp}] {client.label} · {label} -> opened ({note}) ===')
+        self._log_info(f'Opened interactive {client.label} in terminal ({note}) for {label}.')
+        self.statusBar().showMessage(f'Opened {client.label} in terminal ({note})')
 
     def data_error(self, process, error):
         if error == QProcess.FailedToStart:

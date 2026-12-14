@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arsnt-studio"
-version = "0.1.0.dev0"
+version = "1.2.0.dev0"
 description = "Local desktop study workbench for ARSNT reservoir simulation"
 readme = "README.md"
 requires-python = ">=3.11"
