@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Send to AI no longer answers an AI client's folder-trust dialog: before the paste and before Enter, Studio reads the reused terminal's screen and sends nothing while the client shows a dialog, saying to answer it in the terminal first. Before, Enter trusted the folder in Codex and Antigravity, and made Claude Code exit (#42).
 - Send to AI no longer pastes into a tmux pane that isn't running the AI client: a pane is used only when it is alive, runs the client in the foreground and is in the workspace; it is checked again before the paste and before Enter, and addressed by its stable pane ID. A session whose client exited gets nothing and an explanation (before, the prompt ran as a shell command). Each send has its own tmux buffer, so simultaneous sends keep their own text (#40).
 - Test Data Readiness against Core's real output for a study loaded from a deck-extract package (agugun/arsnt#329), a refused package and an incomplete inbox: every Core finding is shown under its modeler, including the package's provenance and partial coverage, with Core's readiness and nothing added (#4).
 - Check ARSNT Core by its contract (`arsnt contract --json`: contract revision 1, schema 24, a current workspace database) instead of the 1.1.0 version string and `schema_by` metadata, which rejected every ARSNT 1.1.1 install; show Core's recovery message otherwise. Read the review workbench link and the ResInsight result from Core's `--json` output instead of its messages. Needs ARSNT 1.2.0 or later (agugun/arsnt#325) (#2).
