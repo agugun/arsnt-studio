@@ -12,15 +12,26 @@ import shlex
 import shutil
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
 
 @dataclass(frozen=True)
 class TmuxPaneMatch:
-    pane_target: str
+    pane_target: str        # the pane's id (%N): stable, unlike session:window.pane, which shifts when panes close
     session_name: str
     attached: bool
+    client_key: str = ''
+    workspace: str = ''
+
+
+class TmuxPaneUnsafe(ValueError):
+    """The pane can't safely receive a prompt: nothing is pasted and no key is sent."""
+
+
+_PANE_FORMAT = ('#{session_name}\t#{pane_id}\t#{session_attached}\t#{pane_current_path}\t'
+                '#{pane_current_command}\t#{pane_dead}')
 
 
 @dataclass(frozen=True)
@@ -121,81 +132,117 @@ def _client_binary_name(client_key: str) -> str:
     return client_key
 
 
+def _in_workspace(pane_path: str, workspace_dir: Path) -> bool:
+    try:
+        p, ws = Path(pane_path).resolve(), workspace_dir.resolve()
+    except OSError:
+        return False
+    return p == ws or ws in p.parents
+
+
+def _pane_problem(fields: list[str], workspace_dir: Path, client_key: str) -> str | None:
+    """Why this pane must not get the prompt, or None: it must be alive, run the client itself in the foreground
+    (tmux's pane_current_command is claude, codex or agy), and be in the workspace."""
+    _sess, _pane, _attached, pane_path, pane_cmd, pane_dead = fields[:6]
+    if pane_dead == '1':
+        return 'the pane has exited'
+    if pane_cmd != _client_binary_name(client_key):
+        return f'the pane is running {pane_cmd or "nothing"}, not {_client_binary_name(client_key)}'
+    if not _in_workspace(pane_path, workspace_dir):
+        return f'the pane is in {pane_path}, outside the workspace {workspace_dir}'
+    return None
+
+
+def _tmux_fields(tmux: str, *args: str) -> list[list[str]]:
+    proc = subprocess.run([tmux, *args, '-F' if args[0] == 'list-panes' else '-p', _PANE_FORMAT],
+                          capture_output=True, text=True, timeout=3, check=False)
+    if proc.returncode != 0:
+        raise TmuxPaneUnsafe((proc.stderr or '').strip() or 'tmux could not describe the pane')
+    return [line.split('\t') for line in proc.stdout.splitlines() if line.count('\t') >= 5]
+
+
 def find_existing_tmux_pane(workspace_dir: Path, client_key: str) -> TmuxPaneMatch | None:
-    """Find a running tmux pane hosting the selected AI client for this workspace."""
+    """The tmux pane already running the selected AI client in this workspace, or None (start a new terminal).
+    Studio's own session (tmux_session_name) is preferred; another pane qualifies only on the same checks. If
+    Studio's session exists but no pane in it qualifies (the client exited to a shell, say), TmuxPaneUnsafe says why:
+    starting a new terminal would only attach to that session (new-session -A), and pasting there could run the
+    prompt as a shell command."""
     tmux = tmux_executable()
     if not tmux:
         return None
     try:
-        proc = subprocess.run(
-            [
-                tmux, 'list-panes', '-a', '-F',
-                '#{session_name}\t#{session_name}:#{window_index}.#{pane_index}\t'
-                '#{session_attached}\t#{pane_current_path}\t#{pane_current_command}\t#{pane_dead}',
-            ],
-            capture_output=True, text=True, timeout=3, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+        panes = _tmux_fields(tmux, 'list-panes', '-a')
+    except (OSError, subprocess.SubprocessError, TmuxPaneUnsafe):
         return None
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return None
-
-    expected_session = tmux_session_name(workspace_dir, client_key)
-    bin_name = _client_binary_name(client_key)
-    ws_resolved = workspace_dir.resolve()
-
-    fallback: TmuxPaneMatch | None = None
-    for line in proc.stdout.splitlines():
-        parts = line.split('\t')
-        if len(parts) < 6:
-            continue
-        sess, target, attached_raw, pane_path, pane_cmd, pane_dead = parts[:6]
-        if pane_dead == '1':
-            continue
-        attached = attached_raw not in ('', '0')
-        if sess == expected_session:
-            return TmuxPaneMatch(pane_target=target, session_name=sess, attached=attached)
-        if fallback is None and pane_cmd in (bin_name, client_key):
-            try:
-                p = Path(pane_path).resolve()
-                if p == ws_resolved or ws_resolved in p.parents:
-                    fallback = TmuxPaneMatch(pane_target=target, session_name=sess, attached=attached)
-            except OSError:
-                continue
-    return fallback
+    expected = tmux_session_name(workspace_dir, client_key)
+    own, other, own_problems = None, None, []
+    for fields in panes:
+        problem = _pane_problem(fields, workspace_dir, client_key)
+        sess, pane_id, attached_raw = fields[:3]
+        match = TmuxPaneMatch(pane_target=pane_id, session_name=sess, attached=attached_raw not in ('', '0'),
+                              client_key=client_key, workspace=str(workspace_dir.resolve()))
+        if sess == expected:
+            if problem is None and own is None:
+                own = match
+            elif problem is not None:
+                own_problems.append(problem)
+        elif problem is None and other is None:
+            other = match
+    if own is not None:
+        return own
+    if own_problems:
+        raise TmuxPaneUnsafe(
+            f"Studio's terminal session {expected} no longer runs {_client_binary_name(client_key)} "
+            f"({own_problems[0]}). Nothing was sent. Start the client in that terminal again, or close the session "
+            f"(tmux kill-session -t {expected}) and send again to open a new one.")
+    return other
 
 
-def send_prompt_to_tmux_pane(pane_target: str, prompt: str) -> None:
-    """Paste a prompt into an existing tmux pane and press Enter."""
+def _revalidate(tmux: str, match: TmuxPaneMatch) -> None:
+    """The pane is still the one found: same session, alive, the client in the foreground, in the workspace."""
+    try:
+        rows = _tmux_fields(tmux, 'display-message', '-t', match.pane_target)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise TmuxPaneUnsafe(f'tmux could not check pane {match.pane_target}: {exc}') from exc
+    if not rows:
+        raise TmuxPaneUnsafe(f'pane {match.pane_target} is gone')
+    if rows[0][0] != match.session_name:
+        raise TmuxPaneUnsafe(f'pane {match.pane_target} now belongs to session {rows[0][0]}')
+    problem = _pane_problem(rows[0], Path(match.workspace), match.client_key)
+    if problem:
+        raise TmuxPaneUnsafe(problem)
+
+
+def send_prompt_to_tmux_pane(match: TmuxPaneMatch, prompt: str) -> None:
+    """Bracketed-paste a prompt into the pane found by find_existing_tmux_pane and press Enter. The pane is checked
+    again before the paste and before Enter (TmuxPaneUnsafe stops it), and each send has its own tmux buffer, so
+    two sends at once can't swap or mix their text."""
     clean = prompt.strip()
     if not clean:
         raise ValueError('Prompt cannot be empty.')
     tmux = tmux_executable()
     if not tmux:
         raise ValueError('tmux is not available on PATH.')
-    buf_name = 'arsnt-studio-prompt'
-    load = subprocess.run(
-        [tmux, 'load-buffer', '-b', buf_name, '-'],
-        input=clean.encode('utf-8'), capture_output=True, timeout=5, check=False,
-    )
-    if load.returncode != 0:
-        err = load.stderr.decode('utf-8', errors='replace').strip() or 'failed to load tmux buffer'
-        raise RuntimeError(err)
-    paste = subprocess.run(
-        [tmux, 'paste-buffer', '-p', '-d', '-b', buf_name, '-t', pane_target],
-        capture_output=True, timeout=5, check=False,
-    )
-    if paste.returncode != 0:
-        err = paste.stderr.decode('utf-8', errors='replace').strip() or 'failed to paste into tmux pane'
-        raise RuntimeError(err)
+    if not match.client_key or not match.workspace:
+        raise TmuxPaneUnsafe('the pane was not found by Studio for a client and workspace')
+    buf_name = f'arsnt-studio-{uuid.uuid4().hex}'
+
+    def tmux_run(*args, data=None, what):
+        r = subprocess.run([tmux, *args], input=data, capture_output=True, timeout=5, check=False)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.decode('utf-8', errors='replace').strip() or f'failed to {what}')
+
+    _revalidate(tmux, match)
+    tmux_run('load-buffer', '-b', buf_name, '-', data=clean.encode('utf-8'), what='load the tmux buffer')
+    try:
+        _revalidate(tmux, match)
+        tmux_run('paste-buffer', '-p', '-d', '-b', buf_name, '-t', match.pane_target, what='paste into the pane')
+    except BaseException:
+        subprocess.run([tmux, 'delete-buffer', '-b', buf_name], capture_output=True, timeout=5, check=False)
+        raise
     time.sleep(0.08)
-    enter = subprocess.run(
-        [tmux, 'send-keys', '-t', pane_target, 'Enter'],
-        capture_output=True, timeout=5, check=False,
-    )
-    if enter.returncode != 0:
-        err = enter.stderr.decode('utf-8', errors='replace').strip() or 'failed to submit prompt in tmux pane'
-        raise RuntimeError(err)
+    _revalidate(tmux, match)       # the text is in the client's input; Enter only if the client is still there
+    tmux_run('send-keys', '-t', match.pane_target, 'Enter', what='submit the prompt')
 
 
 def build_terminal_launch(command: list[str], working_dir: Path) -> tuple[str, list[str]]:
