@@ -342,3 +342,18 @@ def terminal_state(workspace_dir: Path, client_key: str) -> str:
     if screen_dialog(screen):
         return f'waiting on a dialog in its terminal ({where}): answer it there first'
     return f'running in a terminal ({where})'
+
+
+# Codex CLI refuses `codex exec` outside a folder it trusts or a git repository (exit 1, this on stderr). Studio
+# doesn't pass --skip-git-repo-check: that would override Codex's own check (#49).
+CODEX_UNTRUSTED = 'Not inside a trusted directory'
+
+
+def console_failure_recovery(client_key: str, stderr: str, workspace_dir: Path | None) -> str | None:
+    """What to do after a failed console turn, when Studio recognizes why it failed; None otherwise."""
+    if client_key == 'codex' and CODEX_UNTRUSTED in stderr:
+        where = f' ({workspace_dir})' if workspace_dir else ''
+        return (f"Codex didn't run: it doesn't trust this workspace{where}, which isn't a git repository. Open Codex "
+                f'once in the workspace folder (run "codex" there) and answer its trust question, or make the '
+                f'workspace a git repository, then send again.')
+    return None

@@ -69,7 +69,9 @@ about it.
 ## Not verified, and found
 
 - **Codex refused the console turn:** "Not inside a trusted directory and --skip-git-repo-check was not specified".
-  The scratch workspace is neither trusted by Codex nor a git repository, and Codex exits 0 even so, so Studio reports
-  the turn as done. Studio doesn't pass `--skip-git-repo-check`, which would bypass Codex's own check. Raised on #24.
+  The scratch workspace is neither trusted by Codex nor a git repository. Codex exits 1 (corrected: an earlier note said
+  0, which was a `tail` in the check's pipeline), so Studio showed the message and `[finished with code 1]`, without a
+  way out. Studio doesn't pass `--skip-git-repo-check`, which would bypass Codex's own check. #49 adds the recovery
+  steps (maintainer decision on #24).
 - The plot-point attachment was tested with a stand-in pin, not a real click in a live review workbench session.
 - No screenshots attached.

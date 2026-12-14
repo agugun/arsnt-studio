@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 from .ai_dispatch import (
     AIClientInfo, build_headless_command, build_interactive_command,
     build_reusable_terminal_launch, build_tmux_attach_launch,
-    detect_clients, find_existing_tmux_pane, send_prompt_to_tmux_pane, TmuxPaneUnsafe, terminal_state,
+    console_failure_recovery, detect_clients, find_existing_tmux_pane, send_prompt_to_tmux_pane, TmuxPaneUnsafe, terminal_state,
 )
 from .artifacts import MODEL_KINDS, inspect_artifact
 from .backend import (Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory,
@@ -2552,6 +2552,7 @@ class Studio(QMainWindow):
 
         process = QProcess(self)
         self.ai_process = process
+        self._ai_turn_client, self._ai_turn_stderr = client.key, ''
         self._update_ai_controls()
         process.setWorkingDirectory(str(self.connection.working_dir))
         process.setProgram(program)
@@ -2566,6 +2567,8 @@ class Studio(QMainWindow):
     def _append_ai_stream(self, process: QProcess, *, stderr: bool):
         data = process.readAllStandardError() if stderr else process.readAllStandardOutput()
         text = bytes(data).decode('utf-8', errors='replace')
+        if text and stderr and process is self.ai_process:
+            self._ai_turn_stderr = (getattr(self, '_ai_turn_stderr', '') + text)[-8000:]
         if text:
             self.ai_console_view.moveCursor(self.ai_console_view.textCursor().MoveOperation.End)
             self.ai_console_view.insertPlainText(text)
@@ -2595,6 +2598,12 @@ class Studio(QMainWindow):
             self.ai_status_label.setText(f'{label} exited ({code})')
             self.ai_console_view.appendPlainText(f'\n[finished with code {code}]\n')
             self._log_info(f'{label} finished with exit code {code}.')
+            recovery = console_failure_recovery(getattr(self, '_ai_turn_client', ''), self._ai_turn_stderr,
+                                                self.connection.working_dir if self.connection else None)
+            if recovery:
+                self.ai_status_label.setText(f"{label} didn't run: workspace not trusted")
+                self.ai_console_view.appendPlainText(f'[what to do] {recovery}\n')
+                self._log_info(recovery)
         else:
             self.ai_status_label.setText(f'{label} done')
             self.ai_console_view.appendPlainText('\n[done — refreshing study board]\n')
