@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .artifacts import MODEL_KINDS, read_catalog
+from .artifacts import MODEL_KINDS, linked_decks, linked_model_versions, read_catalog
 from .collaboration import TASK_ORDER, read_reviews
 
 REVIEW_SEVERITIES = ('change', 'question', 'note')
@@ -261,6 +261,44 @@ class StudyReader:
                 snapshot['reviews'] = read_reviews(con, study[0], tasks, spec, feedback_id)
             return snapshot
 
+    def viewer_target(self, study_id: int, kind: str, target_id: int) -> str:
+        """Read again, just before a ResInsight launch: the run, deck or geo version still belongs to this study (and
+        a run has finished). Returns what will open, e.g. "run #3 of deck SPE1, study SPE1"; ValueError says why
+        not. Core opens any ID it is given, whatever the study, so this check is Studio's."""
+        if kind not in VIEWER_KINDS or type(target_id) is not int or target_id <= 0:
+            raise ValueError(f'Unsupported ResInsight target: {kind} {target_id!r}.')
+        with readonly(self.connection.database) as con:
+            check_schema(con)
+            study = rows(con, 'SELECT id, name, spec_json FROM studies WHERE id=?', (study_id,))
+            if not study:
+                raise ValueError('The study no longer exists. Reconnect to refresh the list.')
+            study = study[0]
+            name = study['name']
+            spec = json.loads(study['spec_json'] or '{}')
+            tasks = {t['task']: t for t in rows(con, 'SELECT task, status, result_json FROM study_tasks '
+                                                     'WHERE study_id=?', (study_id,))}
+            decks = {d['id']: d for d in linked_decks(con, study, tasks, spec)}
+            if kind == 'run':
+                run = con.execute('SELECT id, deck_id, status FROM runs WHERE id=?', (target_id,)).fetchone()
+                if run is None or run['deck_id'] not in decks:
+                    raise ValueError(f'Run #{target_id} is not a run of study {name}.')
+                if run['status'] not in ('done', 'stored'):
+                    raise ValueError(f"Run #{target_id} is {run['status']}, not finished: there is nothing to open "
+                                     f'yet.')
+                return f"run #{target_id} of deck {decks[run['deck_id']]['name']}, study {name}"
+            if kind == 'deck':
+                if target_id not in decks:
+                    raise ValueError(f'Deck #{target_id} is not a deck of study {name}.')
+                return f"initial state of deck #{target_id} ({decks[target_id]['name']}), study {name}"
+            versions = {v for v in linked_model_versions('geo', tasks, decks.values()) if v is not None}
+            row = con.execute(f"""
+                SELECT v.id, v.version, m.name FROM geo_model_versions v JOIN geo_models m ON m.id = v.geo_model_id
+                WHERE v.id = ? AND (m.name = ? OR v.id IN ({','.join('?' for _ in versions) or 'NULL'}))
+                """, (target_id, (spec.get('models') or {}).get('geo'), *versions)).fetchone()
+            if row is None:
+                raise ValueError(f'Geo version #{target_id} is not a geo model of study {name}.')
+            return f"static grid of geo version #{target_id} ({row['name']} v{row['version']}), study {name}"
+
     def _verified_cli(self) -> str:
         executable = shutil.which('arsnt')
         if executable is None:
@@ -344,6 +382,50 @@ def study_folder(connection: Connection, value: str) -> Path:
     if not path.is_dir() or not path.is_relative_to(root):
         raise ValueError('Study folder is not within the configured studies directory.')
     return path
+
+
+VIEWER_KINDS = ('run', 'deck', 'geo')
+
+
+@dataclass(frozen=True)
+class ViewerLaunch:
+    """What `results open --json` reported. ok means Core started ResInsight (pid), not that a window shows the case."""
+    ok: bool
+    message: str
+    pid: int | None = None
+    case: str | None = None
+    log: str | None = None
+    windows: bool = False      # ResInsight for Windows, started from WSL: its pid isn't a Linux process to watch
+
+
+def parse_resinsight_launch(stdout: str, returncode: int) -> ViewerLaunch:
+    ok, message = parse_resinsight(stdout, returncode)
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        data = {}
+    if not ok or not isinstance(data, dict):
+        return ViewerLaunch(False, message)
+    command = data.get('command') if isinstance(data.get('command'), list) else []
+    pid = data.get('pid') if type(data.get('pid')) is int else None
+    text = lambda key: data[key] if isinstance(data.get(key), str) else None
+    return ViewerLaunch(True, message, pid, text('case'), text('log'),
+                        bool(command) and str(command[0]).lower().endswith('.exe'))
+
+
+def viewer_recovery(message: str) -> str:
+    """A next step for a `results open` refusal, from Core's own words."""
+    low = message.lower()
+    if 'resinsight not found' in low:
+        return 'Install ResInsight as the message says, or set [viewer] resinsight_bin in arsnt.toml, then try again.'
+    if 'no display' in low:
+        return 'Start Studio from a desktop session (DISPLAY or WAYLAND_DISPLAY set), then try again.'
+    if 'not finished' in low or 'no finished run' in low:
+        return 'Wait for the run to finish, refresh the board, then try again.'
+    if 'nothing to open' in low:
+        return ('Core found no grid file for this target. Check the task that makes it (run, deck or geo) on the '
+                'board, refresh, then try again.')
+    return 'Refresh the board and try again; if it persists, check the ARSNT log in the console.'
 
 
 def parse_resinsight(stdout: str, returncode: int) -> tuple[bool, str]:
