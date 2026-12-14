@@ -75,6 +75,13 @@ def detect_clients(workspace_dir: Path | None = None) -> list[AIClientInfo]:
     return found
 
 
+def _exact(prompt: str) -> str:
+    """The prompt unchanged, or ValueError when there is nothing in it."""
+    if not prompt or not prompt.strip():
+        raise ValueError('Prompt cannot be empty.')
+    return prompt
+
+
 def build_headless_command(
     client_key: str,
     executable: str,
@@ -82,10 +89,9 @@ def build_headless_command(
     *,
     continue_session: bool = False,
 ) -> tuple[str, list[str]]:
-    """Build non-interactive print/exec CLI args to stream an agent turn inside Studio."""
-    clean = prompt.strip()
-    if not clean:
-        raise ValueError('Prompt cannot be empty.')
+    """Build non-interactive print/exec CLI args to stream an agent turn inside Studio. The prompt goes as given,
+    not trimmed: what was previewed is what is sent (#59)."""
+    clean = _exact(prompt)
     if client_key == 'claude':
         args = ['--continue', '-p', clean] if continue_session else ['-p', clean]
         return executable, args
@@ -104,10 +110,8 @@ def build_interactive_command(
     *,
     continue_session: bool = False,
 ) -> list[str]:
-    """Build interactive CLI command to launch in a terminal window."""
-    clean = prompt.strip()
-    if not clean:
-        raise ValueError('Prompt cannot be empty.')
+    """Build interactive CLI command to launch in a terminal window, with the prompt as given (#59)."""
+    clean = _exact(prompt)
     if client_key == 'claude':
         return [executable, *(['--continue'] if continue_session else []), clean]
     if client_key == 'antigravity':
@@ -115,6 +119,91 @@ def build_interactive_command(
     if client_key == 'codex':
         return [executable, clean]
     raise ValueError(f'Unsupported AI client: {client_key}')
+
+
+# Where each client reads MCP servers that every one of its sessions gets: the user's own config, and the
+# workspace's (Core writes those without the reviewer server; Core's `arsnt doctor` checks .mcp.json). Core tells a
+# reviewer to add its server to these user files (arsnt.clients.reviewer_hint), for their own sessions; Studio must
+# then not hand evidence to, or start, a session of that client (#59).
+_MCP_CONFIGS = {
+    'claude': ('~/.claude.json', '<workspace>/.mcp.json'),
+    'codex': ('$CODEX_HOME/config.toml', '<workspace>/.codex/config.toml'),
+    'antigravity': ('~/.gemini/config/mcp_config.json', '~/.gemini/antigravity-cli/settings.json',
+                    '~/.gemini/settings.json', '<workspace>/.agents/mcp_config.json'),
+}
+REVIEWER_SERVER = 'opm-reviewer'
+_PROFILE_REVIEWER = re.compile(r'--profile["\'\s,=]+reviewer\b')
+
+
+def _mcp_config_paths(client_key: str, workspace_dir: Path | None, home: Path) -> list[Path]:
+    codex_home = Path(os.environ['CODEX_HOME']) if os.environ.get('CODEX_HOME') else home / '.codex'
+    paths = []
+    for spec in _MCP_CONFIGS.get(client_key, ()):
+        if spec.startswith('<workspace>'):
+            if workspace_dir is not None:
+                paths.append(workspace_dir / spec.removeprefix('<workspace>/'))
+        elif spec.startswith('$CODEX_HOME'):
+            paths.append(codex_home / spec.removeprefix('$CODEX_HOME/'))
+        else:
+            paths.append(home / spec.removeprefix('~/'))
+    return paths
+
+
+def _is_reviewer(name: str, server) -> bool:
+    if name == REVIEWER_SERVER:
+        return True
+    if not isinstance(server, dict):
+        return False
+    args = [str(a) for a in server.get('args') or []]
+    return '--profile=reviewer' in args or any(a == '--profile' and b == 'reviewer' for a, b in zip(args, args[1:]))
+
+
+def _servers_in(path: Path, client_key: str, workspace_dir: Path | None) -> list[dict]:
+    """The MCP server tables in a config file; for a file Studio can't parse, a reviewer found in its text."""
+    text = path.read_text(errors='replace')
+    if not text.strip():
+        return []
+    try:
+        if path.suffix == '.toml':
+            import tomllib
+            return [tomllib.loads(text).get('mcp_servers') or {}]
+        data = json.loads(text)
+    except ValueError:          # unreadable as config: look for the reviewer in its text
+        if REVIEWER_SERVER in text:
+            return [{REVIEWER_SERVER: {}}]
+        return [{'?': {'args': ['--profile', 'reviewer']}}] if _PROFILE_REVIEWER.search(text) else []
+    if not isinstance(data, dict):
+        return []
+    found = [data.get('mcpServers') or {}]
+    if path.name == '.claude.json' and workspace_dir is not None:      # Claude Code's local scope, per project
+        for project, entry in (data.get('projects') or {}).items():
+            if isinstance(entry, dict) and _in_workspace(str(workspace_dir), Path(project)):
+                found.append(entry.get('mcpServers') or {})
+    return [f for f in found if isinstance(f, dict)]
+
+
+def reviewer_server_config(client_key: str, workspace_dir: Path | None = None, *,
+                           home: Path | None = None) -> str | None:
+    """Why Studio must not send to or start this client, or None: a config it reads for this workspace registers
+    Core's reviewer server (opm-reviewer, or arsnt-data --profile reviewer), whose approve and reject tools would
+    then be in the session Studio uses."""
+    home = home or Path.home()
+    for path in _mcp_config_paths(client_key, workspace_dir, home):
+        try:
+            if not path.is_file():
+                continue
+            tables = _servers_in(path, client_key, workspace_dir)
+        except OSError:
+            continue
+        for table in tables:
+            name = next((n for n, server in table.items() if _is_reviewer(n, server)), None)
+            if name is not None:
+                shown = name if name != '?' else 'a server started with --profile reviewer'
+                return (f'{path} gives every {_client_binary_name(client_key)} session here Core\'s reviewer server '
+                        f'({shown}): its approve and reject tools belong to the human reviewer. Studio sends '
+                        f'nothing to that client and starts none. Remove the server from {path} (keep it in a '
+                        f'client you use only yourself for reviewing), or choose another client.')
+    return None
 
 
 def tmux_executable() -> str | None:
@@ -198,27 +287,34 @@ def find_existing_tmux_pane(workspace_dir: Path, client_key: str) -> TmuxPaneMat
     except (OSError, subprocess.SubprocessError, TmuxPaneUnsafe):
         return None
     expected = tmux_session_name(workspace_dir, client_key)
-    own, other, own_problems = None, None, []
+    own, other, own_problems = [], [], []
     for fields in panes:
         problem = _pane_problem(fields, workspace_dir, client_key)
         sess, pane_id, attached_raw = fields[:3]
         match = TmuxPaneMatch(pane_target=pane_id, session_name=sess, attached=attached_raw not in ('', '0'),
                               client_key=client_key, workspace=str(workspace_dir.resolve()))
         if sess == expected:
-            if problem is None and own is None:
-                own = match
-            elif problem is not None:
+            if problem is None:
+                own.append(match)
+            else:
                 own_problems.append(problem)
-        elif problem is None and other is None:
-            other = match
-    if own is not None:
-        return own
+        elif problem is None:
+            other.append(match)
+    for found in (own, other):
+        if len(found) > 1:      # two conversations of the client here: Studio can't tell which one is meant (#59)
+            where = ', '.join(f'{m.pane_target} in session {m.session_name}' for m in found)
+            raise TmuxPaneUnsafe(
+                f'{len(found)} terminals run {_client_binary_name(client_key)} in this workspace ({where}). Nothing '
+                f'was sent: Studio does not guess which conversation is meant. Close the ones you don\'t need, or '
+                f'paste the preview into the right one yourself.')
+        if found:
+            return found[0]
     if own_problems:
         raise TmuxPaneUnsafe(
             f"Studio's terminal session {expected} no longer runs {_client_binary_name(client_key)} "
             f"({own_problems[0]}). Nothing was sent. Start the client in that terminal again, or close the session "
             f"(tmux kill-session -t {expected}) and send again to open a new one.")
-    return other
+    return None
 
 
 def _revalidate(tmux: str, match: TmuxPaneMatch) -> None:
@@ -250,10 +346,8 @@ def _revalidate(tmux: str, match: TmuxPaneMatch) -> None:
 def send_prompt_to_tmux_pane(match: TmuxPaneMatch, prompt: str) -> None:
     """Bracketed-paste a prompt into the pane found by find_existing_tmux_pane and press Enter. The pane is checked
     again before the paste and before Enter (TmuxPaneUnsafe stops it), and each send has its own tmux buffer, so
-    two sends at once can't swap or mix their text."""
-    clean = prompt.strip()
-    if not clean:
-        raise ValueError('Prompt cannot be empty.')
+    two sends at once can't swap or mix their text. The text is pasted as given (#59)."""
+    clean = _exact(prompt)
     tmux = tmux_executable()
     if not tmux:
         raise ValueError('tmux is not available on PATH.')

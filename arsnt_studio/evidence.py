@@ -47,6 +47,14 @@ def _study(snapshot) -> tuple[int, str]:
     return snapshot['study']['id'], snapshot['study']['name']
 
 
+def _qc_report(snapshot, kind, version_id) -> tuple:
+    """The QC report a model version has now: a version sent back to draft and resubmitted keeps its ID and status
+    but gets a new report (#59)."""
+    row = next((m for m in (snapshot.get('reviews') or {}).get('model_versions') or []
+                if m.get('kind') == kind and m.get('version_id') == version_id), None)
+    return (row.get('qc_report_file_id'), row.get('qc_report_sha256')) if row else (None, None)
+
+
 def from_task(snapshot, task_row) -> Evidence:
     study_id, study = _study(snapshot)
     try:
@@ -57,7 +65,8 @@ def from_task(snapshot, task_row) -> Evidence:
              'state': task_row['status'], 'depends_on': task_row.get('depends_on') or '',
              'note': task_row.get('note') or '', 'recorded_result': result if isinstance(result, dict) else {}}
     return Evidence('task', f"Task {task_row['task']} ({task_row['status']})", study_id, study, facts,
-                    state={'status': task_row['status'], 'result_json': task_row.get('result_json')})
+                    state={'status': task_row['status'], 'result_json': task_row.get('result_json'),
+                           'note': task_row.get('note') or ''})
 
 
 def from_feedback(snapshot, row) -> Evidence:
@@ -69,7 +78,8 @@ def from_feedback(snapshot, row) -> Evidence:
     return Evidence('feedback', f"Feedback #{row['id']} · {row['model_kind']} {row['model_name']} "
                                 f"(version ID {row['version_id']}, {row['severity']})",
                     study_id, study, facts, row['version_id'], row['model_kind'],
-                    state={'status': row.get('status') or 'open', 'version_id': row['version_id']})
+                    state={'status': row.get('status') or 'open', 'version_id': row['version_id'],
+                           'qc_report': _qc_report(snapshot, row['model_kind'], row['version_id'])})
 
 
 def from_workbench(snapshot, pinned: dict) -> Evidence:
@@ -85,8 +95,12 @@ def from_workbench(snapshot, pinned: dict) -> Evidence:
         kind, what = 'plot_point', f"Plot point · {pinned.get('label') or ''}"
         facts.update({'figure': pinned.get('figure') or '', 'point': pinned.get('label') or '',
                       'anchor': pinned.get('anchor') or {}})
+        if pinned.get('values'):
+            facts['values'] = pinned['values']          # Core's own description of the point (#59)
     return Evidence(kind, f'{what} ({model}, version ID {pinned["version_id"]})', study_id, study, facts,
-                    pinned['version_id'], pinned['kind'], state={'status': pinned.get('status') or ''})
+                    pinned['version_id'], pinned['kind'],
+                    state={'status': pinned.get('status') or '',
+                           'qc_report': _qc_report(snapshot, pinned['kind'], pinned['version_id'])})
 
 
 def from_artifact(snapshot, artifact) -> Evidence:
@@ -109,6 +123,8 @@ def recheck(item: Evidence, snapshot) -> str | None:
             return f"task {item.facts['task']} is no longer on the board"
         if row['status'] != item.state['status'] or row.get('result_json') != item.state['result_json']:
             return f"task {item.facts['task']} is now {row['status']} (was {item.state['status']})"
+        if (row.get('note') or '') != item.state.get('note', ''):
+            return f"task {item.facts['task']}'s note changed"
         return None
     reviews = snapshot.get('reviews') or {}
     if item.kind == 'feedback':
@@ -117,6 +133,8 @@ def recheck(item: Evidence, snapshot) -> str | None:
             return f"feedback #{item.facts['feedback_id']} is gone"
         if (row.get('status') or 'open') != item.state['status']:
             return f"feedback #{item.facts['feedback_id']} is now {row.get('status')} (was {item.state['status']})"
+        if _qc_report(snapshot, item.model_kind, item.version_id) != item.state.get('qc_report'):
+            return f'{item.model_kind} version ID {item.version_id} has another QC report now'
         return None
     if item.kind in ('qc_finding', 'plot_point'):
         row = next((m for m in reviews.get('model_versions') or []
@@ -126,10 +144,14 @@ def recheck(item: Evidence, snapshot) -> str | None:
         if item.state['status'] and row.get('status') != item.state['status']:
             return f"{item.model_kind} version ID {item.version_id} is now {row.get('status')} " \
                    f"(was {item.state['status']})"
+        if _qc_report(snapshot, item.model_kind, item.version_id) != item.state.get('qc_report'):
+            return f'{item.model_kind} version ID {item.version_id} has another QC report now'
         return None
     if item.kind == 'artifact':
         for a in snapshot.get('artifacts') or []:
             if a.kind == item.facts['artifact'] and a.reference == item.facts['reference']:
+                if a.stale:     # its task is being redone: the record can change without its path or hash (#59)
+                    return f'{a.kind} {a.reference} is a stale reference: its task is being redone'
                 if (a.path, a.sha256, a.stale) != (item.state['path'], item.state['sha256'], item.state['stale']):
                     return f"{a.kind} {a.reference} changed"
                 return None
@@ -137,8 +159,10 @@ def recheck(item: Evidence, snapshot) -> str | None:
     return f'unknown evidence kind {item.kind}'
 
 
-def compose(request: str, question: str, items: list[Evidence], *, workspace: str, stamp: str) -> str:
-    """The prompt, exactly as previewed. Raises ValueError without a request type, a study or evidence."""
+def compose(request: str, question: str, items: list[Evidence], *, workspace: str, stamp: str,
+            config: str = '') -> str:
+    """The prompt, exactly as previewed and as sent: no trailing newline for a transport to trim (#59). Raises
+    ValueError without a request type, a study or evidence."""
     if request not in REQUEST_TYPES:
         raise ValueError(f'Unknown request type: {request}')
     if not items:
@@ -147,10 +171,14 @@ def compose(request: str, question: str, items: list[Evidence], *, workspace: st
     if len(studies) != 1:
         raise ValueError('All evidence must come from one study.')
     study = items[0].study
-    lines = [f'{REQUEST_TYPES[request][1]}', '', f'ARSNT workspace: {workspace}', f'Study: {study}', '', GUARD, '']
+    lines = [f'{REQUEST_TYPES[request][1]}', '', f'ARSNT workspace: {workspace}']
+    if config:      # two configs can share a folder: the workspace alone doesn't say which database (#59)
+        lines += [f'ARSNT config: {config} (its database is the one the evidence comes from; if your ARSNT tools '
+                  f'read another config, say so and do not answer from them)']
+    lines += [f'Study: {study}', '', GUARD, '']
     if question.strip():
         lines += ['Question from the engineer:', question.strip(), '']
     lines.append(f'Evidence selected in ARSNT Studio at {stamp} (verify against live Core):')
     for n, item in enumerate(items, 1):
         lines += [f'[{n}] {item.label}', json.dumps(item.facts, indent=2, default=str, ensure_ascii=False)]
-    return '\n'.join(lines) + '\n'
+    return '\n'.join(lines)

@@ -4,6 +4,16 @@ from hashlib import sha256
 import pytest
 from arsnt_studio.backend import Connection
 
+@pytest.fixture(autouse=True)
+def own_home(tmp_path_factory, monkeypatch):
+    """A home folder of the test's own: Studio reads the AI clients' user configs there (#59), so the developer's
+    own ~/.codex or ~/.claude.json never decides a test."""
+    home = tmp_path_factory.mktemp('home')
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.delenv('CODEX_HOME', raising=False)
+    return home
+
+
 @pytest.fixture
 def workspace(tmp_path):
     store=tmp_path/'store'; folder=store/'studies'/'SPE1'; folder.mkdir(parents=True)

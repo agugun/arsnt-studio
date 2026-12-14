@@ -280,3 +280,39 @@ def test_sign_in_starts_the_client_in_a_session_left_with_a_shell(tmux, tmp_path
                     '#{window_active} #{pane_current_command} #{pane_current_path}').stdout.split('\n')
     active = next(r.split(' ', 2) for r in rows if r.startswith('1 '))   # the window the terminal will show
     assert active[1] == 'claude' and Path(active[2]).resolve() == ws.resolve()
+
+
+def test_the_prompt_reaches_the_client_as_given(tmux, tmp_path):
+    """Not trimmed on the way (#59): the paste holds exactly the text, its spaces and last newline included."""
+    ws = tmp_path / 'ws'
+    ws.mkdir()
+    out = tmp_path / 'got'
+    sess = ad.tmux_session_name(ws, 'claude')
+    tmux.session(sess, ws, *tmux.fake.split(), str(out))
+    tmux.wait_for(sess, 'claude')
+    send_prompt_to_tmux_pane(find_existing_tmux_pane(ws, 'claude'), '  indented\nlast\n')
+    assert received(out) == b'\x1b[200~  indented\rlast\r\x1b[201~\r'
+
+
+def test_two_terminals_of_the_client_in_the_workspace_get_nothing(tmux, tmp_path):
+    """Two conversations here, neither Studio's own: Studio doesn't pick one (#59)."""
+    ws = tmp_path / 'ws'
+    ws.mkdir()
+    outs = [tmp_path / 'got-a', tmp_path / 'got-b']
+    for name, out in zip(('spe1-chat', 'spe9-chat'), outs):
+        tmux.session(name, ws, *tmux.fake.split(), str(out))
+        tmux.wait_for(name, 'claude')
+    with pytest.raises(TmuxPaneUnsafe, match='2 terminals run claude in this workspace.*does not guess'):
+        find_existing_tmux_pane(ws, 'claude')
+    # Studio's own session plus another: its own is the one it started, so it is used
+    sess = ad.tmux_session_name(ws, 'claude')
+    own = tmp_path / 'got-own'
+    tmux.session(sess, ws, *tmux.fake.split(), str(own))
+    tmux.wait_for(sess, 'claude')
+    assert find_existing_tmux_pane(ws, 'claude').session_name == sess
+    # two clients inside Studio's own session (a second window): refused as well
+    tmux.run('new-window', '-t', f'={sess}', '-c', str(ws), *tmux.fake.split(), str(tmp_path / 'got-own2'))
+    time.sleep(0.5)
+    with pytest.raises(TmuxPaneUnsafe, match='2 terminals run claude'):
+        find_existing_tmux_pane(ws, 'claude')
+    assert not any(o.exists() and o.read_bytes() for o in outs)
