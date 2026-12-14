@@ -344,16 +344,43 @@ def terminal_state(workspace_dir: Path, client_key: str) -> str:
     return f'running in a terminal ({where})'
 
 
+# Console failures Studio recognizes from a client's own output, and what to do about each.
 # Codex CLI refuses `codex exec` outside a folder it trusts or a git repository (exit 1, this on stderr). Studio
 # doesn't pass --skip-git-repo-check: that would override Codex's own check (#49).
 CODEX_UNTRUSTED = 'Not inside a trusted directory'
+# Signed out (#52): Claude Code prints this on stdout and exits 1; Codex CLI retries, then reports a 401 on stderr.
+# Antigravity's signed-out message hasn't been seen, so it isn't recognized.
+SIGN_IN_MARKERS = {'claude': ('Not logged in',), 'codex': ('401 Unauthorized',)}
 
 
-def console_failure_recovery(client_key: str, stderr: str, workspace_dir: Path | None) -> str | None:
-    """What to do after a failed console turn, when Studio recognizes why it failed; None otherwise."""
-    if client_key == 'codex' and CODEX_UNTRUSTED in stderr:
-        where = f' ({workspace_dir})' if workspace_dir else ''
-        return (f"Codex didn't run: it doesn't trust this workspace{where}, which isn't a git repository. Open Codex "
-                f'once in the workspace folder (run "codex" there) and answer its trust question, or make the '
-                f'workspace a git repository, then send again.')
+@dataclass(frozen=True)
+class ConsoleRecovery:
+    kind: str           # 'untrusted' or 'sign_in'
+    status: str         # short, for the console's status label
+    message: str        # what to do, for the console and the log
+
+
+def console_failure_recovery(client_key: str, output: str, workspace_dir: Path | None) -> ConsoleRecovery | None:
+    """What to do after a failed console turn, when Studio recognizes why from the client's output; None otherwise."""
+    where = f' ({workspace_dir})' if workspace_dir else ''
+    if client_key == 'codex' and CODEX_UNTRUSTED in output:
+        return ConsoleRecovery('untrusted', "didn't run: workspace not trusted", (
+            f"Codex didn't run: it doesn't trust this workspace{where}, which isn't a git repository. Open Codex "
+            f'once in the workspace folder (run "codex" there) and answer its trust question, or make the '
+            f'workspace a git repository, then send again.'))
+    if any(marker in output for marker in SIGN_IN_MARKERS.get(client_key, ())):
+        name = _client_binary_name(client_key)
+        return ConsoleRecovery('sign_in', "isn't signed in", (
+            f'The AI client isn\'t signed in. Use "Open terminal to sign in" to start {name} in a terminal in the '
+            f'workspace folder{where}, sign in there yourself, then send again. Studio never handles your '
+            f'credentials.'))
     return None
+
+
+def build_sign_in_command(client_key: str, executable: str) -> list[str]:
+    """The client started interactively with no prompt, so the user can sign in themselves."""
+    if client_key == 'antigravity':
+        return [executable, '-i']
+    if client_key in ('claude', 'codex'):
+        return [executable]
+    raise ValueError(f'Unsupported AI client: {client_key}')

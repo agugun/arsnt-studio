@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 from .ai_dispatch import (
     AIClientInfo, build_headless_command, build_interactive_command,
-    build_reusable_terminal_launch, build_tmux_attach_launch,
+    build_reusable_terminal_launch, build_sign_in_command, build_tmux_attach_launch,
     console_failure_recovery, detect_clients, find_existing_tmux_pane, send_prompt_to_tmux_pane, TmuxPaneUnsafe, terminal_state,
 )
 from .artifacts import MODEL_KINDS, inspect_artifact
@@ -581,6 +581,14 @@ class Studio(QMainWindow):
         self.ai_stop_btn = QPushButton('Stop')
         self.ai_stop_btn.clicked.connect(self.stop_ai_turn)
         ai_bar.addWidget(self.ai_stop_btn)
+
+        self.ai_sign_in_btn = QPushButton('Open terminal to sign in')
+        self.ai_sign_in_btn.setToolTip('Start the AI client in a terminal in the workspace folder, so you can sign '
+                                       'in yourself. Studio never handles your credentials.')
+        self.ai_sign_in_btn.clicked.connect(self.open_client_for_sign_in)
+        self.ai_sign_in_btn.setVisible(False)
+        self._sign_in_client = None
+        ai_bar.addWidget(self.ai_sign_in_btn)
 
         ai_clear_btn = QPushButton('Clear')
         ai_clear_btn.clicked.connect(lambda: self.ai_console_view.clear())
@@ -2552,7 +2560,8 @@ class Studio(QMainWindow):
 
         process = QProcess(self)
         self.ai_process = process
-        self._ai_turn_client, self._ai_turn_stderr = client.key, ''
+        self._ai_turn_client, self._ai_turn_output = client.key, ''
+        self._show_sign_in(None)
         self._update_ai_controls()
         process.setWorkingDirectory(str(self.connection.working_dir))
         process.setProgram(program)
@@ -2567,8 +2576,8 @@ class Studio(QMainWindow):
     def _append_ai_stream(self, process: QProcess, *, stderr: bool):
         data = process.readAllStandardError() if stderr else process.readAllStandardOutput()
         text = bytes(data).decode('utf-8', errors='replace')
-        if text and stderr and process is self.ai_process:
-            self._ai_turn_stderr = (getattr(self, '_ai_turn_stderr', '') + text)[-8000:]
+        if text and process is self.ai_process:      # both streams: Claude reports signing out on stdout
+            self._ai_turn_output = (getattr(self, '_ai_turn_output', '') + text)[-8000:]
         if text:
             self.ai_console_view.moveCursor(self.ai_console_view.textCursor().MoveOperation.End)
             self.ai_console_view.insertPlainText(text)
@@ -2598,12 +2607,15 @@ class Studio(QMainWindow):
             self.ai_status_label.setText(f'{label} exited ({code})')
             self.ai_console_view.appendPlainText(f'\n[finished with code {code}]\n')
             self._log_info(f'{label} finished with exit code {code}.')
-            recovery = console_failure_recovery(getattr(self, '_ai_turn_client', ''), self._ai_turn_stderr,
+            client_key = getattr(self, '_ai_turn_client', '')
+            recovery = console_failure_recovery(client_key, self._ai_turn_output,
                                                 self.connection.working_dir if self.connection else None)
             if recovery:
-                self.ai_status_label.setText(f"{label} didn't run: workspace not trusted")
-                self.ai_console_view.appendPlainText(f'[what to do] {recovery}\n')
-                self._log_info(recovery)
+                self.ai_status_label.setText(f'{label} {recovery.status}')
+                self.ai_console_view.appendPlainText(f'[what to do] {recovery.message}\n')
+                self._log_info(recovery.message)
+                if recovery.kind == 'sign_in':
+                    self._show_sign_in(client_key)
         else:
             self.ai_status_label.setText(f'{label} done')
             self.ai_console_view.appendPlainText('\n[done — refreshing study board]\n')
@@ -2624,6 +2636,33 @@ class Studio(QMainWindow):
         self.ai_console_view.appendPlainText('\n[stopped by user]\n')
         self._log_info('Stopped running AI client turn.')
         self._update_ai_controls()
+
+    def _show_sign_in(self, client_key: str | None):
+        self._sign_in_client = client_key
+        self.ai_sign_in_btn.setVisible(client_key is not None)
+
+    def open_client_for_sign_in(self):
+        """Start the client that needs signing in, with no prompt, in a terminal in the workspace (#52)."""
+        key = self._sign_in_client
+        client = next((c for c in self.ai_clients if c.key == key), None)
+        if client is None or self.connection is None:
+            return
+        working_dir = self.connection.working_dir
+        try:
+            term_exe, term_args, session_name = build_reusable_terminal_launch(
+                build_sign_in_command(client.key, client.executable), working_dir, client.key)
+        except Exception as exc:
+            QMessageBox.warning(self, 'Cannot open a terminal to sign in', str(exc))
+            return
+        if not QProcess.startDetached(term_exe, term_args, str(working_dir)):
+            QMessageBox.warning(self, 'Cannot open a terminal to sign in', 'Failed to start the desktop terminal emulator.')
+            return
+        self._show_sign_in(None)
+        where = f'session {session_name}' if session_name else 'a new terminal'
+        self.ai_status_label.setText(f'{client.label}: sign in in the terminal, then send again')
+        self.ai_console_view.appendPlainText(f'[sign in] Opened {client.label} in {where}, in {working_dir}. '
+                                             'Sign in there, then send again.\n')
+        self._log_info(f'Opened {client.label} in a terminal ({where}) to sign in.')
 
     def open_prompt_in_terminal(self, prompt: str, *, label: str):
         client = self.selected_ai_client()

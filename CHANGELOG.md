@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When an AI client isn't signed in (Claude Code's "Not logged in", Codex CLI's `401 Unauthorized`), the AI Console says so and offers **Open terminal to sign in**: it starts the client, with no prompt, in a terminal in the workspace folder, where you sign in yourself. Studio never handles credentials (#52).
 - When Codex refuses an AI Console turn because it doesn't trust the workspace (not a git repository), Studio now says what to do: open Codex once in the workspace and answer its trust question, or make the workspace a git repository. Studio still never bypasses Codex's check (#49).
 - Recorded the 1.2.0 check of the collaboration views against Core on SPE1 and SPE9: requests, feedback threads and pending reviews match Core after refresh and study switching, and inspecting them changes no record (#5).
 - Recorded the 1.2.0 desktop startup check from a clean installation: PySide6 6.12.1 from PyPI, the suite passing with the installed package, and native Wayland startup on SPE1 and SPE9 with every config source (#1).
