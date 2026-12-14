@@ -8,6 +8,7 @@ zero WebEngine, zero duplicated engineering logic.
 from __future__ import annotations
 
 import errno
+import json
 import os
 import pty
 import re
@@ -33,8 +34,20 @@ CONFIRM_WORDS = frozenset({'approve', 'accept', 'reject'})
 
 
 def extract_workbench_url(text: str) -> str | None:
-    match = WORKBENCH_URL_RE.search(text)
-    return match.group(0) if match else None
+    """The workbench link from `review open --json`: its first complete JSON line (agugun/arsnt#325). The link must
+    still be a loopback workbench URL; anything else is ignored."""
+    for line in text.replace('\r', '\n').split('\n'):
+        line = line.strip()
+        if not line.startswith('{'):
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue        # a line still arriving: the next poll reads it whole
+        url = data.get('url') if isinstance(data, dict) else None
+        if isinstance(url, str) and WORKBENCH_URL_RE.fullmatch(url):
+            return url
+    return None
 
 
 def redact_token(text: str) -> str:

@@ -3,7 +3,9 @@ import sqlite3
 import subprocess
 import pytest
 from arsnt_studio import backend
-from arsnt_studio.backend import Connection, StudyReader, readonly, study_folder, parse_inventory
+from pathlib import Path
+from arsnt_studio.backend import (Connection, StudyReader, parse_inventory, parse_resinsight, readonly,
+                                  study_folder)
 
 def test_board_and_scope(workspace):
     reader=StudyReader(workspace); assert reader.list_studies()[0]['name']=='SPE1'
@@ -56,46 +58,125 @@ def test_unsupported_schema_is_unchanged(workspace, version):
     assert workspace.database.read_bytes() == before
 
 
-def test_unverified_database_version(workspace):
+FIXTURES = Path(__file__).parent / 'fixtures'
+
+
+def core_contract(ws, name='contract-1-current.json', **changes):
+    """A real `arsnt contract --json` (captured from Core, agugun/arsnt#325), pointed at this workspace."""
+    text = (FIXTURES / name).read_text().replace('{workspace}/opm.db', str(ws.database))
+    data = json.loads(text.replace('{workspace}/arsnt.toml', str(ws.config)))
+    for key, value in changes.items():
+        if key.startswith('ws_'):
+            data['workspace'][key[3:]] = value
+        elif key == 'no_workspace':
+            data['workspace'] = None
+        else:
+            data[key] = value
+    return data
+
+
+def fake_core(monkeypatch, payload=None, returncode=0, stderr=''):
+    calls = []
+    monkeypatch.setattr(backend.shutil, 'which', lambda _: '/test/arsnt')
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, returncode,
+                                           stdout='' if payload is None else json.dumps(payload), stderr=stderr)
+    monkeypatch.setattr(backend.subprocess, 'run', run)
+    return calls
+
+
+@pytest.mark.parametrize('schema_by', ['1.1.0', '1.1.1', '1.2.0', None])
+def test_schema_by_is_not_compared(workspace, schema_by):
+    """schema_by is the release that last migrated the schema: a 1.1.0 workspace upgraded to 1.1.1 keeps 1.1.0."""
     with sqlite3.connect(workspace.database) as con:
-        con.execute("UPDATE arsnt_meta SET value='1.1.1' WHERE key='schema_by'")
-    with pytest.raises(ValueError, match=r'Unsupported ARSNT database version \(1\.1\.1\)'):
-        StudyReader(workspace).list_studies()
+        con.execute('DELETE FROM arsnt_meta')
+        if schema_by:
+            con.execute("INSERT INTO arsnt_meta VALUES ('schema_by', ?)", (schema_by,))
+    assert StudyReader(workspace).list_studies()[0]['name'] == 'SPE1'
 
 
-@pytest.mark.parametrize('cli_version', ['arsnt 1.1.1', 'arsnt 1.1.0 (main, 3 commits after v1.1.0)'])
-def test_unverified_cli_version(workspace, monkeypatch, cli_version):
-    executable = workspace.working_dir / 'arsnt'
-    monkeypatch.setattr(backend.shutil, 'which', lambda _: str(executable))
+def test_cli_checked_by_contract_not_version(workspace, monkeypatch):
+    calls = fake_core(monkeypatch, core_contract(workspace))
+    reader = StudyReader(workspace)
+    program, args = reader.inventory_command('SPE1')
+    assert program == '/test/arsnt' and args[-3:] == ['show', 'SPE1', '--json']
+    assert calls == [['/test/arsnt', '--config', str(workspace.config), 'contract', '--json']]
+    assert reader.contract['contract'] == 1
 
-    def version(command, **_):
-        assert command == [str(executable), '--version']
-        return subprocess.CompletedProcess(command, 0, stdout=cli_version)
 
-    monkeypatch.setattr(backend.subprocess, 'run', version)
-    with pytest.raises(ValueError, match='Unsupported ARSNT CLI'):
+@pytest.mark.parametrize('line', ['arsnt 1.1.1', 'arsnt 1.2.0 (main, 3 commits after v1.2.0, abc1234)'])
+def test_any_version_line_with_a_supported_contract(workspace, monkeypatch, line):
+    fake_core(monkeypatch, core_contract(workspace, version_line=line, arsnt=line.split()[1]))
+    assert StudyReader(workspace).inventory_command('SPE1')[0] == '/test/arsnt'
+
+
+def test_core_without_contract_command(workspace, monkeypatch):
+    """The real answer of ARSNT 1.1.0, which has no `arsnt contract`."""
+    stderr = (FIXTURES / 'contract-missing-1.1.0.stderr').read_text()
+    fake_core(monkeypatch, None, 2, stderr)
+    with pytest.raises(ValueError, match='no `arsnt contract`.*1.2.0 or later'):
         StudyReader(workspace).inventory_command('SPE1')
 
 
-def test_compatible_cli_refuses_workspace_with_pending_migrations(workspace, monkeypatch):
-    monkeypatch.setattr(backend.shutil, 'which', lambda _: '/test/arsnt')
-    monkeypatch.setattr(backend.subprocess, 'run', lambda *_, **__: subprocess.CompletedProcess(
-        [], 0, stdout='arsnt 1.1.0\n'))
+@pytest.mark.parametrize('changes, message', [
+    ({'contract': 2}, 'has contract 2; this Studio supports contract 1'),
+    ({'contract': '1'}, 'has contract 1; this Studio supports'),
+    ({'schema': 25}, 'uses database schema 25; this Studio reads schema 24'),
+    ({'no_workspace': True}, 'did not report this workspace'),
+    ({'ws_database': '/elsewhere/opm.db'}, 'read a different database'),
+])
+def test_unsupported_contract_is_refused(workspace, monkeypatch, changes, message):
+    fake_core(monkeypatch, core_contract(workspace, **changes))
     before = workspace.database.read_bytes()
-    with pytest.raises(ValueError, match='pending migrations or is incomplete'):
+    with pytest.raises(ValueError, match=message):
         StudyReader(workspace).inventory_command('SPE1')
     assert workspace.database.read_bytes() == before
 
 
+def test_pending_upgrade_shows_cores_recovery(workspace, monkeypatch):
+    """The real answer of Core for a database with a pending migration (exit 2): Studio stops with its message."""
+    payload = core_contract(workspace, 'contract-1-upgrade.json')
+    fake_core(monkeypatch, payload, 2)
+    before = workspace.database.read_bytes()
+    with pytest.raises(ValueError, match='backing it up first. To do it now: `arsnt --config'):
+        StudyReader(workspace).inventory_command('SPE1')
+    assert workspace.database.read_bytes() == before
+
+
+@pytest.mark.parametrize('state', ['newer', 'missing', 'unsupported', 'unreadable'])
+def test_every_workspace_state_but_current_is_refused(workspace, monkeypatch, state):
+    fake_core(monkeypatch, core_contract(workspace, ws_state=state, ws_message=f'Core says {state}.'), 2)
+    with pytest.raises(ValueError, match=f'Core says {state}.'):
+        StudyReader(workspace).inventory_command('SPE1')
+
+
+def test_unreadable_contract_output(workspace, monkeypatch):
+    fake_core(monkeypatch, None, 1, 'Traceback: boom')
+    with pytest.raises(ValueError, match=r'Unable to read the ARSNT contract \(exit 1\): Traceback: boom'):
+        StudyReader(workspace).inventory_command('SPE1')
+
+
 def test_inventory_refuses_changed_workspace_paths(workspace, monkeypatch):
-    monkeypatch.setattr(backend.shutil, 'which', lambda _: '/test/arsnt')
-    monkeypatch.setattr(backend.subprocess, 'run', lambda *_, **__: subprocess.CompletedProcess(
-        [], 0, stdout='arsnt 1.1.0\n'))
+    calls = fake_core(monkeypatch, core_contract(workspace))
     new_store = workspace.file_store.with_name('other-store')
     new_store.mkdir()
     workspace.config.write_text(workspace.config.read_text().replace(str(workspace.file_store), str(new_store)))
     with pytest.raises(ValueError, match='Workspace storage paths changed'):
         StudyReader(workspace).inventory_command('SPE1')
+    assert calls == []
+
+
+@pytest.mark.parametrize('stdout, code, expected', [
+    ('{"ok": true, "pid": 1, "spoken_summary": "Opened run 3."}', 0, (True, 'Opened run 3.')),
+    ('{"ok": false, "spoken_summary": "Nothing to open: no study named Nope."}', 2,
+     (False, 'Nothing to open: no study named Nope.')),
+    ('not json', 1, (False, 'not json')),
+    ('', 1, (False, 'ARSNT exited with 1.')),
+])
+def test_parse_resinsight(stdout, code, expected):
+    assert parse_resinsight(stdout, code) == expected
 
 
 @pytest.mark.parametrize('changed', [
