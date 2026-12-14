@@ -21,7 +21,7 @@ from .ai_dispatch import (
 )
 from .artifacts import MODEL_KINDS, inspect_artifact
 from .backend import (Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory,
-                      config_not_found_message, core_failure_message,
+                      config_file_exists, config_not_found_message, core_failure_message, core_output_for_log,
                       parse_resinsight_launch, viewer_recovery, VIEWER_TASKS)
 from .artifacts import task_result_id
 from .collaboration import continuation_prompt, task_handover_prompt
@@ -1710,7 +1710,7 @@ class Studio(QMainWindow):
         if self.process is not None:
             QMessageBox.warning(self, 'CLI active', 'Finish the active data check before switching workspace.')
             return
-        if not Path(config).expanduser().is_file():
+        if not config_file_exists(config):
             QMessageBox.warning(self, 'ARSNT configuration not found', config_not_found_message(config))
             self._log_info(f'ARSNT configuration not found: {config}')
             return
@@ -2014,8 +2014,7 @@ class Studio(QMainWindow):
         stdout = bytes(process.readAllStandardOutput()).decode('utf-8', errors='replace').strip()
         stderr = bytes(process.readAllStandardError()).decode('utf-8', errors='replace').strip()
         if status != QProcess.NormalExit or code != 0:
-            full = stderr or stdout or f'ARSNT exited with {code}.'
-            self._log_info(f'{description} failed: {full}')        # Core's whole answer stays in the log
+            self._log_info(f'{description} failed:\n{core_output_for_log(stdout, stderr, code)}')   # all of it
             QMessageBox.warning(self, failure_title, f'{description}: {core_failure_message(stdout, stderr, code)}')
             return
         self._log_info(f'{description}: {stdout or "completed."}')
