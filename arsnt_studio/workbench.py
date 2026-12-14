@@ -310,6 +310,7 @@ class NativeQCWorkbench(QWidget):
         self._meta: dict | None = None
         self._current_spec: dict | None = None
         self._active_anchor: dict | None = None
+        self._pinned: dict | None = None        # what is pinned: a QC finding or a plot point, for pinned_evidence
         self._comments: list[dict] = []
         self._arg_widgets: dict[str, QWidget] = {}
         self._building_controls = False
@@ -648,6 +649,7 @@ class NativeQCWorkbench(QWidget):
         self._meta = None
         self._current_spec = None
         self._active_anchor = None
+        self._pinned = None
         self._comments = []
         self._clear_dynamic_controls()
         self.view_combo.blockSignals(True)
@@ -932,6 +934,7 @@ class NativeQCWorkbench(QWidget):
             f = findings[row]
             key = f"{f.get('area', '')}: {f.get('check', '')}"
             self._set_anchor({'finding': key}, f'QC finding · {key}')
+            self._pinned = {'finding': {k: f.get(k) for k in ('area', 'check', 'status', 'detail') if k in f}}
 
     def _on_canvas_clicked(self, role: str, point: dict):
         if self._client is None or not self._current_spec:
@@ -943,6 +946,8 @@ class NativeQCWorkbench(QWidget):
         if 'anchor' in res:
             label = res.get('label') or res.get('describe') or str(res['anchor'])
             self._set_anchor(res['anchor'], label)
+            self._pinned = {'label': label, 'anchor': res['anchor'], 'figure': self.view_combo.currentText(),
+                            'source': 'ARSNT review workbench (Core locate)'}
 
     def _on_canvas_hover(self, text: str):
         if text:
@@ -957,8 +962,18 @@ class NativeQCWorkbench(QWidget):
         self.anchor_label.setText(f'Pinned: {label}')
         self.clear_anchor_btn.setVisible(True)
 
+    def pinned_evidence(self) -> dict | None:
+        """The pinned QC finding or plot point, with the model version shown, or None."""
+        if self._pinned is None or self._meta is None or self._version_id is None:
+            return None
+        meta = self._meta
+        return {'kind': meta.get('kind', ''), 'model_name': meta.get('model_name', ''),
+                'version': meta.get('version', ''), 'status': meta.get('status', ''),
+                'version_id': self._version_id, **self._pinned}
+
     def clear_anchor(self):
         self._active_anchor = None
+        self._pinned = None
         self.anchor_label.setText('Anchor: general (click plot or finding to pin)')
         self.clear_anchor_btn.setVisible(False)
 

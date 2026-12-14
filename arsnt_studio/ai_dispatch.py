@@ -320,3 +320,25 @@ def build_tmux_attach_launch(session_name: str, working_dir: Path) -> tuple[str,
     if not tmux:
         raise ValueError('tmux is not available on PATH.')
     return build_terminal_launch([tmux, 'attach-session', '-t', session_name], working_dir)
+
+
+def terminal_state(workspace_dir: Path, client_key: str) -> str:
+    """What Studio can observe of the client's terminal in this workspace: never whether the client is signed in."""
+    tmux = tmux_executable()
+    if not tmux:
+        return 'no tmux: each send opens a new terminal'
+    try:
+        match = find_existing_tmux_pane(workspace_dir, client_key)
+    except TmuxPaneUnsafe:
+        return f"Studio's terminal session no longer runs {_client_binary_name(client_key)}"
+    if match is None:
+        return 'no terminal running it in this workspace: a send opens one'
+    try:
+        screen = subprocess.run([tmux, 'capture-pane', '-p', '-t', match.pane_target],
+                                capture_output=True, text=True, timeout=3, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        screen = ''
+    where = f"{match.session_name}, {'attached' if match.attached else 'detached'}"
+    if screen_dialog(screen):
+        return f'waiting on a dialog in its terminal ({where}): answer it there first'
+    return f'running in a terminal ({where})'
