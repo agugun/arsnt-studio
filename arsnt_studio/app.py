@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 from .ai_dispatch import (
     AIClientInfo, build_headless_command, build_interactive_command,
-    build_reusable_terminal_launch, build_sign_in_command, build_tmux_attach_launch,
+    build_reusable_terminal_launch, build_sign_in_command, build_sign_in_launch, build_tmux_attach_launch,
     console_failure_recovery, detect_clients, find_existing_tmux_pane, send_prompt_to_tmux_pane, TmuxPaneUnsafe, terminal_state,
 )
 from .artifacts import MODEL_KINDS, inspect_artifact
@@ -588,7 +588,7 @@ class Studio(QMainWindow):
                                        'in yourself. Studio never handles your credentials.')
         self.ai_sign_in_btn.clicked.connect(self.open_client_for_sign_in)
         self.ai_sign_in_btn.setVisible(False)
-        self._sign_in_client = None
+        self._sign_in_for = None        # (client key, workspace folder) the button was offered for
         ai_bar.addWidget(self.ai_sign_in_btn)
 
         ai_clear_btn = QPushButton('Clear')
@@ -1719,6 +1719,7 @@ class Studio(QMainWindow):
             return
         self.connection, self.reader = conn, reader
         self.clear_evidence()          # evidence from another workspace never carries over
+        self._show_sign_in(None)       # nor does an offer to sign in
         self.path_label.setText(str(conn.config))
         self.current = None
         self.board_fresh = False
@@ -2568,7 +2569,7 @@ class Studio(QMainWindow):
 
         process = QProcess(self)
         self.ai_process = process
-        self._ai_turn_client, self._ai_turn_output = client.key, ''
+        self._ai_turn_client, self._ai_turn_streams = client.key, {'stdout': '', 'stderr': ''}
         self._show_sign_in(None)
         self._update_ai_controls()
         process.setWorkingDirectory(str(self.connection.working_dir))
@@ -2585,7 +2586,8 @@ class Studio(QMainWindow):
         data = process.readAllStandardError() if stderr else process.readAllStandardOutput()
         text = bytes(data).decode('utf-8', errors='replace')
         if text and process is self.ai_process:      # both streams: Claude reports signing out on stdout
-            self._ai_turn_output = (getattr(self, '_ai_turn_output', '') + text)[-8000:]
+            key = 'stderr' if stderr else 'stdout'
+            self._ai_turn_streams[key] = (self._ai_turn_streams[key] + text)[-8000:]
         if text:
             self.ai_console_view.moveCursor(self.ai_console_view.textCursor().MoveOperation.End)
             self.ai_console_view.insertPlainText(text)
@@ -2616,7 +2618,8 @@ class Studio(QMainWindow):
             self.ai_console_view.appendPlainText(f'\n[finished with code {code}]\n')
             self._log_info(f'{label} finished with exit code {code}.')
             client_key = getattr(self, '_ai_turn_client', '')
-            recovery = console_failure_recovery(client_key, self._ai_turn_output,
+            recovery = console_failure_recovery(client_key, self._ai_turn_streams['stdout'],
+                                                self._ai_turn_streams['stderr'],
                                                 self.connection.working_dir if self.connection else None)
             if recovery:
                 self.ai_status_label.setText(f'{label} {recovery.status}')
@@ -2646,23 +2649,27 @@ class Studio(QMainWindow):
         self._update_ai_controls()
 
     def _show_sign_in(self, client_key: str | None):
-        self._sign_in_client = client_key
-        self.ai_sign_in_btn.setVisible(client_key is not None)
+        workspace = self.connection.working_dir if (client_key and self.connection) else None
+        self._sign_in_for = (client_key, workspace) if workspace else None
+        self.ai_sign_in_btn.setVisible(self._sign_in_for is not None)
 
     def open_client_for_sign_in(self):
         """Start the client that needs signing in, with no prompt, in a terminal in the workspace (#52)."""
-        key = self._sign_in_client
-        client = next((c for c in self.ai_clients if c.key == key), None)
-        if client is None or self.connection is None:
+        offered = self._sign_in_for
+        if offered is None or self.connection is None or self.connection.working_dir != offered[1]:
+            self._show_sign_in(None)        # offered for another workspace: never opens this one
+            return
+        client = next((c for c in self.ai_clients if c.key == offered[0]), None)
+        if client is None:
             return
         working_dir = self.connection.working_dir
         try:
-            term_exe, term_args, session_name = build_reusable_terminal_launch(
+            term_exe, term_args, session_name = build_sign_in_launch(
                 build_sign_in_command(client.key, client.executable), working_dir, client.key)
         except Exception as exc:
             QMessageBox.warning(self, 'Cannot open a terminal to sign in', str(exc))
             return
-        if not QProcess.startDetached(term_exe, term_args, str(working_dir)):
+        if not start_detached(term_exe, term_args, str(working_dir)):
             QMessageBox.warning(self, 'Cannot open a terminal to sign in', 'Failed to start the desktop terminal emulator.')
             return
         self._show_sign_in(None)
@@ -2690,7 +2697,9 @@ class Studio(QMainWindow):
                 send_prompt_to_tmux_pane(existing, prompt)
                 if not existing.attached:
                     attach_exe, attach_args = build_tmux_attach_launch(existing.session_name, working_dir)
-                    QProcess.startDetached(attach_exe, attach_args, str(working_dir))
+                    if not start_detached(attach_exe, attach_args, str(working_dir)):
+                        self._log_info(f'Sent to {existing.session_name}, but its terminal window could not be '
+                                       f'opened: run "tmux attach -t {existing.session_name}" to see it.')
             except Exception as exc:
                 QMessageBox.warning(self, 'Cannot send prompt to existing AI terminal', str(exc))
                 return
@@ -2711,7 +2720,7 @@ class Studio(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, 'Cannot open AI in terminal', str(exc))
             return
-        if not QProcess.startDetached(term_exe, term_args, str(working_dir)):
+        if not start_detached(term_exe, term_args, str(working_dir)):
             QMessageBox.warning(self, 'Cannot open AI in terminal', 'Failed to start the desktop terminal emulator.')
             return
         note = f'reusable session {session_name}' if session_name else 'new terminal'
@@ -2742,6 +2751,13 @@ class Studio(QMainWindow):
             detail = bytes(process.readAllStandardError()).decode('utf-8', errors='replace')[:1000].strip()
             observation.clear(f'Unknown. {exc}\n{detail}'.strip())
             self._log_info(f'Data observation failed: {exc}')
+
+
+def start_detached(program: str, args: list[str], working_dir: str) -> bool:
+    """Start a detached process; whether it started. PySide6's QProcess.startDetached returns (ok, pid), and a
+    tuple is truthy even when ok is False (#56)."""
+    result = QProcess.startDetached(program, args, working_dir)
+    return bool(result[0]) if isinstance(result, tuple) else bool(result)
 
 
 def main():

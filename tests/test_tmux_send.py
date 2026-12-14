@@ -209,3 +209,74 @@ def test_a_dialog_drawn_after_the_paste_gets_no_enter(tmux, tmp_path):
     with pytest.raises(TmuxPaneUnsafe, match='waiting on a dialog'):
         send_prompt_to_tmux_pane(match, 'hello')
     assert received(out) == b'\x1b[200~hello\x1b[201~'             # the paste arrived, Enter did not
+
+
+@pytest.mark.parametrize('screen', ['codex-sign-in', 'claude-sign-in', 'claude-first-run'])
+def test_sign_in_and_first_run_screens_are_dialogs(screen):
+    """A client showing its sign-in or first-run screen (signed out: Codex CLI 0.174.0, Claude Code 2.1.346) is on a
+    dialog: a pasted prompt and Enter would choose an option (#56)."""
+    assert ad.screen_dialog((SCREENS / f'{screen}.txt').read_text())
+
+
+def test_a_client_on_its_sign_in_screen_gets_nothing(tmux, tmp_path):
+    ws = tmp_path / 'ws'
+    ws.mkdir()
+    out = tmp_path / 'got'
+    sess = ad.tmux_session_name(ws, 'claude')
+    tmux.session(sess, ws, *tmux.fake.split(), str(out), 'dialog', str(SCREENS / 'claude-sign-in.txt'))
+    tmux.wait_for(sess, 'claude')
+    match = find_existing_tmux_pane(ws, 'claude')
+    end = time.monotonic() + 5
+    while 'Select login method' not in tmux.run('capture-pane', '-p', '-t', sess).stdout and time.monotonic() < end:
+        time.sleep(0.05)
+    with pytest.raises(TmuxPaneUnsafe, match='waiting on a dialog'):
+        send_prompt_to_tmux_pane(match, 'hello')
+    assert received(out, timeout=0.6) == b''
+
+
+def sign_in_launch(ws, monkeypatch, tmux):
+    """build_sign_in_launch with the terminal emulator replaced by a recorder (what would be run, not a window)."""
+    monkeypatch.setattr(ad, 'build_terminal_launch', lambda command, wd: ('terminal', command))
+    return ad.build_sign_in_launch([*tmux.fake.split(), str(ws.parent / 'sign-in-got')], ws, 'claude')
+
+
+def windows(tmux, sess):
+    return tmux.run('list-windows', '-t', f'={sess}', '-F', '#{pane_current_command}').stdout.split()
+
+
+def test_sign_in_with_no_session_starts_one_running_the_client(tmux, tmp_path, monkeypatch):
+    ws = tmp_path / 'ws'
+    ws.mkdir()
+    program, args, sess = sign_in_launch(ws, monkeypatch, tmux)
+    assert sess == ad.tmux_session_name(ws, 'claude')
+    assert args[1:6] == ['new-session', '-A', '-s', sess, '-c'] and args[7:9] == tmux.fake.split()
+
+
+def test_sign_in_attaches_to_a_session_already_running_the_client(tmux, tmp_path, monkeypatch):
+    ws = tmp_path / 'ws'
+    ws.mkdir()
+    sess = ad.tmux_session_name(ws, 'claude')
+    tmux.session(sess, ws, *tmux.fake.split(), str(tmp_path / 'got'))
+    tmux.wait_for(sess, 'claude')
+    _program, args, got = sign_in_launch(ws, monkeypatch, tmux)
+    assert got == sess and args[1:] == ['attach-session', '-t', f'={sess}']
+    assert windows(tmux, sess) == ['claude']                         # no second client started
+
+
+def test_sign_in_starts_the_client_in_a_session_left_with_a_shell(tmux, tmp_path, monkeypatch):
+    """new-session -A would only attach to the shell and ignore the command: the client gets a new window."""
+    ws = tmp_path / 'ws'
+    ws.mkdir()
+    sess = ad.tmux_session_name(ws, 'claude')
+    tmux.session(sess, ws, 'sh')
+    tmux.wait_for(sess, 'sh')
+    _program, args, got = sign_in_launch(ws, monkeypatch, tmux)
+    assert got == sess and args[1:] == ['attach-session', '-t', f'={sess}']
+    end = time.monotonic() + 5
+    while 'claude' not in windows(tmux, sess) and time.monotonic() < end:
+        time.sleep(0.05)
+    assert sorted(windows(tmux, sess)) == ['claude', 'sh']
+    rows = tmux.run('list-windows', '-t', f'={sess}', '-F',
+                    '#{window_active} #{pane_current_command} #{pane_current_path}').stdout.split('\n')
+    active = next(r.split(' ', 2) for r in rows if r.startswith('1 '))   # the window the terminal will show
+    assert active[1] == 'claude' and Path(active[2]).resolve() == ws.resolve()

@@ -7,6 +7,7 @@ or bypassing ARSNT Core's human approval controls.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -160,7 +161,10 @@ def _pane_problem(fields: list[str], workspace_dir: Path, client_key: str) -> st
 # 1.5.30); refresh the fixtures when a client changes its dialogs.
 _DIALOG_MARKERS = re.compile(
     r'enter to confirm|enter confirm\b|enter continue\b|trust this folder|trust the contents|'
-    r'is this a project you created or one you trust',
+    r'is this a project you created or one you trust|'
+    # sign-in and first-run screens (#56): a prompt pasted there would choose an option instead
+    r'press enter to continue|select login method|choose the text style that looks best|'
+    r'syntax theme: .*ctrl\+t to disable',
     re.IGNORECASE,
 )
 _DIALOG_TAIL = 15     # the dialog is at the bottom of the screen: look at its last non-blank lines only
@@ -344,13 +348,19 @@ def terminal_state(workspace_dir: Path, client_key: str) -> str:
     return f'running in a terminal ({where})'
 
 
-# Console failures Studio recognizes from a client's own output, and what to do about each.
-# Codex CLI refuses `codex exec` outside a folder it trusts or a git repository (exit 1, this on stderr). Studio
-# doesn't pass --skip-git-repo-check: that would override Codex's own check (#49).
-CODEX_UNTRUSTED = 'Not inside a trusted directory'
-# Signed out (#52): Claude Code prints this on stdout and exits 1; Codex CLI retries, then reports a 401 on stderr.
+# Console failures Studio recognizes from a client's own output, and what to do about each. A sign counts only as
+# one of the last lines the client wrote on its stream (#56): a prompt or a tool's output quoting it earlier doesn't.
+# Codex CLI refuses `codex exec` outside a folder it trusts or a git repository (exit 1, on stderr). Studio doesn't
+# pass --skip-git-repo-check: that would override Codex's own check (#49). Interactive Codex asks no trust question
+# outside a git repository, so the trust is recorded in its config instead.
+# Signed out (#52): Claude Code prints "Not logged in" on stdout; Codex CLI retries, then reports the 401 on stderr.
 # Antigravity's signed-out message hasn't been seen, so it isn't recognized.
-SIGN_IN_MARKERS = {'claude': ('Not logged in',), 'codex': ('401 Unauthorized',)}
+_FAILURE_SIGNS = (
+    ('codex', 'stderr', re.compile(r'^Not inside a trusted directory\b'), 'untrusted'),
+    ('codex', 'stderr', re.compile(r'^ERROR: unexpected status 401 Unauthorized\b'), 'sign_in'),
+    ('claude', 'stdout', re.compile(r'^Not logged in\b'), 'sign_in'),
+)
+_FAILURE_TAIL = 3
 
 
 @dataclass(frozen=True)
@@ -360,15 +370,25 @@ class ConsoleRecovery:
     message: str        # what to do, for the console and the log
 
 
-def console_failure_recovery(client_key: str, output: str, workspace_dir: Path | None) -> ConsoleRecovery | None:
-    """What to do after a failed console turn, when Studio recognizes why from the client's output; None otherwise."""
+def _last_lines(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if line.strip()][-_FAILURE_TAIL:]
+
+
+def console_failure_recovery(client_key: str, stdout: str, stderr: str,
+                             workspace_dir: Path | None) -> ConsoleRecovery | None:
+    """What to do after a failed console turn, when the client's own last lines say why; None otherwise."""
+    streams = {'stdout': _last_lines(stdout), 'stderr': _last_lines(stderr)}
+    kind = next((k for key, stream, sign, k in _FAILURE_SIGNS
+                 if key == client_key and any(sign.search(line) for line in streams[stream])), None)
     where = f' ({workspace_dir})' if workspace_dir else ''
-    if client_key == 'codex' and CODEX_UNTRUSTED in output:
+    if kind == 'untrusted':
+        folder = str(workspace_dir) if workspace_dir else '<workspace folder>'
         return ConsoleRecovery('untrusted', "didn't run: workspace not trusted", (
-            f"Codex didn't run: it doesn't trust this workspace{where}, which isn't a git repository. Open Codex "
-            f'once in the workspace folder (run "codex" there) and answer its trust question, or make the '
-            f'workspace a git repository, then send again.'))
-    if any(marker in output for marker in SIGN_IN_MARKERS.get(client_key, ())):
+            f"Codex didn't run: it doesn't trust this workspace{where}, which isn't a git repository, and Codex asks "
+            f'no trust question outside one. Either make the workspace a git repository ("git init" in it), or add '
+            f'these lines to ~/.codex/config.toml:\n[projects.{json.dumps(folder)}]\ntrust_level = "trusted"\n'
+            f'Then send again.'))
+    if kind == 'sign_in':
         name = _client_binary_name(client_key)
         return ConsoleRecovery('sign_in', "isn't signed in", (
             f'The AI client isn\'t signed in. Use "Open terminal to sign in" to start {name} in a terminal in the '
@@ -384,3 +404,28 @@ def build_sign_in_command(client_key: str, executable: str) -> list[str]:
     if client_key in ('claude', 'codex'):
         return [executable]
     raise ValueError(f'Unsupported AI client: {client_key}')
+
+
+def build_sign_in_launch(command: list[str], working_dir: Path, client_key: str) -> tuple[str, list[str], str | None]:
+    """A terminal showing the client for signing in. Studio's session for this workspace is reused only where the
+    client runs in it; a session left with a shell gets the client in a new window first, since attaching
+    (new-session -A) would show the shell and ignore the command (#56)."""
+    tmux = tmux_executable()
+    if not tmux:
+        program, args = build_terminal_launch(command, working_dir)
+        return program, args, None
+    session = tmux_session_name(working_dir, client_key)
+    if subprocess.run([tmux, 'has-session', '-t', f'={session}'], capture_output=True, timeout=5).returncode != 0:
+        return build_reusable_terminal_launch(command, working_dir, client_key)
+    try:
+        panes = _tmux_fields(tmux, 'list-panes', '-s', '-t', f'={session}')
+    except (OSError, subprocess.SubprocessError, TmuxPaneUnsafe):
+        panes = []
+    if not any(_pane_problem(fields, working_dir, client_key) is None for fields in panes):
+        created = subprocess.run([tmux, 'new-window', '-t', f'={session}:', '-c', str(working_dir), *command],
+                                 capture_output=True, text=True, timeout=5)
+        if created.returncode != 0:
+            raise ValueError(f'tmux could not start {command[0]} in session {session}: '
+                             f'{(created.stderr or "").strip()}')
+    program, args = build_terminal_launch([tmux, 'attach-session', '-t', f'={session}'], working_dir)
+    return program, args, session
