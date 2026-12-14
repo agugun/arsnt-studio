@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A workflow action, review comment or reply that Core refuses now shows Core's own message under a title for the action, not its raw JSON (which stays in the log); a missing config file says "ARSNT configuration not found" and how to choose one, not Python's `[Errno 2]` (#54).
 - When an AI client isn't signed in (Claude Code's "Not logged in", Codex CLI's `401 Unauthorized`), the AI Console says so and offers **Open terminal to sign in**: it starts the client, with no prompt, in a terminal in the workspace folder, where you sign in yourself. Studio never handles credentials (#52).
 - One set of instructions for Claude Code, Codex CLI and Antigravity CLI: `AGENTS.md` is finalized to match Core's workflow, with rules for issue ownership, handovers and independent review between clients, and `docs/handover/1.2.0-evidence.md` reconciles #1–#6 with their recorded evidence for the 1.2.0 release (#23).
 - When Codex refuses an AI Console turn because it doesn't trust the workspace (not a git repository), Studio now says what to do: open Codex once in the workspace and answer its trust question, or make the workspace a git repository. Studio still never bypasses Codex's check (#49).

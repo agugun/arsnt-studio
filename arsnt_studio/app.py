@@ -21,6 +21,7 @@ from .ai_dispatch import (
 )
 from .artifacts import MODEL_KINDS, inspect_artifact
 from .backend import (Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory,
+                      config_not_found_message, core_failure_message,
                       parse_resinsight_launch, viewer_recovery)
 from .collaboration import continuation_prompt, task_handover_prompt
 from . import evidence as ev
@@ -1634,7 +1635,7 @@ class Studio(QMainWindow):
             f'{description} for study "{study_name}" via ARSNT Core?'
         ) != QMessageBox.Yes:
             return
-        self._run_review_cli(program, args, f'{description} ({study_name})')
+        self._run_review_cli(program, args, f'{description} ({study_name})', failure_title='Workflow action refused')
 
     def copy_task_ai_prompt(self, task_row: dict):
         if not self.board_fresh or not self.current:
@@ -1704,6 +1705,10 @@ class Studio(QMainWindow):
     def connect_config(self, config):
         if self.process is not None:
             QMessageBox.warning(self, 'CLI active', 'Finish the active data check before switching workspace.')
+            return
+        if not Path(config).expanduser().is_file():
+            QMessageBox.warning(self, 'ARSNT configuration not found', config_not_found_message(config))
+            self._log_info(f'ARSNT configuration not found: {config}')
             return
         try:
             conn = Connection.load(Path(config))
@@ -1962,12 +1967,13 @@ class Studio(QMainWindow):
         process.deleteLater()
         return observation
 
-    def _run_review_cli(self, program: str, args: list[str], description: str, on_success=None):
+    def _run_review_cli(self, program: str, args: list[str], description: str, on_success=None, *,
+                        failure_title: str = 'ARSNT action not recorded'):
         if not self.board_fresh or self.process is not None:
             return
         process = QProcess(self)
         self.process = process
-        self.pending_review_action = (description, on_success)
+        self.pending_review_action = (description, on_success, failure_title)
         self.set_actions(True)
         self._log_info(f'Running ARSNT review command: {description}…')
         process.setWorkingDirectory(str(self.connection.working_dir))
@@ -1993,19 +1999,19 @@ class Studio(QMainWindow):
             if action is not None:
                 msg = f'ARSNT could not start: {process.errorString()}'
                 self._log_info(msg)
-                QMessageBox.warning(self, 'Review action failed', msg)
+                QMessageBox.warning(self, action[2], msg)
 
     def _review_cli_finished(self, process, code, status):
         action = self._release_review_cli(process)
         if action is None:
             return
-        description, on_success = action
+        description, on_success, failure_title = action
         stdout = bytes(process.readAllStandardOutput()).decode('utf-8', errors='replace').strip()
         stderr = bytes(process.readAllStandardError()).decode('utf-8', errors='replace').strip()
         if status != QProcess.NormalExit or code != 0:
-            detail = stderr or stdout or f'ARSNT exited with {code}.'
-            self._log_info(f'{description} failed: {detail}')
-            QMessageBox.warning(self, 'Review action failed', detail)
+            full = stderr or stdout or f'ARSNT exited with {code}.'
+            self._log_info(f'{description} failed: {full}')        # Core's whole answer stays in the log
+            QMessageBox.warning(self, failure_title, f'{description}: {core_failure_message(stdout, stderr, code)}')
             return
         self._log_info(f'{description}: {stdout or "completed."}')
         if on_success is not None:
@@ -2056,7 +2062,8 @@ class Studio(QMainWindow):
             f'Record a {severity} review comment on {kind} version ID {version_id} via ARSNT Core?'
         ) != QMessageBox.Yes:
             return
-        self._run_review_cli(program, args, f'Review comment on {kind} #{version_id}')
+        self._run_review_cli(program, args, f'Review comment on {kind} #{version_id}',
+                             failure_title='Review comment not recorded')
 
     def send_thread_reply(self):
         if not self.board_fresh or self.review_thread_id is None or self.process is not None or self.reader is None:
@@ -2073,7 +2080,8 @@ class Studio(QMainWindow):
             f'Record reviewer reply on feedback #{feedback_id} via ARSNT Core?'
         ) != QMessageBox.Yes:
             return
-        self._run_review_cli(program, args, f'Reply on feedback #{feedback_id}', on_success=self.reply_input.clear)
+        self._run_review_cli(program, args, f'Reply on feedback #{feedback_id}', on_success=self.reply_input.clear,
+                             failure_title='Reply not recorded')
 
     def open_decision_dialog(self, *, reject: bool):
         pending = self.selected_pending_review()

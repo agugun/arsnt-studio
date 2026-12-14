@@ -462,3 +462,23 @@ def parse_inventory(stdout: str, returncode: int, *, raw_inbox: bool = False) ->
     if not raw_inbox and 'loaded' in data:
         raise ValueError('ARSNT did not return a loaded inventory response.')
     return data
+
+
+def core_failure_message(stdout: str, stderr: str, code: int) -> str:
+    """What to show for a Core command that failed: Core's own message when it answered with its JSON error (#54),
+    otherwise its output as it is."""
+    for text in (stdout, stderr):
+        text = text.strip()
+        if text.startswith('{'):
+            try:
+                answer = json.loads(text)
+            except ValueError:
+                continue
+            if isinstance(answer, dict) and answer.get('ok') is False and isinstance(answer.get('message'), str):
+                return answer['message']
+    return stderr.strip() or stdout.strip() or f'ARSNT exited with {code}.'
+
+
+def config_not_found_message(path: str | Path) -> str:
+    return (f'ARSNT configuration not found: {path}\n\nChoose an existing arsnt.toml with Open Config, start Studio '
+            f'with --config <path>, or set ARSNT_CONFIG.')
