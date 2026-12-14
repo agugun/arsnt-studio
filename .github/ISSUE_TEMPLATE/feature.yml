@@ -1,0 +1,30 @@
+name: Feature
+description: A new capability, or a change to how ARSNT works
+labels: [enhancement]
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: The need, from the reservoir engineer's or the developer's side.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What we agreed
+      description: The behaviour, commands and options; what is out of scope.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: A checklist of what must be true for the pull request to close this.
+      value: |
+        - [ ]
+  - type: input
+    id: docs
+    attributes:
+      label: Docs
+      description: Guide sections affected, e.g. "User Guide › Working in Claude", or "none".

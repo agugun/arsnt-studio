@@ -1,0 +1,49 @@
+# Every pull request closes an issue (#66): the decision it carries out is kept there, and its release's milestone
+# lists it. Release pull requests (release/X.Y.Z, made by tools/release.sh prepare) close a milestone instead; prepare
+# has already checked it has no open issues. The ruleset on main requires this check.
+name: pr-issue
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: pr-issue-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  issue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The pull request closes an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.head_ref }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.event.repository.name }}
+        run: |
+          if [[ "$HEAD" =~ ^release/[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release pull request ($HEAD): it closes a milestone, not an issue."
+            exit 0
+          fi
+          issues=$(gh api graphql -F owner="$OWNER" -F repo="$REPO" -F number="$NUMBER" -f query='
+            query($owner: String!, $repo: String!, $number: Int!) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $number) {
+                  closingIssuesReferences(first: 20) { nodes { number repository { nameWithOwner } } }
+                }
+              }
+            }' --jq ".data.repository.pullRequest.closingIssuesReferences.nodes[]
+                     | select(.repository.nameWithOwner == \"$OWNER/$REPO\") | \"#\(.number)\"")
+          if [ -z "$issues" ]; then
+            echo "::error::This pull request closes no issue. Every change starts as an issue: write 'Closes #<n>' in the pull request's description (or link the issue in its Development box). No issue yet? Open one first (.github/ISSUE_TEMPLATE/)."
+            exit 1
+          fi
+          echo "Closes: $(echo $issues)"

@@ -1,0 +1,34 @@
+name: Bug
+description: Something in ARSNT doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What happens, and what should happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: To reproduce
+      description: The commands or the request to the agents, and what they printed. `arsnt --version` and the mode (user or dev).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: fix
+    attributes:
+      label: Agreed fix
+      description: What we decided to change (leave empty if not discussed yet).
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: How we know it's fixed, e.g. a test that fails today.
+  - type: input
+    id: docs
+    attributes:
+      label: Docs
+      description: Guide sections affected, e.g. "User Guide › Installation", or "none".

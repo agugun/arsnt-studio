@@ -1,0 +1,43 @@
+name: Outside test
+description: A place you got stuck or unsure while testing ARSNT from the guides (docs/launch/outside-test.md)
+title: "[outside test] "
+labels: [outside-test]
+body:
+  - type: dropdown
+    id: step
+    attributes:
+      label: Step
+      description: The step of the test sheet where it happened.
+      options:
+        - 1. Install
+        - 2. The demo
+        - 3. The sample study
+        - 4. Check the installation (arsnt verify)
+        - 5. Looking around (workbench, QC report, ResInsight)
+        - The summary at the end
+    validations:
+      required: true
+  - type: textarea
+    id: did
+    attributes:
+      label: What you did
+      description: The guide section you followed, and the command or what you asked the AI tool.
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What you saw (paste the message, or add a screenshot), and how you got past it, if you did.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: What you thought would happen, or what the guide should have said.
+  - type: input
+    id: version
+    attributes:
+      label: Version and setup
+      description: What `arsnt --version` prints, Windows 10 or 11, and the AI tool.
