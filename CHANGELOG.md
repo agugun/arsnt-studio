@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Recorded the 1.2.0 check of the collaboration views against Core on SPE1 and SPE9: requests, feedback threads and pending reviews match Core after refresh and study switching, and inspecting them changes no record (#5).
 - Recorded the 1.2.0 check of the artifact catalog against Core on SPE1 and SPE9: run paths match, missing and stale artifacts show as such, and initial-state and static grids aren't catalogued, a known gap left for a later release (#3).
 - Ask AI about Evidence: attach the selected task, review feedback, pinned QC finding or plot point, or artifact; choose Explain, Investigate (read-only) or Propose changes (not applied); preview the exact prompt, edit it, and send it to the selected client through either transport. Attachments that the board contradicts are marked stale and never sent, the study is read again before sending, and the client's sign-in is never assumed. The AI console also closes the client's stdin, so Claude Code no longer waits 3 s for input (#33).
 - Open in ResInsight opens only the study's own run, initial state or geo static grid, by its ID: the actions name the record, Studio checks it again against the database just before the launch, and Core is never left to choose a run. Studio reports the process start apart from whether ResInsight is still running 5 seconds later (with its log if not), and each refusal comes with a recovery step (#30).
