@@ -39,7 +39,7 @@ snapshot now always includes them (`pending_reviews`, from the existing `read_re
 
 ## Evidence
 
-- `QT_QPA_PLATFORM=offscreen pytest -q`: 194 passed, 8 skipped. `tests/test_overview.py` covers:
+- `QT_QPA_PLATFORM=offscreen pytest -q`: 194 passed, 8 skipped before the review (201 after). `tests/test_overview.py` covers:
   - **States:** progress definitions, attention, next steps, an empty workspace, a partial study, failed and
     completed studies, a skipped match in every count, and a study switch;
   - **Links:** every kind of link, each landing on its exact row or thread;
@@ -55,6 +55,31 @@ snapshot now always includes them (`pending_reviews`, from the existing `read_re
     refresh, then recovery on unlock.
   - Screenshots: `issue-31/before-SPE9.png`, `issue-31/after-SPE9.png`, `issue-31/after-empty.png`,
     `issue-31/after-stale.png`.
+
+## Codex's independent review
+
+Codex CLI 0.174.0 reviewed `88f8b31..d0cc037` read-only, and the review is posted on the pull request. All eight
+findings held, and each is fixed with a test:
+
+1. **A review link whose target was gone kept another review selected, so Approve and Reject acted on it.** A link
+   now clears the selection before and after the refresh. A target that's gone leaves nothing selected, and the
+   status bar says so.
+2. **A reply draft followed a feedback link to another thread.** Opening another thread from the overview clears
+   the draft.
+3. **A study Core marked complete, then reopened, hid its work.** "Complete" now needs Core's completion condition
+   to hold for the current tasks, and only then are untouched optional tasks left out.
+4. **Comments on the reservoir model were missing.** Core's status summary covers fluid, geo and well only.
+   Comments now come from the Reviews data, which covers all four kinds, and the snapshot carries them.
+5. **An empty workspace could show "Refreshed" while unreadable.** The no-study refresh reads the study list and
+   goes stale if it fails.
+6. **The sample command broke on paths with spaces.** Its paths are quoted.
+7. **A blocked task repeated Core's note naming a resolved request.** It names the requests from it that are still
+   open, with the note as the fallback.
+8. **The tests didn't reach the widget or the Property Editor.** Links are clicked through the widget's signal, and
+   the Property Editor's count is checked.
+
+With fixes 1 and 5 removed, their tests fail. The suite gives 201 passed, 8 skipped. A live re-run on the #25
+workspace lists the same open comments as Core's `study status` for each study.
 
 ## Notes
 

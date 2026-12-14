@@ -7,6 +7,7 @@ Engineering decisions stay in Core: this module explains the board, it decides n
 from __future__ import annotations
 
 import json
+import shlex
 from dataclasses import dataclass, field
 
 OPTIONAL = ('match', 'forecast')            # Core's OPTIONAL
@@ -57,9 +58,16 @@ def _result(task: dict) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def is_complete(snapshot) -> bool:
+    """Core's completion condition on the tasks as they are now: every task done, or optional and never started.
+    Core marks a study complete when it holds, but can reopen work afterwards and leave the mark (#31 review)."""
+    return snapshot['study'].get('status') == 'complete' and all(
+        t['status'] == 'done' or (t['task'] in OPTIONAL and t['status'] in UNTOUCHED) for t in snapshot['tasks'])
+
+
 def progress(snapshot) -> Progress:
     tasks = snapshot['tasks']
-    complete = snapshot['study'].get('status') == 'complete'
+    complete = is_complete(snapshot)
     excluded = []
     for t in tasks:
         if t['status'] == 'done' and _result(t).get('skipped'):
@@ -69,6 +77,29 @@ def progress(snapshot) -> Progress:
     left_out = {task for task, _ in excluded}
     counted = [t for t in tasks if t['task'] not in left_out]
     return Progress(sum(t['status'] == 'done' for t in counted), len(counted), len(tasks), tuple(excluded))
+
+
+def _open_comments(snapshot) -> list[dict]:
+    """Open review comments on the study's models: the Reviews data, which covers fluid, geo, res and well. Core's
+    status summary leaves res out, so it is only the fallback."""
+    pending = snapshot.get('pending_reviews') or {}
+    if 'feedback' in pending:
+        return [f for f in pending['feedback'] if (f.get('status') or 'open') == 'open']
+    return list(snapshot.get('open_feedback') or [])
+
+
+def _waits_on_modeler(comment: dict) -> bool:
+    if 'waiting_on' in comment:             # the Reviews data
+        return comment['waiting_on'] == 'Modeler'
+    return bool(comment.get('waits_on_modeler'))       # Core's status projection
+
+
+def _blocked_by(task: dict, requests: list) -> str:
+    """The requests the task still waits on; Core's note can name one already resolved (#31 review)."""
+    mine = [r for r in requests if r['from_task'] == task['task']]
+    if mine:
+        return ': waiting for ' + ', '.join(f"request #{r['id']} ({r['to_task']})" for r in mine)
+    return f": {task['note']}" if task.get('note') else ' by an open request'
 
 
 def attention(snapshot) -> list[Line]:
@@ -82,14 +113,15 @@ def attention(snapshot) -> list[Line]:
     reviews += [Line(f"Initial state of deck #{d['id']} ({d['name']}) is waiting for your decision",
                      ('review', 'Initial state', 'deck', d['id']), tone='warn')
                 for d in pending.get('decks') or []]
+    comments = _open_comments(snapshot)
     reviews += [Line(f"Feedback #{f['id']} on {f['model_kind']} {f['model_name']} (version ID {f['version_id']}) "
                      f'waits on the reviewer', ('feedback', f['id']), tone='warn')
-                for f in snapshot.get('open_feedback') or [] if not f.get('waits_on_modeler')]
+                for f in comments if not _waits_on_modeler(f)]
     if reviews:
         lines += [Line('Human reviews', heading=True), *reviews]
     modeler = [Line(f"Feedback #{f['id']} on {f['model_kind']} {f['model_name']} (version ID {f['version_id']}) "
                     f'waits on the modeler', ('feedback', f['id']))
-               for f in snapshot.get('open_feedback') or [] if f.get('waits_on_modeler')]
+               for f in comments if _waits_on_modeler(f)]
     if modeler:
         lines += [Line('Review comments waiting on the modeler', heading=True), *modeler]
     failed = [Line(f"{t['task']} failed" + (f": {t['note']}" if t.get('note') else ''), ('task', t['task']),
@@ -97,8 +129,8 @@ def attention(snapshot) -> list[Line]:
     if failed:
         lines += [Line('Failed tasks', heading=True), *failed]
     requests = snapshot.get('requests') or []
-    blocked = [Line(f"{t['task']} is blocked" + (f": {t['note']}" if t.get('note') else ' by an open request'),
-                    ('task', t['task']), tone='warn') for t in snapshot['tasks'] if t['status'] == 'blocked']
+    blocked = [Line(f"{t['task']} is blocked" + _blocked_by(t, requests), ('task', t['task']), tone='warn')
+               for t in snapshot['tasks'] if t['status'] == 'blocked']
     asks = [Line(f"Request #{r['id']}: {r['from_task']} asks {r['to_task']} ({r['kind']}): {r['message']}",
                  ('request', r['id'])) for r in requests]
     if blocked or asks:
@@ -109,7 +141,7 @@ def attention(snapshot) -> list[Line]:
 def next_steps(snapshot) -> list[Line]:
     """Ready tasks, then each waiting task and what it waits for."""
     tasks = snapshot['tasks']
-    if snapshot['study'].get('status') == 'complete':
+    if is_complete(snapshot):
         return [Line('The study is complete.')]
     status = {t['task']: t['status'] for t in tasks}
     lines = []
@@ -141,8 +173,8 @@ def empty_workspace(working_dir: str, config: str) -> list[Line]:
     """Guidance for a connected workspace with no study yet."""
     return [Line('This workspace has no study yet', heading=True),
             Line('To learn ARSNT on sample data, create a sample study in a terminal, then refresh:'),
-            Line(f'cd {working_dir} && arsnt --config {config} study init SPE1 --sample spe1',
-                 ('copy', f'cd {working_dir} && arsnt --config {config} study init SPE1 --sample spe1')),
+            Line(f'cd {shlex.quote(working_dir)} && arsnt --config {shlex.quote(config)} study init SPE1 --sample spe1',
+                 ('copy', f'cd {shlex.quote(working_dir)} && arsnt --config {shlex.quote(config)} study init SPE1 --sample spe1')),
             Line('Other samples: spe9, norne and spe10; arsnt samples studies says what each teaches and downloads.'),
             Line('Or ask your AI client in this workspace to start a study from your own data.')]
 

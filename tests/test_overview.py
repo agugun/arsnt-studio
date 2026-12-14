@@ -75,7 +75,7 @@ def test_attention_lists_reviews_failures_blocks_and_requests_with_their_targets
         ('Feedback #4 on geo SPE1_Geo (version ID 5) waits on the reviewer', ('feedback', 4)),
         ('Feedback #5 on geo SPE1_Geo (version ID 5) waits on the modeler', ('feedback', 5)),
         ('fluid failed: PVT table rejected by the validator', ('task', 'fluid')),
-        ('well is blocked: waiting for request 3 (data)', ('task', 'well')),
+        ('well is blocked: waiting for request #3 (data)', ('task', 'well')),
         ('Request #3: well asks data (missing_data): No deviation survey for PROD1', ('request', 3)),
     ]
     assert [l.text for l in lines if l.heading] == ['Human reviews', 'Review comments waiting on the modeler',
@@ -94,7 +94,7 @@ def test_next_steps_explain_why_each_waiting_task_cannot_run():
     # a waiting task whose dependencies are all done: Core's note says why
     held = snap({t: 'done' for t in ('data', 'fluid', 'geo', 'res', 'well')}, notes={'deck': 'reopened'})
     assert 'deck reopened' in texts(ov.next_steps(held))
-    assert texts(ov.next_steps(snap({}, status='complete'))) == ['The study is complete.']
+    assert texts(ov.next_steps(snap({t: 'done' for t in CHAIN}, status='complete'))) == ['The study is complete.']
 
 
 # ---------------------------------------------------------------- in Studio
@@ -116,7 +116,17 @@ def listed(w):
 def click(w, text):
     item = next(w.overview_list.item(i) for i in range(w.overview_list.count())
                 if w.overview_list.item(i).text().strip().startswith(text))
-    w.open_overview_target(item)
+    w.overview_list.itemClicked.emit(item)          # as a click does: the signal, then the handler
+
+
+def property_value(w, key):
+    root = w.property_tree.invisibleRootItem()
+    for g in range(root.childCount()):
+        group = root.child(g)
+        for c in range(group.childCount()):
+            if group.child(c).text(0) == key:
+                return group.child(c).text(1)
+    return None
 
 
 def connect(s):
@@ -239,4 +249,88 @@ def test_every_count_in_studio_leaves_out_a_skipped_match(studio):
     shown = f'{p.done} of {p.applicable} applicable tasks done'
     assert shown in w.overview_progress.text() and shown in w.summary.text()
     assert w._nav_items[(0, None)].text(0) == f'Workflow ({p.done}/{p.applicable})'
+    assert property_value(w, 'Tasks done') == f'{p.done} of {p.applicable} applicable'
     assert 'less match (skipped: no history)' in w.overview_definition.text()
+
+
+# ---------------------------------------------------------------- after Codex's review of #66
+
+def test_a_reopened_complete_study_shows_its_work_and_counts_its_started_optional_task():
+    """Core can reopen work after marking a study complete; forecast was started before the reopen."""
+    board = snap({'data': 'done', 'fluid': 'done', 'geo': 'done', 'res': 'done', 'well': 'done', 'deck': 'ready',
+                  'forecast': 'waiting'}, status='complete', notes={'run': 'waits for deck again (reopened)'})
+    assert not ov.is_complete(board)
+    p = ov.progress(board)
+    assert (p.done, p.applicable) == (5, 10) and not p.excluded
+    lines = texts(ov.next_steps(board))
+    assert 'deck is ready to start' in lines and 'run waits for deck (ready)' in lines
+
+
+def test_reservoir_comments_come_from_the_reviews_data():
+    board = snap({'data': 'done'}, open_feedback=[],
+                 pending_reviews={'feedback': [
+                     {'id': 9, 'model_kind': 'res', 'model_name': 'SPE1_Res', 'version_id': 105, 'status': 'open',
+                      'waiting_on': 'Reviewer'},
+                     {'id': 8, 'model_kind': 'res', 'model_name': 'SPE1_Res', 'version_id': 105, 'status': 'open',
+                      'waiting_on': 'Modeler'},
+                     {'id': 7, 'model_kind': 'res', 'model_name': 'SPE1_Res', 'version_id': 105,
+                      'status': 'addressed', 'waiting_on': None}]})
+    lines = [(l.text, l.target) for l in ov.attention(board) if not l.heading]
+    assert lines == [('Feedback #9 on res SPE1_Res (version ID 105) waits on the reviewer', ('feedback', 9)),
+                     ('Feedback #8 on res SPE1_Res (version ID 105) waits on the modeler', ('feedback', 8))]
+
+
+def test_a_blocked_task_names_the_requests_still_open():
+    board = snap({'well': 'blocked'}, notes={'well': 'waiting for request 1 (data)'},
+                 requests=[{'id': 2, 'from_task': 'well', 'to_task': 'data', 'kind': 'missing_data',
+                            'message': 'Survey', 'status': 'open'}])
+    assert 'well is blocked: waiting for request #2 (data)' in texts(ov.attention(board))
+
+
+def test_the_sample_command_quotes_its_paths():
+    import shlex
+    cmd = next(l.target[1] for l in ov.empty_workspace('/tmp/Example Study', '/tmp/Example Study/arsnt.toml')
+               if l.target)
+    assert shlex.split(cmd)[:2] == ['cd', '/tmp/Example Study'] and '/tmp/Example Study/arsnt.toml' in shlex.split(cmd)
+
+
+def test_a_review_link_whose_target_is_gone_leaves_nothing_selected(qtbot, studio):
+    connect(studio)
+    w = studio.w
+    with sqlite3.connect(studio.ws.database) as con:
+        con.execute("INSERT INTO fluid_model_versions VALUES (104,1,4,'qc_ready',NULL)")
+    w.refresh()
+    click(w, 'fluid SPE1_Oil v4')                         # select v4 through its link
+    assert w.selected_pending_review()['core_id'] == 104
+    w.tabs.setCurrentWidget(w.workflow_page)
+    with sqlite3.connect(studio.ws.database) as con:      # another reviewer approves v2 meanwhile
+        con.execute("UPDATE fluid_model_versions SET status='approved' WHERE id=102")
+    click(w, 'fluid SPE1_Oil v2')
+    assert w.selected_pending_review() is None             # not v4
+    assert 'no longer waiting for review' in w.statusBar().currentMessage()
+
+
+def test_a_feedback_link_never_carries_a_draft_to_another_thread(qtbot, studio):
+    connect(studio)
+    w = studio.w
+    click(w, 'Feedback #1')
+    w.reply_input.setText('Draft for #1')
+    w.tabs.setCurrentWidget(w.workflow_page)
+    with sqlite3.connect(studio.ws.database) as con:
+        con.execute("INSERT INTO review_messages VALUES (5,6,'modeler','fixture modeler','Asked','message','x')")
+    w.refresh()
+    click(w, 'Feedback #6')
+    assert w.review_thread_id == 6 and w.reply_input.text() == ''
+
+
+def test_an_unreadable_empty_workspace_stays_stale(qtbot, studio, monkeypatch):
+    with sqlite3.connect(studio.ws.database) as con:
+        con.execute('DELETE FROM studies')
+    studio.w.connect_config(str(studio.ws.config))
+    w = studio.w
+    def fail():
+        raise sqlite3.OperationalError('database is locked')
+    monkeypatch.setattr(w.reader, 'list_studies', fail)
+    w.reload()
+    w.refresh()                                            # the timer's next tick
+    assert w.overview_fresh.text().startswith('STALE') and not w.overview_list.isEnabled()

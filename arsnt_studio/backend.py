@@ -263,7 +263,8 @@ class StudyReader:
                 snapshot['artifacts'] = read_catalog(con, study[0], tasks, spec)
             reviews = read_reviews(con, study[0], tasks, spec, feedback_id)
             # what waits on the human, on every refresh: the overview shows it on any page (#31)
-            snapshot['pending_reviews'] = {'models': reviews['pending_models'], 'decks': reviews['pending_decks']}
+            snapshot['pending_reviews'] = {'models': reviews['pending_models'], 'decks': reviews['pending_decks'],
+                                           'feedback': [f for f in reviews['feedback'] if f['status'] == 'open']}
             if include_reviews:
                 snapshot['reviews'] = reviews
             return snapshot

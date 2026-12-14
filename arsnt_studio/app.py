@@ -1879,20 +1879,33 @@ class Studio(QMainWindow):
                     self.requests.selectRow(row)
                     break
         elif kind == 'feedback':
+            if self.review_thread_id != target[1]:
+                self.reply_input.clear()        # a draft for another thread never goes to this one
             self.review_thread_id = target[1]
-            if self.tabs.currentWidget() is self.reviews_page:
-                self.refresh()
-            else:
-                self.tabs.setCurrentWidget(self.reviews_page)       # refreshes, and selects the thread
+            self._show_reviews_page()           # refreshes, and selects the thread if it is still there
+            if self.review_thread_id != target[1]:
+                self._overview_target_gone(f'Feedback #{target[1]} is no longer on the Reviews page')
         elif kind == 'review':
-            if self.tabs.currentWidget() is self.reviews_page:
-                self.refresh()
-            else:
-                self.tabs.setCurrentWidget(self.reviews_page)
+            self.pending_reviews.clearSelection()       # the refresh must not restore another review (#31 review)
+            self._show_reviews_page()
+            self.pending_reviews.clearSelection()
             for row, pending in enumerate(getattr(self, 'pending_review_rows', [])):
                 if (pending['review'], pending['kind'], pending['core_id']) == target[1:]:
                     self.pending_reviews.selectRow(row)
                     break
+            else:
+                self._overview_target_gone(f'{target[1]} {target[2]} #{target[3]} is no longer waiting for review')
+            self.update_review_actions()
+
+    def _show_reviews_page(self):
+        if self.tabs.currentWidget() is self.reviews_page:
+            self.refresh()
+        else:
+            self.tabs.setCurrentWidget(self.reviews_page)
+
+    def _overview_target_gone(self, what: str):
+        self.statusBar().showMessage(f'{what}: the board has moved on. Nothing is selected.')
+        self._log_info(f'{what}; nothing selected.')
 
     def populate(self, studies):
         old = self.selector.currentData() if self.current is not None else None
@@ -1939,6 +1952,11 @@ class Studio(QMainWindow):
             return
         study_id = self.selector.currentData()
         if study_id is None:
+            try:
+                self.reader.list_studies()      # read something: "refreshed" must mean the database answered
+            except Exception as exc:
+                self.mark_stale(f'list refresh failed: {exc}')
+                return
             self.current = None
             self.board_fresh = False
             self.folder = None
