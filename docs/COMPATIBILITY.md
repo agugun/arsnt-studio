@@ -6,7 +6,7 @@ Studio and ARSNT Core have separate versions. This matrix records the scope veri
 
 | Studio | Core | Result |
 | --- | --- | --- |
-| 1.2.0.dev0 (`feature/2-core-contract`) | ARSNT 1.2.0 development checkout (agugun/arsnt `feat/325-studio-contract`, commit `3600a0c`), contract 1, schema 24 | Supported. Disposable SPE1 workspace: board, requests, feedback and both inventories match the CLI, and the database is unchanged (`tests/test_spe1_integration.py`). |
+| 1.2.0.dev0 (`feature/2-core-contract`) | ARSNT Core `main` at `42a9cda` (the merge of agugun/arsnt#330; reports `arsnt 1.1.1 (main, 2 commits after v1.1.1, 42a9cda)`), contract 1, schema 24 | Supported. Disposable SPE1 workspace: board, requests, feedback and both inventories match the CLI, and the database is unchanged (`tests/test_spe1_integration.py`). |
 | 1.2.0.dev0 | Same Core, workspace with `schema_by = '1.1.0'` (upgraded without a migration) | Supported. |
 | 1.2.0.dev0 | Same Core, database at schema 25 (from a newer Core) | Refused before any command with Core's recovery; database unchanged. |
 | 1.2.0.dev0 | Same Core, pending migration (captured `contract-1-upgrade.json`) | Refused with Core's recovery (`arsnt study list` upgrades after a backup); database unchanged. |
