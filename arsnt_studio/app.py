@@ -20,7 +20,8 @@ from .ai_dispatch import (
     detect_clients, find_existing_tmux_pane, send_prompt_to_tmux_pane, TmuxPaneUnsafe,
 )
 from .artifacts import MODEL_KINDS, inspect_artifact
-from .backend import Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory, parse_resinsight
+from .backend import (Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory,
+                      parse_resinsight_launch, viewer_recovery)
 from .collaboration import continuation_prompt, task_handover_prompt
 from .theme import apply_theme, make_icon, status_colors
 from .workbench import NativeQCWorkbench, run_interactive_decision
@@ -58,6 +59,9 @@ def fill_table(table, values, *, status_columns=(), theme='light'):
                     item.setForeground(fg)
             table.setItem(index, column, item)
     table.resizeRowsToContents()
+
+
+VIEWER_CHECK_MS = 5000     # how long after a ResInsight launch Studio checks that it is still running
 
 
 class DataObservation(QWidget):
@@ -1989,6 +1993,14 @@ class Studio(QMainWindow):
         self.resinsight_run_action.setEnabled(ready and has_run)
         self.resinsight_init_action.setEnabled(ready and has_deck)
         self.resinsight_geo_action.setEnabled(ready and has_geo)
+        # Each action names the record it opens; none: what's missing
+        self.resinsight_run_action.setText(
+            f"Run Results — run #{targets['run_id']}" if has_run else 'Run Results (no run on the board)')
+        self.resinsight_init_action.setText(
+            f"Initial State — deck #{targets['deck_id']}" if has_deck else 'Initial State (no deck on the board)')
+        self.resinsight_geo_action.setText(
+            f"Geo Static View — geo version #{targets['geo_version_id']}" if has_geo
+            else 'Geo Static View (no geo version on the board)')
         self.resinsight_toolbar_btn.setEnabled(ready and (has_run or has_deck or has_geo))
 
     def open_smart_resinsight(self):
@@ -2017,10 +2029,9 @@ class Studio(QMainWindow):
             self.open_study_geo_in_resinsight()
 
     def open_study_run_in_resinsight(self):
-        if not self.board_fresh or not self.current:
-            return
-        study_name = self.current['study']['name']
-        self.open_in_resinsight(study=study_name, label=f'run results of study {study_name}')
+        targets = self._study_resinsight_targets()
+        if targets['run_id'] is not None:
+            self.open_in_resinsight(run_id=targets['run_id'], label=f"run #{targets['run_id']}")
 
     def open_study_init_in_resinsight(self):
         targets = self._study_resinsight_targets()
@@ -2065,19 +2076,32 @@ class Studio(QMainWindow):
                 did = int(m.group(1))
                 self.open_in_resinsight(deck_id=did, label=f'initial state of deck #{did}')
 
-    def open_in_resinsight(self, *, study: str | None = None, run_id: int | None = None,
-                           deck_id: int | None = None, geo_version_id: int | None = None,
-                           label: str | None = None):
+    def open_in_resinsight(self, *, run_id: int | None = None, deck_id: int | None = None,
+                           geo_version_id: int | None = None, label: str | None = None):
+        """Open one record of the study on screen. Studio checks it is still that study's (Core opens any ID) and
+        never lets Core choose a run: the target is the one shown, or nothing opens."""
         if not self.board_fresh or self.reader is None or self.connection is None or self.viewer_process is not None:
             return
+        chosen = [(k, v) for k, v in (('run', run_id), ('deck', deck_id), ('geo', geo_version_id)) if v is not None]
+        if len(chosen) != 1 or self.current is None:
+            return
+        kind, target = chosen[0]
+        study_id = self.current['study']['id']
+        if self.selector.currentData() != study_id:
+            self.mark_stale('the selected study changed before ResInsight opened')
+            QMessageBox.warning(self, 'ResInsight not opened',
+                                'The selected study changed. Nothing was opened: refresh the board and choose again.')
+            return
         try:
+            desc = self.reader.viewer_target(study_id, kind, target)
             program, args = self.reader.resinsight_command(
-                study=study, run_id=run_id, deck_id=deck_id, geo_version_id=geo_version_id,
+                run_id=run_id, deck_id=deck_id, geo_version_id=geo_version_id,
             )
         except Exception as exc:
-            QMessageBox.warning(self, 'Cannot open ResInsight', str(exc))
+            self._log_info(f'ResInsight not opened ({label or kind}): {exc}')
+            QMessageBox.warning(self, 'ResInsight not opened',
+                                f'{exc}\n\nNothing was opened. Refresh the board and choose again.')
             return
-        desc = label or 'selected case'
         self._log_info(f'Launching ResInsight via ARSNT Core ({desc})…')
         self.statusBar().showMessage(f'Opening {desc} in ResInsight…')
         process = QProcess(self)
@@ -2112,16 +2136,43 @@ class Studio(QMainWindow):
             return
         stdout = bytes(process.readAllStandardOutput()).decode('utf-8', errors='replace').strip()
         stderr = bytes(process.readAllStandardError()).decode('utf-8', errors='replace').strip()
-        opened, detail = parse_resinsight(stdout, code)
-        if not opened and not stdout:
-            detail = stderr or detail
-        if status != QProcess.NormalExit or not opened:
-            self._log_info(f'ResInsight ({desc}) failed: {detail}')
+        launch = parse_resinsight_launch(stdout, code)
+        detail = launch.message if (launch.ok or stdout) else (stderr or launch.message)
+        if status != QProcess.NormalExit or not launch.ok:
+            self._log_info(f'ResInsight ({desc}) not opened: {detail}')
             self.statusBar().showMessage(f'ResInsight could not open {desc}')
-            QMessageBox.warning(self, 'ResInsight not opened', detail)
+            QMessageBox.warning(self, 'ResInsight not opened', f'{detail}\n\n{viewer_recovery(detail)}')
             return
-        self._log_info(detail)
-        self.statusBar().showMessage(detail)
+        # Core started the process; whether its window shows the case, Studio can't see
+        started = f'process {launch.pid}' if launch.pid else 'process'
+        self._log_info(f'ResInsight started ({started}) for {desc}: {launch.case or detail}. {detail}')
+        self.statusBar().showMessage(f'ResInsight started for {desc}; checking it is still running…')
+        if launch.pid and not launch.windows:
+            QTimer.singleShot(VIEWER_CHECK_MS, self, lambda: self._viewer_still_running(launch, desc))
+
+    def _viewer_still_running(self, launch, desc: str):
+        """A few seconds after the launch: still running is all Studio can confirm, not what the window shows."""
+        try:
+            os.kill(launch.pid, 0)
+        except ProcessLookupError:
+            tail = ''
+            if launch.log:
+                try:
+                    tail = '\n'.join(Path(launch.log).read_text(errors='replace').splitlines()[-8:])
+                except OSError:
+                    pass
+            msg = (f'ResInsight (process {launch.pid}) exited within {VIEWER_CHECK_MS / 1000:g} s of starting for '
+                   f'{desc}.' + (f' Its log, {launch.log}:\n\n{tail}' if launch.log else ''))
+            self._log_info(msg)
+            self.statusBar().showMessage(f'ResInsight exited right after starting for {desc}')
+            QMessageBox.warning(self, 'ResInsight exited', msg)
+            return
+        except PermissionError:
+            pass       # it exists, owned by someone else: still running
+        msg = (f'ResInsight is running (process {launch.pid}) for {desc}. Studio cannot see its window: check that it '
+               f'shows {Path(launch.case).name if launch.case else "the case"}.')
+        self._log_info(msg)
+        self.statusBar().showMessage(msg)
 
     def closeEvent(self, event):
         self.workbench_page.stop_workbench()
