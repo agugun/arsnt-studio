@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- After Codex's review of #55: a Core refusal that carries only `spoken_summary` shows it rather than raw JSON, the log keeps both of a failed command's output streams, and a `--config` path with an unknown `~user` is reported as not found rather than failing at startup (#57).
 - AI client recovery and terminal launches, after Codex's review of #50 and #53: the Codex trust advice now names what works outside a git repository (`git init`, or a trust entry in `~/.codex/config.toml`); a terminal that fails to start is no longer reported as opened; a client on its sign-in screen never gets a prompt; the sign-in offer stays with its workspace and starts the client even in a session left with a shell; failure signs count only in the client's own last lines (#56).
 - A workflow action, review comment or reply that Core refuses now shows Core's own message under a title for the action, not its raw JSON (which stays in the log); a missing config file says "ARSNT configuration not found" and how to choose one, not Python's `[Errno 2]` (#54).
 - When an AI client isn't signed in (Claude Code's "Not logged in", Codex CLI's `401 Unauthorized`), the AI Console says so and offers **Open terminal to sign in**: it starts the client, with no prompt, in a terminal in the workspace folder, where you sign in yourself. Studio never handles credentials (#52).

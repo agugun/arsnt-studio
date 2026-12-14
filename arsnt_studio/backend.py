@@ -474,11 +474,30 @@ def core_failure_message(stdout: str, stderr: str, code: int) -> str:
                 answer = json.loads(text)
             except ValueError:
                 continue
-            if isinstance(answer, dict) and answer.get('ok') is False and isinstance(answer.get('message'), str):
-                return answer['message']
+            if isinstance(answer, dict) and answer.get('ok') is False:
+                # Core's errors carry `message`; many refusals carry only `spoken_summary` (#57)
+                for key in ('message', 'spoken_summary'):
+                    if isinstance(answer.get(key), str) and answer[key].strip():
+                        return answer[key].strip()
     return stderr.strip() or stdout.strip() or f'ARSNT exited with {code}.'
 
 
 def config_not_found_message(path: str | Path) -> str:
     return (f'ARSNT configuration not found: {path}\n\nChoose an existing arsnt.toml with Open Config, start Studio '
             f'with --config <path>, or set ARSNT_CONFIG.')
+
+
+def core_output_for_log(stdout: str, stderr: str, code: int) -> str:
+    """All of a failed Core command's output, both streams, for the log (#57): Core can write a start notice on one
+    and the reason on the other."""
+    parts = [f'[{name}]\n{text.strip()}' for name, text in (('stdout', stdout), ('stderr', stderr)) if text.strip()]
+    return '\n'.join(parts) if parts else f'ARSNT exited with {code}.'
+
+
+def config_file_exists(path: str) -> bool:
+    """Whether a config path names an existing file. A `~user` that doesn't exist counts as not found rather than
+    raising (#57)."""
+    try:
+        return Path(path).expanduser().is_file()
+    except (RuntimeError, OSError):
+        return False
