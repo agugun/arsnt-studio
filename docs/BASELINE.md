@@ -13,7 +13,7 @@ The starter adapter was based on ARSNT agugun/arsnt commit `9b791192310decf88d4c
 
 Before repository bootstrap, seven fixture tests and the compile check passed. S01 subsequently ran the tests and a native desktop smoke test on Ubuntu Wayland. Windows and WSLg compatibility remain unverified.
 
-S02 gates the board on schema 24 and ARSNT 1.1.0 database metadata. The board uses version-specific SQL. Prefer a supported read facade when one becomes available. The CLI inventory is a separate manual observation. Its compatibility checks run before launch, and Core opens the database again when the command starts. Workspace browsing is scoped to the study directory. [S02 verification](handover/S02.md)
+S02 gates the board on schema 24; for 1.2.0 the Core commands are gated on Core's contract (`arsnt contract --json`, revision 1), no longer on the 1.1.0 version string and `schema_by` metadata. The board uses version-specific SQL. Prefer a supported read facade when one becomes available. The CLI inventory is a separate manual observation. Its compatibility checks run before launch, and Core opens the database again when the command starts. Workspace browsing is scoped to the study directory. [S02 verification](handover/S02.md)
 
 S04 uses Core's `data show` for loaded readiness and `data check` for a separate observation of the raw inbox. Core 1.1.0 evaluates the inbox inside a transaction and rolls it back. [S04 verification](handover/S04.md)
 

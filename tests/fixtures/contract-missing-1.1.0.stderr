@@ -1,0 +1,4 @@
+usage: arsnt [-h] [--version] [--config CONFIG]
+             {init-db,backup,clean,samples,verify,doctor,workspace,setup,fluid,review,deck,run,runs,well,study,data,results,geo,res,import,scenario,hm}
+             ...
+arsnt: error: argument {init-db,backup,clean,samples,verify,doctor,workspace,setup,fluid,review,deck,run,runs,well,study,data,results,geo,res,import,scenario,hm}: invalid choice: 'contract' (choose from init-db, backup, clean, samples, verify, doctor, workspace, setup, fluid, review, deck, run, runs, well, study, data, results, geo, res, import, scenario, hm, hello)

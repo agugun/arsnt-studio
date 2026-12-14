@@ -16,31 +16,50 @@ from .collaboration import TASK_ORDER, read_reviews
 
 REVIEW_SEVERITIES = ('change', 'question', 'note')
 
-CORE_VERSION = '1.1.0'
+# What Studio relies on in ARSNT Core is declared by `arsnt contract --json` (agugun/arsnt#325): its contract
+# revision and database schema are checked, never the version string. arsnt_meta.schema_by is the release that last
+# migrated the schema (a release without a migration leaves it as it was), so it is shown, never compared.
+SUPPORTED_CONTRACTS = frozenset({1})
 SCHEMA_VERSION = 24
-# Objects that Core v1.1.0 checks in db.pending() before deciding whether to migrate.
-MIGRATION_MARKERS = frozenset({
-    'runs', 'studies', 'data_sources', 'data_files', 'data_deck', 'review_feedback',
-    'data_scal', 'init_reviews', 'hm_studies', 'hm_proposals', 'study_tasks_match',
-    'review_messages', 'model_proposals', 'review_sessions', 'review_previews',
-    'model_proposals_res', 'data_contacts_eqlnum', 'data_wells_kb', 'data_tops_md',
-    'well_events_inj_phase', 'swfn', 'scenarios', 'study_tasks_forecast', 'arsnt_meta',
-})
+CONTRACT_TIMEOUT = 10
 
 
 def check_schema(con):
     version = con.execute('PRAGMA user_version').fetchone()[0]
     if version != SCHEMA_VERSION:
-        raise ValueError(f'Unsupported ARSNT database schema {version}. Studio supports schema {SCHEMA_VERSION}.')
-    meta = con.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='arsnt_meta'").fetchone()
-    recorded_version = None
-    if meta:
-        row = con.execute("SELECT value FROM arsnt_meta WHERE key='schema_by'").fetchone()
-        if row:
-            recorded_version = row['value']
-    if recorded_version != CORE_VERSION:
-        raise ValueError(f'Unsupported ARSNT database version ({recorded_version or "unknown"}). '
-                         f'Studio supports databases recorded by ARSNT {CORE_VERSION}.')
+        raise ValueError(f'Unsupported ARSNT database schema {version}. Studio supports schema {SCHEMA_VERSION}. '
+                         'Run `arsnt contract` in the workspace for the recovery.')
+
+
+def parse_contract(stdout: str, returncode: int, connection: 'Connection', *, stderr: str = '') -> dict:
+    """Core's `arsnt contract --json` for this workspace: a supported contract and schema, the same database, and
+    a current one; otherwise Core's own recovery message. Exit 2 is a valid answer (the workspace needs attention)."""
+    try:
+        data = json.loads(stdout) if returncode in (0, 2) else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        if 'invalid choice' in stderr and 'contract' in stderr:
+            raise ValueError('The ARSNT CLI on PATH has no `arsnt contract` (ARSNT before 1.2.0). '
+                             'Studio needs ARSNT 1.2.0 or later.')
+        raise ValueError(f'Unable to read the ARSNT contract (exit {returncode}): '
+                         f'{(stderr or stdout).strip()[:300] or "no output"}')
+    contract, schema, ws = data.get('contract'), data.get('schema'), data.get('workspace')
+    core = data.get('arsnt') or 'unknown'
+    if type(contract) is not int or contract not in SUPPORTED_CONTRACTS:
+        raise ValueError(f'ARSNT {core} has contract {contract}; this Studio supports contract '
+                         f'{", ".join(map(str, sorted(SUPPORTED_CONTRACTS)))}. Install a matching Studio or ARSNT.')
+    if schema != SCHEMA_VERSION:
+        raise ValueError(f'ARSNT {core} uses database schema {schema}; this Studio reads schema {SCHEMA_VERSION}. '
+                         'Install a matching Studio or ARSNT.')
+    if not isinstance(ws, dict) or not isinstance(ws.get('state'), str):
+        raise ValueError('ARSNT did not report this workspace in its contract.')
+    database = ws.get('database')
+    if not isinstance(database, str) or Path(database).expanduser().resolve() != connection.database:
+        raise ValueError('ARSNT read a different database than Studio. Reopen the configuration.')
+    if ws['state'] != 'current' or returncode != 0:
+        raise ValueError(ws.get('message') or f'The ARSNT workspace database is {ws["state"]}.')
+    return data
 
 
 @dataclass(frozen=True)
@@ -118,8 +137,8 @@ class Connection:
             args.extend(['--comment', clean_comment])
         return args
 
-    def review_workbench_args(self, kind: str, version_id: int, *,
-                              no_open: bool = False, port: int | None = None) -> list[str]:
+    def review_workbench_args(self, kind: str, version_id: int, *, no_open: bool = False,
+                              port: int | None = None, json_line: bool = False) -> list[str]:
         if kind not in MODEL_KINDS:
             raise ValueError(f'Unsupported model kind: {kind}')
         if type(version_id) is not int or version_id <= 0:
@@ -131,6 +150,8 @@ class Connection:
             args.extend(['--port', str(port)])
         if no_open:
             args.append('--no-open')
+        if json_line:
+            args.append('--json')
         return args
 
     def resinsight_args(self, *, study: str | None = None, run_id: int | None = None,
@@ -138,7 +159,7 @@ class Connection:
         chosen = sum(x is not None for x in (study, run_id, deck_id, geo_version_id))
         if chosen != 1:
             raise ValueError('Specify exactly one ResInsight target (study, run_id, deck_id, or geo_version_id).')
-        args = ['--config', str(self.config), 'results', 'open']
+        args = ['--config', str(self.config), 'results', 'open', '--json']
         if study is not None:
             if not study or study.startswith('-'):
                 raise ValueError('Unsupported study name for ResInsight launch.')
@@ -193,6 +214,7 @@ def rows(con, sql, args=()):
 class StudyReader:
     def __init__(self, connection: Connection):
         self.connection = connection
+        self.contract: dict | None = None     # Core's last `arsnt contract --json`, from _verified_cli
 
     def list_studies(self):
         with readonly(self.connection.database) as con:
@@ -244,24 +266,17 @@ class StudyReader:
         if executable is None:
             raise ValueError('ARSNT CLI was not found on PATH.')
         executable = os.path.abspath(executable)
-        try:
-            result = subprocess.run([executable, '--version'], cwd=self.connection.working_dir,
-                                    capture_output=True, text=True, timeout=2, check=True)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise ValueError('Unable to check the installed ARSNT CLI version.') from exc
-        version = result.stdout.strip()
-        if version not in {f'arsnt {CORE_VERSION}', f'arsnt {CORE_VERSION} (release v{CORE_VERSION})'}:
-            raise ValueError(f'Unsupported ARSNT CLI ({version or "unknown"}). '
-                             f'Studio supports the ARSNT {CORE_VERSION} release.')
-
         if Connection.load(self.connection.config) != self.connection:
             raise ValueError('Workspace storage paths changed. Reopen the configuration before running ARSNT CLI.')
+        try:   # read only in Core: it never creates, upgrades or write-locks the database
+            result = subprocess.run([executable, '--config', str(self.connection.config), 'contract', '--json'],
+                                    cwd=self.connection.working_dir, capture_output=True, text=True,
+                                    timeout=CONTRACT_TIMEOUT)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError('Unable to check the installed ARSNT CLI.') from exc
+        self.contract = parse_contract(result.stdout, result.returncode, self.connection, stderr=result.stderr)
         with readonly(self.connection.database) as con:
             check_schema(con)
-            missing = MIGRATION_MARKERS - {row['name'] for row in con.execute('SELECT name FROM sqlite_schema')}
-            if missing:
-                raise ValueError('ARSNT database has pending migrations or is incomplete. '
-                                 'Studio cannot run ARSNT CLI against this workspace.')
         return executable
 
     def inventory_command(self, study: str, *, raw_inbox: bool = False) -> tuple[str, list[str]]:
@@ -296,7 +311,7 @@ class StudyReader:
                                  no_open: bool = True, port: int = 0) -> tuple[str, list[str]]:
         executable = self._verified_cli()
         return executable, self.connection.review_workbench_args(
-            kind, version_id, no_open=no_open, port=port,
+            kind, version_id, no_open=no_open, port=port, json_line=True,
         )
 
     def resinsight_command(self, *, study: str | None = None, run_id: int | None = None,
@@ -329,6 +344,17 @@ def study_folder(connection: Connection, value: str) -> Path:
     if not path.is_dir() or not path.is_relative_to(root):
         raise ValueError('Study folder is not within the configured studies directory.')
     return path
+
+
+def parse_resinsight(stdout: str, returncode: int) -> tuple[bool, str]:
+    """`results open --json`: (opened, what Core said). Exit 2 with ok false is Core's answer, not a failure to run."""
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and isinstance(data.get('ok'), bool) and isinstance(data.get('spoken_summary'), str):
+        return data['ok'] and returncode == 0, data['spoken_summary']
+    return False, stdout.strip() or f'ARSNT exited with {returncode}.'
 
 
 def parse_inventory(stdout: str, returncode: int, *, raw_inbox: bool = False) -> dict:

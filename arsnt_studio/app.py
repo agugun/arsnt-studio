@@ -20,7 +20,7 @@ from .ai_dispatch import (
     detect_clients, find_existing_tmux_pane, send_prompt_to_tmux_pane,
 )
 from .artifacts import MODEL_KINDS, inspect_artifact
-from .backend import Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory
+from .backend import Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory, parse_resinsight
 from .collaboration import continuation_prompt, task_handover_prompt
 from .theme import apply_theme, make_icon, status_colors
 from .workbench import NativeQCWorkbench, run_interactive_decision
@@ -2112,8 +2112,10 @@ class Studio(QMainWindow):
             return
         stdout = bytes(process.readAllStandardOutput()).decode('utf-8', errors='replace').strip()
         stderr = bytes(process.readAllStandardError()).decode('utf-8', errors='replace').strip()
-        detail = stdout or stderr or f'ARSNT exited with {code}.'
-        if status != QProcess.NormalExit or code != 0:
+        opened, detail = parse_resinsight(stdout, code)
+        if not opened and not stdout:
+            detail = stderr or detail
+        if status != QProcess.NormalExit or not opened:
             self._log_info(f'ResInsight ({desc}) failed: {detail}')
             self.statusBar().showMessage(f'ResInsight could not open {desc}')
             QMessageBox.warning(self, 'ResInsight not opened', detail)

@@ -30,31 +30,41 @@ from arsnt_studio.workbench import (
 
 
 def test_url_extraction_and_token_redaction():
-    banner = (
-        'Geo review workbench for geo version 7:\n'
-        '  http://127.0.0.1:41234/?version_id=7#token=abc123_XYZ-9\n'
-        'Keep it to yourself.'
-    )
+    link = 'http://127.0.0.1:41234/?version_id=7#token=abc123_XYZ-9'
+    banner = json.dumps({'url': link, 'port': 41234, 'kind': 'geo', 'version_id': 7, 'can_decide': True}) + '\r\n'
     url = extract_workbench_url(banner)
-    assert url == 'http://127.0.0.1:41234/?version_id=7#token=abc123_XYZ-9'
+    assert url == link
     assert 'abc123_XYZ-9' not in redact_token(banner)
     assert '#token=<redacted>' in redact_token(banner)
+
+
+@pytest.mark.parametrize('text', [
+    # the prose banner of `review open` without --json: no longer scraped (agugun/arsnt#325)
+    'Geo review workbench for geo version 7:\n  http://127.0.0.1:41234/?version_id=7#token=abc\n',
+    '{"url": "http://127.0.0.1:41234/?version_id=7#tok',               # a line still arriving
+    '{"url": "http://example.com:41234/?version_id=7#token=abc"}\n',   # not loopback
+    '{"url": "http://127.0.0.1:41234/?version_id=7#token=abc&x=1"}\n', # more than a workbench link
+    '["http://127.0.0.1:41234/?version_id=7#token=abc"]\n',
+])
+def test_url_extraction_takes_only_a_whole_json_workbench_link(text):
+    assert extract_workbench_url(text) is None
 
 
 def test_review_workbench_args_validation(workspace):
     conn = Connection.load(workspace.config)
     args = conn.review_workbench_args('geo', 7, no_open=True, port=0)
     assert args == ['--config', str(conn.config), 'review', 'open', 'geo', '7', '--port', '0', '--no-open']
+    assert conn.review_workbench_args('geo', 7, no_open=True, port=0, json_line=True)[-1] == '--json'
     with pytest.raises(ValueError, match='Port'):
         conn.review_workbench_args('geo', 7, port=70000)
 
 
 def test_resinsight_args_validation(workspace):
     conn = Connection.load(workspace.config)
-    assert conn.resinsight_args(study='SPE1') == ['--config', str(conn.config), 'results', 'open', '--study', 'SPE1']
-    assert conn.resinsight_args(run_id=3) == ['--config', str(conn.config), 'results', 'open', '--run', '3']
-    assert conn.resinsight_args(deck_id=5) == ['--config', str(conn.config), 'results', 'open', '--deck', '5', '--init']
-    assert conn.resinsight_args(geo_version_id=2) == ['--config', str(conn.config), 'results', 'open', '--geo', '2']
+    assert conn.resinsight_args(study='SPE1') == ['--config', str(conn.config), 'results', 'open', '--json', '--study', 'SPE1']
+    assert conn.resinsight_args(run_id=3) == ['--config', str(conn.config), 'results', 'open', '--json', '--run', '3']
+    assert conn.resinsight_args(deck_id=5) == ['--config', str(conn.config), 'results', 'open', '--json', '--deck', '5', '--init']
+    assert conn.resinsight_args(geo_version_id=2) == ['--config', str(conn.config), 'results', 'open', '--json', '--geo', '2']
     with pytest.raises(ValueError, match='exactly one'):
         conn.resinsight_args()
     with pytest.raises(ValueError, match='exactly one'):
@@ -178,8 +188,8 @@ def test_workbench_server_starts_with_pty_and_stops(qtbot, tmp_path):
     script = (
         'import sys, time\n'
         'assert sys.stdin.isatty(), "expected tty for can_decide"\n'
-        'print("Geo review workbench for geo version 5:", flush=True)\n'
-        'print("  http://127.0.0.1:49876/?version_id=5#token=secretTok_42", flush=True)\n'
+        'print(\'{"url": "http://127.0.0.1:49876/?version_id=5#token=secretTok_42", "port": 49876, \'\n'
+        '      \'"kind": "geo", "version_id": 5, "can_decide": true}\', flush=True)\n'
         'time.sleep(30)\n'
     )
     server = WorkbenchServer()

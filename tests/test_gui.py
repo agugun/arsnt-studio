@@ -512,8 +512,8 @@ def test_embedded_qc_workbench_and_approval_flow(qtbot, collaboration_workspace,
     fake_server_script = (
         'import sys, time\n'
         'assert sys.stdin.isatty()\n'
-        'print("Fluid review workbench for fluid version 102:", flush=True)\n'
-        'print("  http://127.0.0.1:45555/?version_id=102#token=tok_abc", flush=True)\n'
+        'print(\'{"url": "http://127.0.0.1:45555/?version_id=102#token=tok_abc", "port": 45555, \'\n'
+        '      \'"kind": "fluid", "version_id": 102, "can_decide": true}\', flush=True)\n'
         'time.sleep(30)\n'
     )
     monkeypatch.setattr(
@@ -555,7 +555,8 @@ def test_resinsight_handoff_for_initial_state_and_run_results(qtbot, collaborati
 
     def fake_resinsight(**kw):
         calls.append(kw)
-        return sys.executable, ['-c', 'print("Opening case in ResInsight: CASE.EGRID")']
+        return sys.executable, ['-c', 'print(\'{"ok": true, "pid": 1, "spoken_summary": "Opening case in '
+                                      'ResInsight: CASE.EGRID"}\')']
 
     monkeypatch.setattr(window.reader, 'resinsight_command', fake_resinsight)
 

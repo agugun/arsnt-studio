@@ -12,18 +12,18 @@ Development preview 0.1.0.dev0. This supersedes the ResInsight-fork plan. Studio
 - View Core-linked model QC reports, decks, study reports and runs on the **Artifacts** tab. The catalog shows missing files and stale workflow references. Select an artifact and confirm before opening it in the default application.
 - Preview and copy a continuation prompt for a configured ARSNT client. The prompt contains recorded identifiers and task states. Review comments, request messages and workspace paths stay in Studio.
 
-The database reader opens SQLite in `mode=ro`, applies `query_only`, and takes a read transaction. Studio supports schema 24 with ARSNT 1.1.0 recorded in the database metadata. Before launching either manual data check, Studio verifies the installed CLI release, workspace paths and migration markers. The raw inbox check uses Core's `data check` command, which may hold a write lock while it evaluates the inbox and rolls back its temporary database changes.
+The database reader opens SQLite in `mode=ro`, applies `query_only`, and takes a read transaction. Studio reads schema 24. Before running any Core command, Studio checks the workspace paths and asks Core for its contract (`arsnt contract --json`, read only): a supported contract revision, schema 24, the same database, and a current one. Otherwise it stops and shows Core's recovery message. The database's `schema_by` metadata is shown by Core, never compared. The raw inbox check uses Core's `data check` command, which may hold a write lock while it evaluates the inbox and rolls back its temporary database changes.
 
-The database adapter has been exercised with ARSNT 1.1.0 on disposable SPE1 and SPE9 workspaces. See the [compatibility and distribution review](docs/COMPATIBILITY.md) for tested versions and release scope.
+The database adapter has been exercised with ARSNT 1.1.0 on disposable SPE1 and SPE9 workspaces, and the contract check with an ARSNT 1.2.0 development checkout on SPE1. Studio's Core commands need ARSNT 1.2.0 or later. See the [compatibility and distribution review](docs/COMPATIBILITY.md) for tested versions and release scope.
 
 ## First run on Ubuntu / WSL2
 
 Use the same Linux environment in which ARSNT is installed. On Windows, use WSLg for the first desktop test, rather than native Windows access to the Linux database. Do not edit a live SQLite database over a cross-OS network path.
 
-Check the installed Core release before opening a workspace.
+Check the installed Core and the workspace before opening it. Studio needs contract 1 and a `current` database.
 
 ```bash
-arsnt --version
+arsnt --config /path/to/arsnt.toml contract
 ```
 
 For a trial, use a disposable ARSNT workspace. In that workspace, `arsnt samples fetch --for spe1` fetches the public sample when needed and `arsnt study init StudioSPE1 --sample spe1` creates a study.

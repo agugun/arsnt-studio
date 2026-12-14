@@ -1,13 +1,27 @@
 # Read-only preview compatibility
 
-Studio and ARSNT Core have separate versions. This matrix records the scope verified for Studio 0.1.0.dev0.
+Studio and ARSNT Core have separate versions. This matrix records the scope verified for Studio 0.1.0.dev0, and the Core–Studio contract adopted for 1.2.0.
+
+## Core–Studio pairs
+
+| Studio | Core | Result |
+| --- | --- | --- |
+| 1.2.0.dev0 (`feature/2-core-contract`) | ARSNT Core `main` at `42a9cda` (the merge of agugun/arsnt#330; reports `arsnt 1.1.1 (main, 2 commits after v1.1.1, 42a9cda)`), contract 1, schema 24 | Supported. Disposable SPE1 workspace: board, requests, feedback and both inventories match the CLI, and the database is unchanged (`tests/test_spe1_integration.py`). |
+| 1.2.0.dev0 | Same Core, workspace with `schema_by = '1.1.0'` (upgraded without a migration) | Supported. |
+| 1.2.0.dev0 | Same Core, database at schema 25 (from a newer Core) | Refused before any command with Core's recovery; database unchanged. |
+| 1.2.0.dev0 | Same Core, pending migration (captured `contract-1-upgrade.json`) | Refused with Core's recovery (`arsnt study list` upgrades after a backup); database unchanged. |
+| 1.2.0.dev0 | ARSNT 1.1.0 package (`/usr/bin/arsnt`) | Refused: no `arsnt contract`, needs 1.2.0 or later. Database unchanged. |
+| 0.1.0.dev0 | ARSNT 1.1.0 only | The earlier pin on `--version` and `schema_by = '1.1.0'`, which rejected every 1.1.1 install. |
+
+SPE9, the released 1.2.0 packages and an upgraded real workspace are still to be run for agugun/arsnt#323.
+
 
 | Component | Verified scope |
 | --- | --- |
 | Native desktop | Ubuntu 26.04.1 LTS x86-64, GNOME Wayland, CPython 3.12.13 and PySide6 6.12.1. Tested with public SPE1 and SPE9. |
 | Automated Qt suite | Linux offscreen CI on Python 3.11 and 3.12. Native Windows, macOS, WSLg and other desktop sessions are unverified. |
-| ARSNT Core | 1.1.0 release, commit `215df661ded4fd048a40a24331542bb1048c085e`, SQLite schema 24 and database metadata `schema_by = '1.1.0'`. Studio rejects other schema and metadata values. |
-| Optional Core CLI actions | `arsnt 1.1.0` package or clean `v1.1.0` release-tag CLI on PATH. Studio checks paths and migration markers before starting `data show` or `data check`. |
+| ARSNT Core | The Core–Studio contract, `arsnt contract --json` (agugun/arsnt#325): contract revision 1 and SQLite schema 24. Studio checks them, not the version string, and doesn't compare `schema_by` (the release that last migrated the schema). |
+| Core CLI actions | ARSNT 1.2.0 or later on PATH. Studio checks the workspace paths, then Core's contract for the workspace: same database, state `current`. Other states stop with Core's recovery message. ARSNT 1.1.x has no `arsnt contract` and is refused. |
 | SQLite runtimes | Studio used Python SQLite 3.50.4 for its read-only board. The installed Core CLI used SQLite 3.54.1 for its commands. |
 | Package format | Python source distribution and pure-Python wheel. PySide6, ARSNT Core and other programs are supplied separately. |
 
