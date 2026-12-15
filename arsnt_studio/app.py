@@ -30,7 +30,7 @@ from .theme import apply_theme, make_icon, status_colors
 from . import overview as ov
 from .graph_view import WorkflowGraphPage
 from . import review_decision as rd
-from .workbench import NativeQCWorkbench, run_interactive_decision
+from .workbench import NativeQCWorkbench, nothing_recorded, run_interactive_decision
 
 
 def make_table(headers):
@@ -2439,6 +2439,7 @@ class Studio(QMainWindow):
             f"Target: {pending['review']} · {pending['kind']} {pending['name']}"
             + (f" v{pending['version']}" if pending['version'] is not None else '')
             + f" (Core ID {pending['core_id']})\n\n"
+            f"Decides on: {rd.shown_text(before)}\n\n"
             f"Type '{confirm_word}' below to record this human decision directly through ARSNT Core, "
             'or copy the verified CLI command to run in your terminal.'
         )
@@ -2520,6 +2521,13 @@ class Studio(QMainWindow):
                     dialog.reject()
                     self.refresh()
                     return
+                try:                        # built again, with Core's contract read now: Core may be upgraded
+                    text = self.reader.review_decision_shell_command(
+                        pending['review'], pending['kind'], pending['core_id'], action,
+                        comment=comment_edit.text(), shown=rd.shown(before), fresh=True)
+                except Exception as exc:
+                    QMessageBox.warning(self, 'Not copied', f'Nothing was copied: {exc}')
+                    return
                 QApplication.clipboard().setText(text)
                 self._log_info(f'Copied human review command: {text}')
                 dialog.accept()
@@ -2575,10 +2583,16 @@ class Studio(QMainWindow):
             QMessageBox.warning(self, 'Review decision failed', str(exc))
             self._log_info(f'Review decision failed: {exc}')
             return False
-        if not ok:          # Core refused (or failed): say why, show the board as it is now, never retry (#71)
-            QMessageBox.warning(self, 'Review decision not recorded', f'{output}\n\nThe board is refreshed: look at '
-                                'the target again before deciding.')
-            self._log_info(f'Review decision not recorded: {output}')
+        if not ok:          # say why, show the board as it is now, never retry (#71)
+            if nothing_recorded(output):                        # Core's own answer: nothing was recorded
+                QMessageBox.warning(self, 'Review decision not recorded', f'{output}\n\nThe board is refreshed: '
+                                    'look at the target again before deciding.')
+                self._log_info(f'Review decision not recorded: {output}')
+            else:           # a timeout or a crash after the word was sent: Core may have recorded it (#71 review)
+                QMessageBox.warning(self, 'Review decision: outcome unknown',
+                                    f'Studio could not tell whether Core recorded the decision:\n{output}\n\n'
+                                    "The board is refreshed: check the target's status before deciding again.")
+                self._log_info(f'Review decision outcome unknown: {output}')
             self.refresh()
             return None
         self._log_info(f'Decision recorded: {output}')

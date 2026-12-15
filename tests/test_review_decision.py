@@ -743,10 +743,12 @@ def test_the_reviews_page_passes_the_report_and_submission_shown(window, monkeyp
     assert window.shown_calls[-1] == {'qc_report': 1, 'submitted': '2026-12-15 10:00:00.000000'}
     deck = next(r for r in window.pending_review_rows if r['review'] == 'Initial state')
     select_pending(window, deck['core_id'])
-    shown = rd.shown(window.review_eligibility())
+    import hashlib
+    from arsnt_studio.collaboration import init_view_file
+    raw = init_view_file(window.connection.file_store, {'id': deck['core_id'], 'name': deck['name']}).read_bytes()
     assert window.execute_review_decision('Initial state', 'deck', deck['core_id'], 'accept-init',
                                           confirm_word='accept') is True
-    assert window.shown_calls[-1] == shown and len(shown['view_sha256']) == 64
+    assert window.shown_calls[-1] == {'view_sha256': hashlib.sha256(raw).hexdigest()}   # as Core hashes the file
     assert len(calls) == 2
 
 
@@ -788,3 +790,54 @@ def test_the_copied_command_carries_what_the_dialog_showed(qtbot, window):
     drive_dialog(qtbot, window, button='Copy terminal command')
     assert QApplication.clipboard().text().endswith(
         "review approve fluid 102 --qc-report 1 --submitted '2026-12-15 10:00:00.000000'")
+
+
+
+def test_the_dialog_names_what_it_decides_on(qtbot, window, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QLabel
+    texts = []
+
+    def grab():
+        dialog = QApplication.activeModalWidget()
+        if dialog is None:
+            QTimer.singleShot(20, grab)
+            return
+        texts.extend(label.text() for label in dialog.findChildren(QLabel))
+        dialog.reject()
+    select_pending(window, 102)
+    QTimer.singleShot(20, grab)
+    window.open_decision_dialog(reject=False)
+    assert any('Decides on: QC report file 1, submitted 2026-12-15 10:00:00.000000 UTC' in t for t in texts)
+
+
+def test_copy_rebuilds_the_command_with_cores_contract_now(qtbot, window, monkeypatch):
+    from pathlib import Path
+    from PySide6.QtWidgets import QApplication
+    fixtures = Path(__file__).parent / 'fixtures'
+    window.reader.contract = json.loads((fixtures / 'contract-1-current.json').read_text())   # read before #339
+    upgraded = json.loads((fixtures / 'contract-1-decision-shown.json').read_text())
+    monkeypatch.setattr(window.reader, '_verified_cli', lambda: setattr(window.reader, 'contract', upgraded))
+    QApplication.clipboard().setText('untouched')
+    select_pending(window, 102)
+    drive_dialog(qtbot, window, button='Copy terminal command')
+    assert "--qc-report 1 --submitted '2026-12-15 10:00:00.000000'" in QApplication.clipboard().text()
+
+
+@pytest.mark.parametrize('script, title', [
+    ('import sys; print("fluid v2 was resubmitted since you were shown it; nothing was recorded."); sys.exit(1)',
+     'Review decision not recorded'),                              # Core refused before asking
+    ('import sys; print("fluid SPE1_Oil v2 (id 102) is already approved; nothing to do."); sys.exit(1)',
+     'Review decision not recorded'),                              # before asking, in other words
+    ('import sys; input("Type \'approve\' to confirm: "); sys.exit(1)', 'Review decision: outcome unknown'),
+    ('import sys; input("Type \'approve\' to confirm: "); raise RuntimeError("database is locked")',
+     'Review decision: outcome unknown'),                          # a crash after the word: may have been recorded
+])
+def test_a_refusal_is_told_from_an_unknown_outcome(window, monkeypatch, script, title):
+    seen = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda _p, t, text, *a: seen.append(t) or QMessageBox.Ok)
+    monkeypatch.setattr(window.reader, 'review_decision_command',
+                        lambda *a, **k: (sys.executable, ['-c', script]))
+    select_pending(window, 102)
+    assert window.execute_review_decision('Model QC', 'fluid', 102, 'approve', confirm_word='approve') is None
+    assert seen == [title]

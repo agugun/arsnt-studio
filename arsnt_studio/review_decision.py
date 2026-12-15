@@ -13,9 +13,12 @@ newer qc_ready or approved version of the same model (approval only: rejecting a
 
 Before recording, the caller reads the study again and asks `changed` whether anything the engineer saw moved,
 the evidence included (the QC report's ID and hash, the initialisation view's hash). Between that last read and Core's
-write a change can still slip in; Core closes it (agugun/arsnt#336) by checking, in the transaction that records the
-decision, what the caller says it showed: the terminal the report it printed, Studio's workbench the report and
-submission its decision bar showed (#69).
+write a change can still slip in. For a model version Core closes it (agugun/arsnt#336, #339) by checking, in the
+transaction that records the decision, what the caller says it showed: the terminal the report and submission it
+printed or was given (--qc-report, --submitted: the Reviews page, #71), Studio's workbench those its decision bar
+showed (#69). For a deck's initial state Core compares the view's digest (--view-sha256) before its write
+transaction, not inside it, and its run gate doesn't yet check the view is still the one accepted
+(agugun/arsnt#341).
 """
 from __future__ import annotations
 
@@ -149,3 +152,13 @@ def shown(e: Eligibility) -> dict:
         return {k: v for k, v in (('qc_report', report), ('submitted', submitted)) if v not in (None, '')}
     view = (tuple(e.evidence) + (None,))[0]
     return {'view_sha256': view} if view else {}
+
+
+def shown_text(e: Eligibility) -> str:
+    """What the decision is bound to, in words, for the engineer to see before confirming (#71 review)."""
+    v = shown(e)
+    if 'view_sha256' in v:
+        return f"initialisation view {v['view_sha256'][:12]}… (sha256)"
+    if v:
+        return (f"QC report file {v.get('qc_report', '?')}, submitted {v.get('submitted', '(time unknown)')} UTC")
+    return 'what Core holds when it asks (no report or submission recorded)'

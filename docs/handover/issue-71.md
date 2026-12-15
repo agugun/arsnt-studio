@@ -25,6 +25,27 @@ again where Core records, if it changed.
 - **When Core refuses**, Studio shows Core's message, refreshes the board and closes the dialog. It never retries.
   `execute_review_decision` returns None, as for its own recheck.
 
+## After the independent review (Codex, PR #72)
+
+Codex's review and the triage are posted on the pull request.
+- **The dialog names what it decides on** (finding 1): the QC report file and submission time, or the view's digest
+  (`rd.shown_text`). The board can refresh between looking and opening the dialog; now the engineer sees what the
+  decision is bound to.
+- **No hidden-terminal decision through a Core that can't be told** (finding 2). If the dialog has something to pass
+  and the contract doesn't declare it, `review_decision_command` refuses: update Core, or copy the command. In a
+  terminal the engineer sees Core's output before typing the word. A target with nothing shown is unchanged.
+- **Copy reads Core's contract again** (finding 3): the copied command is rebuilt on copy (`fresh=True`), so a Core
+  upgraded while Studio runs gets the options.
+- **A refusal is told from an unknown outcome** (finding 7). Core's answer counts as "not recorded" only when Core
+  refused before asking for the word, said "nothing was recorded", or printed "Cancelled."
+  (`workbench.nothing_recorded`). A timeout, a crash or a killed process after the word says Studio can't tell, and
+  asks the engineer to check the refreshed board.
+- **The docstring** (finding 5) no longer claims Core checks a deck's view inside its write transaction: it compares
+  before, and the run gate is agugun/arsnt#341.
+- **Declined:** finding 4 (a copied command whose config is repointed: the engineer runs it, and Core prints the
+  target first) and finding 6 (Core doesn't refuse approving a superseded version: a Core rule question, not this
+  issue).
+
 ## Done when
 
 - [x] The board reads `qc_ready_at`, and Studio's recheck catches a resubmission with the same report during
@@ -41,14 +62,19 @@ again where Core records, if it changed.
 
 ## Checks
 
-- **Suite:** 273 passed, 8 skipped.
+- **Suite:** 281 passed, 8 skipped (after the review's fixes).
 - **Each fix removed in turn, and a test fails every time:** the board missing the submission, `shown` dropping the
   submission, the decision passing nothing, the copied command passing nothing, options used though not declared,
-  an empty value passed, and a refusal not refreshing the board.
+  an empty value passed, and a refusal not refreshing the board. After the review: a Core without the options still
+  given a hidden decision, the copy using a cached contract or the preview, the dialog not naming the target, an
+  unknown outcome called a refusal, a refusal before the prompt not marked, a traceback trusted.
 - **Live, against real Core on a scratch copy of the SPE9 workspace** (fluid SPE9_Oil v2, version ID 3):
   - The open change comment #3 was answered as the fluid modeler, so v2 was eligible.
   - Studio built `review approve fluid 3 --qc-report 23 --submitted 2026-12-14 13:05:51`, the options taken from
-    Core's real contract.
+    Core's real contract. The dialog named "QC report file 23, submitted 2026-12-14 13:05:51 UTC".
+  - Positive control: with the submission unchanged, Core's command reached its confirmation prompt; the terminal
+    answered "no" and Core said "Cancelled." (exit 0). A change after Core's prompt wasn't tried live: that would mean
+    confirming as the reviewer; Core's tests cover it.
   - The fluid modeler took v2 back to draft and resubmitted it with the same report. Core stamped
     `2026-12-15 06:35:00.786420`.
   - Studio's recheck refused the decision.

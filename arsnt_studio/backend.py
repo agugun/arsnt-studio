@@ -399,10 +399,17 @@ class StudyReader:
 
     def review_decision_command(self, review_type: str, kind: str, target_id: int, action: str, *,
                                 comment: str | None = None, shown: dict | None = None) -> tuple[str, list[str]]:
+        """The command Studio runs for the engineer, typing the word into a hidden terminal: it must carry what the
+        engineer was shown, or Core would confirm whatever it reads then. A Core that can't be told (before
+        agugun/arsnt#339) gets no decision from here; the copied command still works (#71 review)."""
         executable = self._verified_cli()            # reads Core's contract, so the options are checked against it
+        declared_shown = self._declared_shown(review_type, action, shown)
+        if shown and set(declared_shown) != {k for k, v in shown.items() if v not in (None, '')}:
+            raise ValueError('This ARSNT Core can\'t be told what you were shown, so Studio records no decision '
+                             'through it: update ARSNT Core (agugun/arsnt#339), or copy the command and run it in '
+                             'your terminal, where Core shows what it decides on before you type.')
         return executable, self.connection.review_decision_args(
-            review_type, kind, target_id, action, comment=comment,
-            shown=self._declared_shown(review_type, action, shown),
+            review_type, kind, target_id, action, comment=comment, shown=declared_shown,
         )
 
     def review_workbench_command(self, kind: str, version_id: int, *,
@@ -424,8 +431,11 @@ class StudyReader:
         return executable, self.connection.workflow_action_args(study, task, action)
 
     def review_decision_shell_command(self, review_type: str, kind: str, target_id: int, action: str, *,
-                                      comment: str | None = None, shown: dict | None = None) -> str:
-        if shown and self.contract is None:          # once: the copied command carries only declared options
+                                      comment: str | None = None, shown: dict | None = None,
+                                      fresh: bool = False) -> str:
+        """The command to copy. fresh: read Core's contract again first (when copying: Core may have been upgraded
+        since it was last read); otherwise only when it was never read (the preview, typed into)."""
+        if shown and (fresh or self.contract is None):   # the command carries only declared options
             try:
                 self._verified_cli()
             except ValueError:                       # no Core to ask here: the command as before, without them
