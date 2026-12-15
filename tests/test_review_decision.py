@@ -845,25 +845,29 @@ def test_a_refusal_is_told_from_an_unknown_outcome(window, monkeypatch, script, 
 
 # ---------------------------------------------------------------- #73: a deck whose acceptance is no longer its own
 
-def core_answers(window, monkeypatch, decks, *, contract='contract-1-review-list.json', returncode=0):
+REMADE = 'its initialisation view was made again, with other results'      # Core's reason (init_review.REMADE)
+
+
+def core_answers(window, monkeypatch, decks, *, contract='contract-1-review-list.json', returncode=0, answer=None):
     """Core's `arsnt contract --json` (captured, agugun/arsnt#347) and its `review list --json`, as a fake."""
     import subprocess
 
     from arsnt_studio import backend
     from tests.test_backend import core_contract
-    state = {'decks': decks, 'returncode': returncode, 'calls': []}
-    answer = core_contract(window.ws, contract)
+    state = {'decks': decks, 'returncode': returncode, 'answer': answer, 'calls': []}
+    contract_answer = core_contract(window.ws, contract)
     monkeypatch.setattr(backend.shutil, 'which', lambda _: '/test/arsnt')
 
     def run(command, **kwargs):
         state['calls'].append(command[3:])
         if command[3:5] == ['review', 'list']:
-            return subprocess.CompletedProcess(command, state['returncode'], stdout=json.dumps(
-                {'versions': [], 'decks': state['decks']}), stderr='database is locked' if state['returncode'] else '')
-        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(answer), stderr='')
+            out = state['answer'] if state['answer'] is not None else {'versions': [], 'decks': state['decks']}
+            return subprocess.CompletedProcess(command, state['returncode'], stdout=json.dumps(out),
+                                               stderr='database is locked' if state['returncode'] else '')
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(contract_answer), stderr='')
     monkeypatch.setattr(backend.subprocess, 'run', run)
-    window.reader.contract = None
-    window.reader._waiting = None
+    window.reader.contract = window.reader._executable = None
+    window.reader._waiting = window.reader._waiting_failed = None
     return state
 
 
@@ -871,11 +875,20 @@ def lists(state):
     return sum(c[:2] == ['review', 'list'] for c in state['calls'])
 
 
-AGAIN = {'id': 12, 'name': 'SPE1', 'created_at': '', 'since': rd.REMADE, 'was': 'tester'}
-CHANGED = {**AGAIN, 'since': 'its deck file changed'}
+def later(monkeypatch, seconds):
+    from arsnt_studio import backend
+    now = backend.time.monotonic() + seconds
+    monkeypatch.setattr(backend.time, 'monotonic', lambda: now)
+
+
+AGAIN = {'id': 12, 'name': 'SPE1', 'created_at': '', 'since': REMADE, 'was': 'tester'}
+REFUSED = {**AGAIN, 'since': 'its deck file changed', 'decidable': False,
+           'next': 'make its initialisation view again (arsnt deck init 12), then look at it and accept it '
+                   '(arsnt review accept-init 12)'}
 
 
 def test_a_deck_accepted_no_longer_its_own_waits_again_and_can_be_decided(window, monkeypatch):
+    from arsnt_studio import graph as gm
     from arsnt_studio.overview import attention
     core = core_answers(window, monkeypatch, [AGAIN, {**AGAIN, 'id': 99, 'name': 'OTHER'},
                                               {'id': 10, 'name': 'SPE1', 'created_at': '', 'since': None,
@@ -884,18 +897,35 @@ def test_a_deck_accepted_no_longer_its_own_waits_again_and_can_be_decided(window
     ids = [(r['core_id'], r['state']) for r in window.pending_review_rows if r['review'] == rd.DECK]
     assert (12, 'Waiting again') in ids and (10, 'Awaiting decision') in ids and 99 not in [i for i, _ in ids]
     e = window.review_eligibility()
-    assert e.approve and e.reject and e.status == f'waiting again: since its acceptance, {rd.REMADE}'
-    assert any(f'deck #12 (SPE1) is waiting for your decision again: accepted by tester, but since then {rd.REMADE}; '
-               'look at its view and accept it again (`arsnt review accept-init 12`)' in line.text
+    assert e.approve and e.reject and e.status == f'waiting again: since its acceptance, {REMADE}'
+    assert any(f'deck #12 (SPE1) is waiting for your decision again: accepted by tester, but since then {REMADE}; '
+               "look at its view and accept it again (`arsnt review accept-init 12`); if Core says the view isn't "
+               "the deck's, make it again first (`arsnt deck init 12`)" in line.text
                for line in attention(window.current))
-    from arsnt_studio import graph as gm
     links = gm.details(window.current, gm.build(window.current), 'deck')
-    assert any(line.text == f'Review the initial state of deck #12 (SPE1) again: {rd.REMADE}' for line in links)
+    assert any(line.text == f'Review the initial state of deck #12 (SPE1) again: {REMADE}' for line in links)
     before = lists(core)
     calls = recorder(window, monkeypatch)
     assert window.execute_review_decision(rd.DECK, 'deck', 12, 'accept-init', confirm_word='accept') is True
     assert calls == [(rd.DECK, 'deck', 12, 'accept-init')] and len(window.shown_calls[-1]['view_sha256']) == 64
     assert lists(core) > before                                          # the recheck asked Core afresh
+
+
+def test_a_deck_core_says_it_refuses_shows_cores_next_step_and_gets_no_decision(window, monkeypatch):
+    """Core says whether a decision can be recorded now, and what to do (agugun/arsnt#349)."""
+    from arsnt_studio.overview import attention
+    core_answers(window, monkeypatch, [REFUSED])
+    calls = recorder(window, monkeypatch)
+    select_pending(window, 12)
+    e = window.review_eligibility()
+    assert not e.approve and not e.reject
+    assert e.blockers == [f"Deck #12: {REFUSED['next']}."]
+    assert any(f"since then its deck file changed; {REFUSED['next']}" in line.text for line in attention(window.current))
+    assert window.execute_review_decision(rd.DECK, 'deck', 12, 'accept-init', confirm_word='accept') in (None, False)
+    assert calls == []
+    core_answers(window, monkeypatch, [{**REFUSED, 'decidable': None, 'next': None}])   # a Core before #349
+    select_pending(window, 12)
+    assert window.review_eligibility().approve                           # offered; Core refuses if it must
 
 
 def test_a_deck_core_no_longer_lists_gets_no_decision(window, monkeypatch):
@@ -911,8 +941,6 @@ def test_a_deck_core_no_longer_lists_gets_no_decision(window, monkeypatch):
 
 def test_core_is_asked_again_only_when_something_it_checks_may_have_changed(window, monkeypatch):
     from pathlib import Path
-
-    from arsnt_studio import backend
     core = core_answers(window, monkeypatch, [AGAIN])
     window.tabs.setCurrentWidget(window.reviews_page)
     window.refresh()
@@ -926,35 +954,112 @@ def test_core_is_asked_again_only_when_something_it_checks_may_have_changed(wind
     db(window, "UPDATE studies SET spec_json = json_set(spec_json, '$.flow_options', json('[\"--x\"]'))")
     window.refresh()
     assert lists(core) == 3                                              # the study's Flow options changed
-    later = backend.time.monotonic() + backend.WAITING_TTL + 1
-    monkeypatch.setattr(backend.time, 'monotonic', lambda: later)
+    db(window, "INSERT INTO init_reviews VALUES (9, 12, 'accepted')")
     window.refresh()
-    assert lists(core) == 4                                              # and at least every WAITING_TTL
+    assert lists(core) == 4                                              # another decision on the deck
+    later(monkeypatch, 61)
+    window.refresh()
+    assert lists(core) == 5                                              # and at least every WAITING_TTL
 
 
-def test_an_older_core_or_one_that_fails_leaves_the_board_as_before(window, monkeypatch):
+def test_the_fingerprint_follows_symlinked_includes_and_stops_at_its_cap(window, monkeypatch, tmp_path):
+    from arsnt_studio import backend
+    core = core_answers(window, monkeypatch, [AGAIN])
+    deck = tmp_path / 'deck'
+    shared = tmp_path / 'shared'
+    deck.mkdir()
+    shared.mkdir()
+    (deck / 'SPE1.DATA').write_text('INCLUDE include/PROPS.INC /')
+    (shared / 'PROPS.INC').write_text('a')
+    (deck / 'include').symlink_to(shared, target_is_directory=True)
+    (shared / 'loop').symlink_to(shared, target_is_directory=True)    # a loop is walked once
+    db(window, "INSERT INTO files(id, path, sha256, size_bytes) VALUES (912, ?, 'x', 1)", str(deck / 'SPE1.DATA'))
+    db(window, 'UPDATE decks SET deck_file_id = 912 WHERE id = 12')
+    window.tabs.setCurrentWidget(window.reviews_page)
+    window.refresh()
+    assert lists(core) == 1
+    (shared / 'PROPS.INC').write_text('changed')
+    window.refresh()
+    assert lists(core) == 2                                              # an include behind a symlink changed
+    monkeypatch.setattr(backend, 'WAITING_SCAN', 1)
+    window.refresh()
+    n = lists(core)
+    (shared / 'PROPS.INC').write_text('changed again, past the cap')
+    window.refresh()
+    assert lists(core) == n                                              # past the cap: not looked at
+    later(monkeypatch, 61)
+    window.refresh()
+    assert lists(core) == n + 1                                          # WAITING_TTL decides
+
+
+def test_studio_reads_only_the_init_reviews_column_the_contract_declares(window, monkeypatch):
+    core_answers(window, monkeypatch, [AGAIN])
+    db(window, 'ALTER TABLE init_reviews DROP COLUMN decision')
+    select_pending(window, 12)
+    assert window.board_fresh and window.review_eligibility().approve
+
+
+def test_an_older_core_or_none_leaves_the_board_as_before(window, monkeypatch):
     core = core_answers(window, monkeypatch, [AGAIN], contract='contract-1-current.json')
     window.tabs.setCurrentWidget(window.reviews_page)
     window.refresh()
     assert lists(core) == 0 and 12 not in [r['core_id'] for r in window.pending_review_rows]
-    assert 10 in [r['core_id'] for r in window.pending_review_rows]
-    core = core_answers(window, monkeypatch, [AGAIN], returncode=1)
+    assert 10 in [r['core_id'] for r in window.pending_review_rows] and window.board_fresh
+    from arsnt_studio import backend
+    monkeypatch.setattr(backend.shutil, 'which', lambda _: None)        # no Core program: Studio reads the board
+    window.reader.contract = window.reader._executable = None
     window.refresh()
-    assert lists(core) == 1 and 12 not in [r['core_id'] for r in window.pending_review_rows]
-    assert 'database is locked' in window.reader.waiting_error and window.board_fresh
+    assert window.board_fresh and 12 not in [r['core_id'] for r in window.pending_review_rows]
 
 
-def test_a_deck_whose_files_changed_is_told_to_make_its_view_again_first(window, monkeypatch):
-    """Core refuses a decision on a view that is no longer the deck's (init_review._ready): the board says so first."""
-    from arsnt_studio.overview import attention
-    core_answers(window, monkeypatch, [CHANGED])
-    calls = recorder(window, monkeypatch)
+@pytest.mark.parametrize('failure', ['exit', 'no decks', 'timeout'])
+def test_core_failing_keeps_the_board_it_showed_and_marks_it_stale(window, monkeypatch, failure):
+    core = core_answers(window, monkeypatch, [AGAIN])
     select_pending(window, 12)
-    e = window.review_eligibility()
-    assert not e.approve and not e.reject
-    assert e.blockers == ['Deck #12: make its initialisation view again (`arsnt deck init 12`), then look at it and '
-                          'accept it (`arsnt review accept-init 12`).']
-    assert any('since then its deck file changed; make its initialisation view again (`arsnt deck init 12`)'
-               in line.text for line in attention(window.current))
-    assert window.execute_review_decision(rd.DECK, 'deck', 12, 'accept-init', confirm_word='accept') in (None, False)
-    assert calls == []
+    assert 12 in [r['core_id'] for r in window.pending_review_rows]
+    if failure == 'exit':
+        core['returncode'] = 1
+    elif failure == 'timeout':
+        import subprocess
+
+        from arsnt_studio import backend
+        run = backend.subprocess.run
+
+        def slow(command, **kwargs):
+            if command[3:5] == ['review', 'list']:
+                raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+            return run(command, **kwargs)
+        monkeypatch.setattr(backend.subprocess, 'run', slow)
+    else:
+        core['answer'] = {}
+    later(monkeypatch, 61)
+    window.refresh()
+    assert not window.board_fresh and 'Core could not list what waits for review' in window.stale_reason
+    assert {'exit': 'database is locked', 'no decks': 'no list of decks',
+            'timeout': 'no answer in 30 s'}[failure] in window.stale_reason
+    if failure == 'timeout':
+        return                                                           # the rest as for the other failures
+    assert 12 in [r['core_id'] for r in window.pending_review_rows]      # the board it showed, marked stale
+    n = lists(core)
+    window.refresh()
+    assert lists(core) == n and not window.board_fresh                   # not asked again before WAITING_RETRY
+    core['returncode'], core['answer'] = 0, None
+    later(monkeypatch, 61 + 16)
+    window.refresh()
+    assert lists(core) == n + 1 and window.board_fresh
+
+
+def test_a_repointed_config_is_not_asked_about_this_workspace(window, monkeypatch, tmp_path):
+    import shutil
+    from pathlib import Path
+    core = core_answers(window, monkeypatch, [AGAIN])
+    window.tabs.setCurrentWidget(window.reviews_page)
+    window.refresh()
+    n = lists(core)
+    other = tmp_path / 'other.db'                                        # another workspace, with a deck #12 too
+    shutil.copy(window.ws.database, other)
+    config = Path(window.ws.config)
+    config.write_text(config.read_text().replace(str(window.ws.database), str(other)))
+    later(monkeypatch, 61)
+    window.refresh()
+    assert lists(core) == n and not window.board_fresh and 'paths changed' in window.stale_reason

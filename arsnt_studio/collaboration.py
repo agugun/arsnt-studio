@@ -82,16 +82,16 @@ def read_reviews(con, study, task_rows, spec, feedback_id):
         AND NOT EXISTS (SELECT 1 FROM init_reviews r WHERE r.deck_id = d.id)
         ORDER BY d.id DESC
         """, deck_ids)] if deck_ids else []
-    # Accepted decks: Core's run gate refuses one whose acceptance is no longer the deck's (agugun/arsnt#341). Only
-    # Core can tell (it reads the deck's files): the board asks it about these (`review list --json`, #73).
-    accepted_decks = [dict(row) for row in con.execute(f"""
-        SELECT d.id, d.name, r.id AS review_id FROM decks d JOIN init_reviews r ON r.deck_id = d.id
-        WHERE d.id IN ({placeholders}) AND r.decision = 'accepted'
-        AND r.id = (SELECT MAX(x.id) FROM init_reviews x WHERE x.deck_id = d.id)
+    # Decided decks: Core's run gate refuses one whose acceptance is no longer the deck's (agugun/arsnt#341). Only
+    # Core can tell (it reads the deck's files): the board asks it about these (`review list --json`, #73). Of
+    # init_reviews, Core's contract lets Studio read deck_id only.
+    decided_decks = [dict(row) for row in con.execute(f"""
+        SELECT d.id, d.name FROM decks d WHERE d.id IN ({placeholders})
+        AND EXISTS (SELECT 1 FROM init_reviews r WHERE r.deck_id = d.id)
         ORDER BY d.id DESC
         """, deck_ids)] if deck_ids else []
     return {'feedback': feedback, 'messages': messages, 'pending_models': pending_models,
-            'pending_decks': pending_decks, 'accepted_decks': accepted_decks, 'model_versions': model_versions}
+            'pending_decks': pending_decks, 'decided_decks': decided_decks, 'model_versions': model_versions}
 
 
 def continuation_prompt(snapshot) -> str:

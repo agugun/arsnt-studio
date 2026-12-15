@@ -27,18 +27,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 MODEL, DECK = 'Model QC', 'Initial state'
-# Core's reason (agugun/arsnt init_review.REMADE) for an acceptance that is no longer the deck's only because its view
-# was made again: the view is the deck's, and Core records a decision on it. For any other reason (the deck's files or
-# Flow options changed, the view is gone or older than #341) Core refuses until the view is made again (`_ready`).
-REMADE = 'its initialisation view was made again, with other results'
 
 
-def next_step(deck_id: int, since: str) -> str:
-    """What a deck waiting again needs, as Core's `init_review.next_step` says it."""
-    if since == REMADE:
-        return f'look at its view and accept it again (`arsnt review accept-init {deck_id}`)'
-    return (f'make its initialisation view again (`arsnt deck init {deck_id}`), then look at it and accept it '
-            f'(`arsnt review accept-init {deck_id}`)')
+def next_step(row: dict) -> str:
+    """What a deck waiting again needs. Core says it (`next`, agugun/arsnt#349); an earlier Core doesn't, and only
+    Core can tell whether its view is still the deck's (`init_review._ready`): both cases are named."""
+    if row.get('next'):
+        return row['next']
+    return (f"look at its view and accept it again (`arsnt review accept-init {row['id']}`); if Core says the view "
+            f"isn't the deck's, make it again first (`arsnt deck init {row['id']}`)")
 
 
 @dataclass
@@ -138,9 +135,10 @@ def _deck(reviews, target) -> Eligibility:
                                      f'`arsnt deck init {deck_id}`, look at it, then decide.'])
     if row.get('since'):    # accepted, but no longer the deck's (#73)
         status = f"waiting again: since its acceptance, {row['since']}"
-        if row['since'] != REMADE:      # Core refuses a decision on a view that isn't the deck's (_ready)
+        if row.get('decidable') is False:    # Core says it refuses a decision now (agugun/arsnt#349, _ready)
             return Eligibility(target, title, status, confirm_word='accept',
-                               blockers=[f'Deck #{deck_id}: {next_step(deck_id, row["since"])}.'])
+                               blockers=[f'Deck #{deck_id}: {next_step(row)}.'])
+        # Core says a decision can be recorded, or an earlier Core doesn't say: Core's refusal is shown if it refuses
         return Eligibility(target, title, status, approve=True, reject=True, confirm_word='accept', evidence=(view,))
     return Eligibility(target, title, 'awaiting decision', approve=True, reject=True, confirm_word='accept',
                        evidence=(view,))

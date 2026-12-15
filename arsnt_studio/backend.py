@@ -24,8 +24,10 @@ REVIEW_SEVERITIES = ('change', 'question', 'note')
 SUPPORTED_CONTRACTS = frozenset({1})
 SCHEMA_VERSION = 24
 CONTRACT_TIMEOUT = 10
-REVIEW_LIST_TIMEOUT = 60
+REVIEW_LIST_TIMEOUT = 30
 WAITING_TTL = 60.0      # Core is asked again at least this often (s), and whenever what it checks may have changed
+WAITING_RETRY = 15.0    # after Core failed to answer, the board stays stale this long before Core is asked again (s)
+WAITING_SCAN = 5000     # files looked at for the fingerprint; past it, WAITING_TTL decides
 
 
 def check_schema(con):
@@ -245,72 +247,95 @@ class StudyReader:
     def __init__(self, connection: Connection):
         self.connection = connection
         self.contract: dict | None = None     # Core's last `arsnt contract --json`, from _verified_cli
+        self._executable: str | None = None   # the `arsnt` _verified_cli checked
         self._waiting: tuple | None = None    # (fingerprint, when, decks): Core's last `review list --json` (#73)
-        self.waiting_error: str | None = None  # why Core couldn't be asked, last time
+        self._waiting_failed: tuple | None = None   # (when, why): Core's last failure to answer it
 
     def list_studies(self):
         with readonly(self.connection.database) as con:
             check_schema(con)
             return rows(con, 'SELECT id, name, status, folder FROM studies ORDER BY id DESC')
 
-    def _fingerprint(self, con, accepted: list[dict]) -> tuple:
-        """What Core's answer on accepted decks depends on, read cheaply: their decisions and main files, every study's
-        spec (its Flow options), and the size and time of each file in their deck folders (the includes a run reads) and
-        initialisation views. A change it can't see (another file registered for the deck) waits for WAITING_TTL. Only
-        when to ask Core again; whether an acceptance is still the deck's is Core's answer (agugun/arsnt#341)."""
-        ids = [d['id'] for d in accepted]
-        q = ','.join('?' for _ in ids)          # only tables Core's contract lets Studio read (`reads`)
-        decks = rows(con, f"""SELECT d.id, d.name, d.deck_file_id, f.path, f.sha256 FROM decks d
-                              LEFT JOIN files f ON f.id = d.deck_file_id WHERE d.id IN ({q}) ORDER BY d.id""", ids)
+    def _fingerprint(self, con, decided: list[dict]) -> tuple:
+        """What Core's answer on decided decks depends on, read cheaply: how many decisions each has, its main file,
+        every study's spec (its Flow options), and the size and time of each file in its deck folder (the includes a
+        run reads, symlinked folders followed) and initialisation-view folder. Only tables and columns Core's contract
+        lets Studio read. Past WAITING_SCAN files the rest isn't looked at; a change Studio can't see (another file
+        registered for the deck elsewhere) waits for WAITING_TTL. Only when to ask Core again: whether a deck waits is
+        Core's answer (agugun/arsnt#341)."""
+        ids = [d['id'] for d in decided]
+        q = ','.join('?' for _ in ids)
+        decks = rows(con, f"""SELECT d.id, d.name, d.deck_file_id, f.path, f.sha256,
+                                     (SELECT COUNT(*) FROM init_reviews r WHERE r.deck_id = d.id) AS decisions
+                              FROM decks d LEFT JOIN files f ON f.id = d.deck_file_id
+                              WHERE d.id IN ({q}) ORDER BY d.id""", ids)
         specs = [r['spec_json'] for r in rows(con, 'SELECT spec_json FROM studies ORDER BY id')]
         folders = {Path(d['path']).parent for d in decks if d['path']} | {
             init_view_file(self.connection.file_store, d).parent for d in decks}
-        seen = []
+        seen, walked = [], set()
         for folder in sorted(folders):
-            for top, _dirs, names in os.walk(folder, followlinks=False):
+            for top, dirs, names in os.walk(folder, followlinks=True):
+                real = os.path.realpath(top)
+                if real in walked:            # a symlink loop, or a folder reached twice
+                    dirs[:] = []
+                    continue
+                walked.add(real)
+                dirs.sort()
                 for n in sorted(names):
+                    if len(seen) >= WAITING_SCAN:
+                        return (tuple(tuple(sorted(r.items())) for r in decks), tuple(specs), tuple(seen), 'capped')
                     try:
                         st = os.stat(os.path.join(top, n))
                     except OSError:
                         continue
                     seen.append((os.path.join(top, n), st.st_size, st.st_mtime_ns))
-        return (tuple((d['id'], d['review_id']) for d in accepted),
-                tuple(tuple(sorted(r.items())) for r in decks), tuple(specs), tuple(seen))
+        return tuple(tuple(sorted(r.items())) for r in decks), tuple(specs), tuple(seen)
 
-    def waiting_again(self, con, accepted: list[dict], *, fresh: bool = False) -> list[dict]:
-        """The accepted decks among `accepted` that Core lists as waiting again (agugun/arsnt#345, #347), each with
-        `since` (what changed) and `was` (who accepted it). Asked of Core's `review list --json` once its contract
-        declares it, again when the fingerprint changes or WAITING_TTL passes, and always when fresh (just before a
-        decision). An older Core, or one that can't be asked: none (the board as before #73)."""
-        if not accepted:
+    def waiting_again(self, con, decided: list[dict], *, fresh: bool = False) -> list[dict]:
+        """The decided decks among `decided` that Core lists as waiting again (agugun/arsnt#345, #347), each with
+        `since` (what changed), `was` (who accepted it) and, from a Core that gives them (agugun/arsnt#349),
+        `decidable` and `next`. Asked of Core's `review list --json` once its contract declares it, again when the
+        fingerprint changes or WAITING_TTL passes, and always when fresh (just before a decision). An older Core, or
+        none on PATH (Studio reads the board without one): none, the board as before #73. Core failing to answer, or
+        the workspace's config repointed: ValueError, so the board is marked stale and keeps what it showed; Core isn't
+        asked again for WAITING_RETRY unless fresh."""
+        if not decided:
             return []
+        if Connection.load(self.connection.config) != self.connection:   # Core would read another workspace
+            raise ValueError('Workspace storage paths changed. Reopen the configuration.')
+        now = time.monotonic()
+        if not fresh and self._waiting_failed and now - self._waiting_failed[0] < WAITING_RETRY:
+            raise ValueError(self._waiting_failed[1])
         try:
-            executable = self._verified_cli() if fresh or self.contract is None else os.path.abspath(
-                shutil.which('arsnt') or '')
-        except ValueError as exc:
-            self.waiting_error = str(exc)
+            if fresh or self.contract is None or self._executable is None:
+                self._verified_cli()
+        except ValueError:          # no Core program, or its contract unreadable: a read-only board, as before #73
+            self._executable = None
             return []
         if not declared(self.contract, 'review list', '--json'):
             return []
-        key = self._fingerprint(con, accepted)
+        key = self._fingerprint(con, decided)
         cached = self._waiting
-        if not fresh and cached and cached[0] == key and time.monotonic() - cached[1] < WAITING_TTL:
+        if not fresh and cached and cached[0] == key and now - cached[1] < WAITING_TTL:
             decks = cached[2]
         else:
             try:
-                result = subprocess.run([executable, '--config', str(self.connection.config), 'review', 'list',
+                result = subprocess.run([self._executable, '--config', str(self.connection.config), 'review', 'list',
                                          '--json'], cwd=self.connection.working_dir, capture_output=True, text=True,
                                         timeout=REVIEW_LIST_TIMEOUT)
                 if result.returncode != 0:
                     raise ValueError((result.stderr or result.stdout).strip()[-300:] or f'exit {result.returncode}')
-                decks = [d for d in json.loads(result.stdout).get('decks') or [] if d.get('since')]
+                listed = json.loads(result.stdout).get('decks')
+                if not isinstance(listed, list) or not all(isinstance(d, dict) for d in listed):
+                    raise ValueError('its answer has no list of decks')
+                decks = [d for d in listed if d.get('since')]
             except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as exc:
-                self.waiting_error = f'Core could not list what waits for review: {exc}'
-                self._waiting = None
-                return []
-            self._waiting, self.waiting_error = (key, time.monotonic(), decks), None
-        ids = {d['id'] for d in accepted}
-        return [{'id': d['id'], 'name': d['name'], 'since': d['since'], 'was': d.get('was')}
+                why = f'no answer in {REVIEW_LIST_TIMEOUT} s' if isinstance(exc, subprocess.TimeoutExpired) else exc
+                self._waiting_failed = (now, f'Core could not list what waits for review: {why}')
+                raise ValueError(self._waiting_failed[1]) from exc
+            self._waiting, self._waiting_failed = (key, now, decks), None
+        ids = {d['id'] for d in decided}
+        return [{k: d.get(k) for k in ('id', 'name', 'since', 'was', 'decidable', 'next')}
                 for d in decks if d.get('id') in ids]
 
     def snapshot(self, study_id: int, *, include_artifacts: bool = False, include_reviews: bool = False,
@@ -351,7 +376,7 @@ class StudyReader:
             if include_artifacts:
                 snapshot['artifacts'] = read_catalog(con, study[0], tasks, spec)
             reviews = read_reviews(con, study[0], tasks, spec, feedback_id)
-            again = self.waiting_again(con, reviews['accepted_decks'], fresh=fresh_core)    # #73
+            again = self.waiting_again(con, reviews['decided_decks'], fresh=fresh_core)    # #73
             reviews['pending_decks'] = sorted(reviews['pending_decks'] + again, key=lambda d: -d['id'])
             for deck in reviews['pending_decks']:       # the evidence an initial-state decision is made on (#32)
                 deck['init_view_sha256'] = init_view_sha256(self.connection.file_store, deck)
@@ -435,6 +460,7 @@ class StudyReader:
         self.contract = parse_contract(result.stdout, result.returncode, self.connection, stderr=result.stderr)
         with readonly(self.connection.database) as con:
             check_schema(con)
+        self._executable = executable
         return executable
 
     def inventory_command(self, study: str, *, raw_inbox: bool = False) -> tuple[str, list[str]]:

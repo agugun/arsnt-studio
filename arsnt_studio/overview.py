@@ -113,7 +113,7 @@ def attention(snapshot) -> list[Line]:
                for m in pending.get('models') or []]
     reviews += [Line(f"Initial state of deck #{d['id']} ({d['name']}) is waiting for your decision"
                      + (f" again: accepted by {d.get('was') or 'someone'}, but since then {d['since']}; "
-                        f"{rd.next_step(d['id'], d['since'])}"
+                        f"{rd.next_step(d)}"
                         if d.get('since') else ''),                   # its acceptance no longer the deck's (#73)
                      ('review', 'Initial state', 'deck', d['id']), tone='warn')
                 for d in pending.get('decks') or []]

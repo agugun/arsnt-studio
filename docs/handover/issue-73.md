@@ -33,42 +33,64 @@ decision rules blocked a new decision because one existed.
   decision is offered. For any other reason it is blocked with Core's next step: make the view again
   (`arsnt deck init N`), look at it, then accept.
 
-## For the review
+## After the independent review (Codex, PR #74)
 
-- **Matching Core's sentence.** `rd.REMADE` is Core's `init_review.REMADE` text, which the contract doesn't declare.
-  If Core rewords it, every deck waiting again is blocked with "make the view again" until Studio is updated. Making
-  the view again makes the deck's reason `REMADE`, so the advice stays usable, but a decision on a remade view would
-  be blocked. A `next` field (or a reason code) in Core's rows would remove the coupling: a possible Core follow-up.
-- **Cache.** A change the fingerprint can't see waits up to 60 s on the board. The recheck before a decision always
-  asks Core.
+Codex's review and the triage are posted on the pull request.
+- **No wording match** (findings 1, 8). Studio no longer compares Core's reason with `REMADE`: that reason didn't
+  establish that Core would record a decision (a view made again, then the Flow options changed, is still `REMADE`
+  and still refused). Core's rows will say so (`decidable`, `next`: agugun/arsnt#349, which also closes the window
+  between `_ready` and `_record`, finding 4). Studio blocks the decision with Core's `next` when `decidable` is false.
+  An earlier Core doesn't say, so the decision is offered and Core's refusal, if any, is shown, with nothing recorded.
+  The next step names both cases.
+- **A failure is shown, not hidden** (finding 2). When Core runs and fails, times out or answers without `decks`, the
+  snapshot raises: the board keeps what it showed and is marked stale with the reason. Core isn't asked again for
+  `WAITING_RETRY` (15 s), unless a decision is being recorded. No `arsnt` on PATH, or a contract that can't be read, is
+  treated as an older Core: Studio reads the board without Core's program.
+- **Only this workspace** (finding 3). Before asking, Studio checks the config still points at the workspace it
+  connected to (as `_verified_cli` does), and runs the `arsnt` that `_verified_cli` checked.
+- **Only declared columns** (finding 5). Of `init_reviews`, only `deck_id` is read: Studio asks about the study's
+  validated decks with any decision, and the fingerprint counts each deck's decisions.
+- **Fingerprint** (finding 6). Symlinked folders are followed, a folder reached twice is walked once.
+  `deck_files` isn't in the contract's reads, so a run file registered outside the main file's folder is seen only
+  after `WAITING_TTL`.
+- **Refresh cost** (finding 7). The scan stops after `WAITING_SCAN` (5000) files; past it, `WAITING_TTL` decides. The
+  command's timeout is 30 s, and a failure waits `WAITING_RETRY`. Running the command off the screen's thread is left
+  out.
+- **Test claim** (finding 9). Recording is tested with a stand-in for Core's terminal: Studio sends the decision with
+  the view's digest. That Core records it is Core's tests' (agugun/arsnt#341, #346). Recording a real acceptance live
+  would be an AI making a human decision.
 
 ## Done when
 
 - [x] The board lists such a deck and why: `test_a_deck_accepted_no_longer_its_own_waits_again_and_can_be_decided`,
   live below.
-- [x] Its decision is offered, and Core records it: offered when the view was made again (same test; the recorder
-  stands in for Core's terminal, as in the other decision tests). Blocked with the next step otherwise, as Core refuses
-  it: `test_a_deck_whose_files_changed_is_told_to_make_its_view_again_first`. A deck Core no longer lists by the
-  recheck gets no decision: `test_a_deck_core_no_longer_lists_gets_no_decision`.
-- [x] An older Core's board is unchanged, and so is the board when Core fails:
-  `test_an_older_core_or_one_that_fails_leaves_the_board_as_before`, against Core's real contracts before and after
+- [x] Its decision is offered, and sent to Core with the view shown (same test). Blocked with Core's next step when
+  Core says it refuses: `test_a_deck_core_says_it_refuses_shows_cores_next_step_and_gets_no_decision`. A deck Core no
+  longer lists by the recheck gets no decision: `test_a_deck_core_no_longer_lists_gets_no_decision`.
+- [x] An older Core's board, or one read without Core's program, is unchanged:
+  `test_an_older_core_or_none_leaves_the_board_as_before`, against Core's real contracts before and after
   agugun/arsnt#347 (`tests/fixtures/contract-1-current.json`, `contract-1-review-list.json`).
+- [x] Core failing keeps the board it showed, marked stale:
+  `test_core_failing_keeps_the_board_it_showed_and_marks_it_stale`; a repointed config isn't asked:
+  `test_a_repointed_config_is_not_asked_about_this_workspace`; only `init_reviews.deck_id` is read:
+  `test_studio_reads_only_the_init_reviews_column_the_contract_declares`.
 - [x] Core is asked again only when something it checks may have changed, and at least every 60 s:
-  `test_core_is_asked_again_only_when_something_it_checks_may_have_changed`.
+  `test_core_is_asked_again_only_when_something_it_checks_may_have_changed`,
+  `test_the_fingerprint_follows_symlinked_includes_and_stops_at_its_cap`.
 
 ## Checks
 
-- Removing each fix in turn: a test failed for all 18 removals.
-- Full suite: 286 passed, 8 skipped.
+- Removing each fix in turn: a test failed for all 18 removals, and for all 24 after the review.
+- Full suite: 292 passed, 8 skipped.
 - **Live, against real Core** (`402f968`), through `StudyReader.snapshot` and the decision rules, on scratch
   workspaces:
   - SPE9, deck 2, accepted automatically before #341. As accepted: nothing waiting (0.97 s; a second read reused
     Core's answer, 0.00 s). View changed to other results: deck 2 waiting again, "its initialisation view was made
     again, with other results", decision offered (0.72 s). View restored: nothing waiting.
   - SPE1, a new workspace whose deck Core accepted automatically (approval disabled) after #341. The study's Flow
-    options changed: deck 1 waiting again, "its study's Flow options changed (none -> --enable-tuning=true)",
-    decision blocked with "make its initialisation view again (`arsnt deck init 1`)…". Restored: nothing waiting.
-    Its deck file edited: "its deck file changed", blocked the same way. Restored: nothing waiting.
+    options changed: deck 1 waiting again, "its study's Flow options changed (none -> --enable-tuning=true)". Its deck
+    file edited: "its deck file changed". Each restore cleared it. (Before the review the decision was blocked here
+    by Studio's wording match; it is now offered, and Core refuses it until agugun/arsnt#349 says so first.)
 
 No human decision was recorded by an AI: the acceptances were Core's automatic ones, and recording a decision was
 tested with a stand-in for Core's terminal.
