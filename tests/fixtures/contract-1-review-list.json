@@ -1,0 +1,344 @@
+{
+  "arsnt": "1.1.1",
+  "version_line": "arsnt 1.1.1 (main, 24 commits after v1.1.1, 402f968)",
+  "contract": 1,
+  "schema": 24,
+  "commands": {
+    "contract": {
+      "args": "[--json]",
+      "json": [
+        "arsnt",
+        "contract",
+        "schema",
+        "workspace"
+      ],
+      "exit": {
+        "0": "no workspace, or its database is current",
+        "2": "the workspace's database needs attention (workspace.state, workspace.message)"
+      }
+    },
+    "data show": {
+      "args": "<study> --json",
+      "json": [
+        "ready",
+        "issues",
+        "datasets",
+        "all_ready"
+      ],
+      "exit": {
+        "0": "every modeler ready",
+        "2": "not every modeler ready (still a valid result)"
+      }
+    },
+    "data check": {
+      "args": "<study> --json",
+      "json": [
+        "ready",
+        "issues",
+        "datasets",
+        "all_ready",
+        "loaded"
+      ],
+      "exit": {
+        "0": "every modeler ready",
+        "2": "not every modeler ready (still a valid result)"
+      }
+    },
+    "data load": {
+      "args": "<study> --complete",
+      "json": null,
+      "exit": {
+        "0": "done",
+        "1": "refused or failed, the reason on stderr"
+      }
+    },
+    "study build": {
+      "args": "<fluid|geo|res|well|deck> <study> --complete",
+      "json": null,
+      "exit": {
+        "0": "done",
+        "1": "refused or failed, the reason on stderr"
+      }
+    },
+    "study run": {
+      "args": "<study>",
+      "json": null,
+      "exit": {
+        "0": "done",
+        "1": "refused or failed, the reason on stderr"
+      }
+    },
+    "study report": {
+      "args": "<study>",
+      "json": null,
+      "exit": {
+        "0": "done",
+        "1": "refused or failed, the reason on stderr"
+      }
+    },
+    "study task": {
+      "args": "<study> <task> reopen",
+      "json": null,
+      "exit": {
+        "0": "done",
+        "1": "refused or failed, the reason on stderr"
+      }
+    },
+    "review comment": {
+      "args": "<kind> <version_id> <text> [--item ITEM] [--severity change|question|note]",
+      "json": null,
+      "exit": {
+        "0": "done",
+        "1": "refused or failed, the reason on stderr"
+      }
+    },
+    "review thread": {
+      "args": "<feedback_id> --reply <text>",
+      "json": null,
+      "exit": {
+        "0": "done",
+        "1": "refused or failed, the reason on stderr"
+      }
+    },
+    "review approve": {
+      "args": "<kind> <version_id> [--comment TEXT] [--qc-report FILE_ID] [--submitted QC_READY_AT]",
+      "json": null,
+      "exit": {
+        "0": "done",
+        "1": "refused or failed, the reason on stderr"
+      }
+    },
+    "review reject": {
+      "args": "<kind> <version_id> --comment TEXT [--qc-report FILE_ID] [--submitted QC_READY_AT]",
+      "json": null,
+      "exit": {
+        "0": "done",
+        "1": "refused or failed, the reason on stderr"
+      }
+    },
+    "review accept-init": {
+      "args": "<deck_id> [--comment TEXT] [--view-sha256 SHA256]",
+      "json": null,
+      "exit": {
+        "0": "done",
+        "1": "refused or failed, the reason on stderr"
+      }
+    },
+    "review reject-init": {
+      "args": "<deck_id> --comment TEXT [--view-sha256 SHA256]",
+      "json": null,
+      "exit": {
+        "0": "done",
+        "1": "refused or failed, the reason on stderr"
+      }
+    },
+    "review list": {
+      "args": "--json",
+      "json": [
+        "versions",
+        "decks"
+      ],
+      "exit": {
+        "0": "done"
+      }
+    },
+    "review open": {
+      "args": "<kind> <version_id> --no-open --port 0 --json",
+      "json": [
+        "url",
+        "port",
+        "kind",
+        "version_id",
+        "can_decide"
+      ],
+      "exit": {
+        "0": "stopped (the JSON line comes first, then the server runs until stopped)",
+        "1": "refused, the reason on stderr"
+      }
+    },
+    "results open": {
+      "args": "--study NAME | --run ID | --deck ID --init | --geo ID [--dry-run] [--json]",
+      "json": [
+        "ok",
+        "spoken_summary"
+      ],
+      "exit": {
+        "0": "ResInsight started (ok true: command, case, pid); with --dry-run nothing starts and nothing is built (ok true: command, case; built true for --deck/--geo)",
+        "2": "nothing to open, or no ResInsight or display (ok false); with --dry-run, a --deck/--geo view not made yet or out of date (ok false, built false)"
+      }
+    }
+  },
+  "review_api": [
+    "GET /api/meta",
+    "GET /api/comments",
+    "GET /api/diff",
+    "POST /api/view",
+    "POST /api/locate",
+    "POST /api/comments",
+    "POST /api/messages",
+    "POST /api/decide"
+  ],
+  "reads": {
+    "arsnt_meta": [
+      "key",
+      "value"
+    ],
+    "studies": [
+      "id",
+      "name",
+      "status",
+      "folder",
+      "requirement",
+      "spec_json"
+    ],
+    "study_tasks": [
+      "id",
+      "study_id",
+      "task",
+      "status",
+      "depends_on",
+      "note",
+      "result_json"
+    ],
+    "study_requests": [
+      "id",
+      "study_id",
+      "from_task",
+      "to_task",
+      "kind",
+      "message",
+      "status",
+      "resolution",
+      "created_at",
+      "resolved_at"
+    ],
+    "study_events": [
+      "id",
+      "study_id",
+      "at",
+      "task",
+      "event",
+      "actor",
+      "detail"
+    ],
+    "review_feedback": [
+      "id",
+      "model_kind",
+      "model_name",
+      "version_id",
+      "item",
+      "comment",
+      "severity",
+      "status",
+      "reviewer",
+      "created_at",
+      "response"
+    ],
+    "review_messages": [
+      "id",
+      "feedback_id",
+      "author",
+      "author_role",
+      "kind",
+      "body",
+      "created_at"
+    ],
+    "decks": [
+      "id",
+      "name",
+      "status",
+      "deck_file_id",
+      "fluid_version_id",
+      "geo_version_id",
+      "res_version_id",
+      "well_version_id"
+    ],
+    "files": [
+      "id",
+      "path",
+      "sha256",
+      "size_bytes"
+    ],
+    "runs": [
+      "id",
+      "deck_id",
+      "status",
+      "out_dir",
+      "log_path",
+      "smspec_path"
+    ],
+    "init_reviews": [
+      "deck_id"
+    ],
+    "hm_studies": [
+      "id",
+      "study",
+      "deck_id"
+    ],
+    "hm_proposals": [
+      "hm_id",
+      "confirm_run_id"
+    ],
+    "scenarios": [
+      "study_id",
+      "deck_id"
+    ],
+    "fluid_models": [
+      "id",
+      "name"
+    ],
+    "geo_models": [
+      "id",
+      "name"
+    ],
+    "res_models": [
+      "id",
+      "name"
+    ],
+    "well_models": [
+      "id",
+      "name"
+    ],
+    "fluid_model_versions": [
+      "id",
+      "fluid_model_id",
+      "version",
+      "status",
+      "qc_report_file_id",
+      "qc_ready_at"
+    ],
+    "geo_model_versions": [
+      "id",
+      "geo_model_id",
+      "version",
+      "status",
+      "qc_report_file_id",
+      "qc_ready_at"
+    ],
+    "res_model_versions": [
+      "id",
+      "res_model_id",
+      "version",
+      "status",
+      "qc_report_file_id",
+      "qc_ready_at"
+    ],
+    "well_model_versions": [
+      "id",
+      "well_model_id",
+      "version",
+      "status",
+      "qc_report_file_id",
+      "qc_ready_at"
+    ]
+  },
+  "workspace": {
+    "config": "{workspace}/arsnt.toml",
+    "database": "{workspace}/opm.db",
+    "schema": 24,
+    "schema_by": "1.1.1",
+    "pending": [],
+    "state": "current",
+    "message": "{workspace}/opm.db is at schema 24, the schema of ARSNT 1.1.1."
+  }
+}

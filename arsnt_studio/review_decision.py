@@ -5,7 +5,9 @@ Core makes, so the engineer sees it before typing the confirmation, or is a Stud
 reaching the wrong target. Core refuses:
 - a model version that is not qc_ready (models.decide, the approvals_require_qc_ready trigger);
 - a rejection without a reason (models.decide, init_review.reject);
-- an initial-state decision on a deck that already has one (init_review._record);
+- an initial-state decision on a deck that already has one standing (init_review._record): an acceptance that is no
+  longer the deck's (its view made again with other results, its files or Flow options changed) doesn't stand, and
+  the deck waits again (agugun/arsnt#341, #345); only Core can tell, and the board asks it (`review list --json`, #73);
 - approving a version with open "change" comments, and any decision on a version without a QC report: since
   agugun/arsnt#336 on every path (models.decide), the terminal's `arsnt review approve` as well as the workbench.
 Studio's own guards: a stale or disconnected board, a target no longer on the board, and a version superseded by a
@@ -16,15 +18,24 @@ the evidence included (the QC report's ID and hash, the initialisation view's ha
 write a change can still slip in. For a model version Core closes it (agugun/arsnt#336, #339) by checking, in the
 transaction that records the decision, what the caller says it showed: the terminal the report and submission it
 printed or was given (--qc-report, --submitted: the Reviews page, #71), Studio's workbench those its decision bar
-showed (#69). For a deck's initial state Core compares the view's digest (--view-sha256) before its write
-transaction, not inside it, and its run gate doesn't yet check the view is still the one accepted
-(agugun/arsnt#341).
+showed (#69). For a deck's initial state Core compares the view's digest (--view-sha256) again inside the
+transaction that records the decision, and its run gate runs a deck only while the view, the deck's files and its
+Flow options are still those accepted (agugun/arsnt#341).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
 MODEL, DECK = 'Model QC', 'Initial state'
+
+
+def next_step(row: dict) -> str:
+    """What a deck waiting again needs. Core says it (`next`, agugun/arsnt#349); an earlier Core doesn't, and only
+    Core can tell whether its view is still the deck's (`init_review._ready`): both cases are named."""
+    if row.get('next'):
+        return row['next']
+    return (f"look at its view and accept it again (`arsnt review accept-init {row['id']}`); if Core says the view "
+            f"isn't the deck's, make it again first (`arsnt deck init {row['id']}`)")
 
 
 @dataclass
@@ -122,6 +133,13 @@ def _deck(reviews, target) -> Eligibility:
         return Eligibility(target, title, 'no initialisation view', confirm_word='accept',
                            blockers=[f'Deck #{deck_id} has no initialisation view: make it with '
                                      f'`arsnt deck init {deck_id}`, look at it, then decide.'])
+    if row.get('since'):    # accepted, but no longer the deck's (#73)
+        status = f"waiting again: since its acceptance, {row['since']}"
+        if row.get('decidable') is False:    # Core says it refuses a decision now (agugun/arsnt#349, _ready)
+            return Eligibility(target, title, status, confirm_word='accept',
+                               blockers=[f'Deck #{deck_id}: {next_step(row)}.'])
+        # Core says a decision can be recorded, or an earlier Core doesn't say: Core's refusal is shown if it refuses
+        return Eligibility(target, title, status, approve=True, reject=True, confirm_word='accept', evidence=(view,))
     return Eligibility(target, title, 'awaiting decision', approve=True, reject=True, confirm_word='accept',
                        evidence=(view,))
 

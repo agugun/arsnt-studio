@@ -1591,7 +1591,8 @@ class Studio(QMainWindow):
             for row in reviews['pending_models']
         ] + [
             {'review': 'Initial state', 'kind': 'deck', 'name': row['name'],
-             'version': None, 'core_id': row['id'], 'state': 'Awaiting decision'}
+             'version': None, 'core_id': row['id'],
+             'state': 'Waiting again' if row.get('since') else 'Awaiting decision'}     # #73
             for row in reviews['pending_decks']
         ]
         self.pending_review_rows = rows
@@ -2543,7 +2544,7 @@ class Studio(QMainWindow):
             return 'the board is not current'
         study_id = self.current['study']['id']
         try:
-            fresh = self.reader.snapshot(study_id, include_reviews=True)
+            fresh = self.reader.snapshot(study_id, include_reviews=True, fresh_core=True)   # Core asked now (#73)
         except Exception as exc:
             self.mark_stale(f'recheck before a decision failed: {exc}')
             return f'could not read the study again ({exc})'
