@@ -233,6 +233,18 @@ class NativePlotCanvas(QWidget):
         self._build_subplots(figure)
         self.update()
 
+    def view_ranges(self) -> list:
+        """The zoom and pan of each subplot, to restore after the same figure is drawn again (#32)."""
+        return [(sp.x_min, sp.x_max, sp.y_min, sp.y_max) for sp in self._subplots]
+
+    def restore_ranges(self, ranges: list) -> bool:
+        if not ranges or len(ranges) != len(self._subplots):
+            return False
+        for sp, (x0, x1, y0, y1) in zip(self._subplots, ranges):
+            sp.x_min, sp.x_max, sp.y_min, sp.y_max = x0, x1, y0, y1
+        self.update()
+        return True
+
     def reset_view(self):
         for sp, base in zip(self._subplots, self._base_ranges):
             sp.x_min, sp.x_max, sp.y_min, sp.y_max = base

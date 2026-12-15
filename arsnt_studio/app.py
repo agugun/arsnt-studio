@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QTabWidget, QTableWidget, QTableWidgetItem, QPlainTextEdit,
     QFileDialog, QMessageBox, QTreeView, QFileSystemModel, QAbstractItemView, QHeaderView,
     QTreeWidget, QTreeWidgetItem, QSplitter, QDockWidget, QToolBar, QToolButton, QMenu, QFrame,
-    QLineEdit, QDialog, QDialogButtonBox, QFormLayout, QListWidget, QListWidgetItem, QProgressBar,
+    QLineEdit, QDialog, QDialogButtonBox, QFormLayout, QListWidget, QListWidgetItem, QProgressBar, QScrollArea,
 )
 from .ai_dispatch import (
     AIClientInfo, build_headless_command, build_interactive_command,
@@ -29,6 +29,7 @@ from . import evidence as ev
 from .theme import apply_theme, make_icon, status_colors
 from . import overview as ov
 from .graph_view import WorkflowGraphPage
+from . import review_decision as rd
 from .workbench import NativeQCWorkbench, run_interactive_decision
 
 
@@ -354,6 +355,13 @@ class Studio(QMainWindow):
         reviews_layout.setContentsMargins(8, 8, 8, 8)
         reviews_layout.setSpacing(6)
 
+        self.review_origin = None           # (page, words): where a review link came from, to go back (#32)
+        self.review_back_btn = QPushButton('')
+        self.review_back_btn.setIcon(make_icon('workflow'))
+        self.review_back_btn.clicked.connect(self.return_from_review)
+        self.review_back_btn.setVisible(False)
+        reviews_layout.addWidget(self.review_back_btn, 0, Qt.AlignLeft)
+
         reviews_splitter = QSplitter(Qt.Vertical)
 
         # Top pane: Pending reviews queue + human review controls
@@ -373,10 +381,12 @@ class Studio(QMainWindow):
         self.approve_review_btn = QPushButton('Approve / Accept…')
         self.approve_review_btn.setIcon(make_icon('pending'))
         self.approve_review_btn.clicked.connect(lambda: self.open_decision_dialog(reject=False))
-        pend_bar.addWidget(self.approve_review_btn)
         self.reject_review_btn = QPushButton('Reject…')
         self.reject_review_btn.clicked.connect(lambda: self.open_decision_dialog(reject=True))
-        pend_bar.addWidget(self.reject_review_btn)
+        pend_bar.addStretch()
+        pending_layout.addLayout(pend_bar)
+        pend_bar = QHBoxLayout()            # a second row: the page fits a narrow window (#32)
+        pend_bar.setSpacing(6)
         self.open_workbench_btn = QPushButton('Open QC && Visualization')
         self.open_workbench_btn.setIcon(make_icon('grid'))
         self.open_workbench_btn.clicked.connect(self.open_selected_workbench)
@@ -419,7 +429,8 @@ class Studio(QMainWindow):
         fb_bar.addWidget(self.feedback_filter)
         fb_hint = QLabel('Select a comment to inspect or reply in its Core review thread.')
         fb_hint.setObjectName('sectionHint')
-        fb_bar.addWidget(fb_hint)
+        fb_hint.setWordWrap(True)
+        fb_bar.addWidget(fb_hint, 1)
         fb_bar.addStretch()
         feedback_layout.addLayout(fb_bar)
 
@@ -456,7 +467,34 @@ class Studio(QMainWindow):
         feedback_layout.addWidget(thread_splitter, 1)
         reviews_splitter.addWidget(feedback_pane)
         reviews_splitter.setSizes([180, 340])
-        reviews_layout.addWidget(reviews_splitter, 1)
+        reviews_scroll = QScrollArea()      # the lists scroll in a short window; the decision bar stays (#32)
+        reviews_scroll.setWidgetResizable(True)
+        reviews_scroll.setFrameShape(QFrame.NoFrame)
+        reviews_splitter.setMinimumHeight(330)
+        reviews_scroll.setWidget(reviews_splitter)
+        reviews_layout.addWidget(reviews_scroll, 1)
+
+        # Persistent decision bar: the selected target, what Core and Studio say about deciding on it (#32)
+        self.review_decision_bar = QFrame()
+        self.review_decision_bar.setObjectName('decisionBar')
+        self.review_decision_bar.setFrameShape(QFrame.StyledPanel)
+        self.review_decision_bar.setAccessibleName('Review decision')
+        bar_layout = QVBoxLayout(self.review_decision_bar)
+        bar_layout.setContentsMargins(8, 5, 8, 5)
+        bar_layout.setSpacing(2)
+        self.review_decision_title = QLabel('Select a pending review to see whether a decision can be recorded.')
+        self.review_decision_title.setStyleSheet('font-weight: 700;')
+        self.review_decision_title.setWordWrap(True)
+        self.review_decision_detail = QLabel('')
+        self.review_decision_detail.setWordWrap(True)
+        self.review_decision_detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        bar_top = QHBoxLayout()
+        bar_top.addWidget(self.review_decision_title, 1)
+        bar_top.addWidget(self.approve_review_btn)      # in the fixed bar: never scrolled away (#32 review)
+        bar_top.addWidget(self.reject_review_btn)
+        bar_layout.addLayout(bar_top)
+        bar_layout.addWidget(self.review_decision_detail)
+        reviews_layout.addWidget(self.review_decision_bar)
         self.tabs.addTab(self.reviews_page, make_icon('feedback'), 'Reviews')
 
         # 6: Artifacts
@@ -524,6 +562,13 @@ class Studio(QMainWindow):
         )
         self.workbench_page.status_message.connect(self._log_info)
         self.workbench_page.decision_recorded.connect(self.refresh)
+        self.workbench_page.back_requested.connect(self.return_from_review)
+        self.workbench_page.ask_ai_requested.connect(self.ask_ai_about_review)
+        self.workbench_page.board_check = lambda kind, vid: rd.eligibility(
+            self.current, (rd.MODEL, kind, vid), fresh=self.board_fresh, connected=self.reader is not None,
+            stale_reason=getattr(self, 'stale_reason', ''))
+        self.workbench_page.recheck = lambda kind, vid, action, before: self._recheck_decision(
+            (rd.MODEL, kind, vid), action, before)
         self.tabs.addTab(self.workbench_page, make_icon('grid'), 'QC && Visualization')
 
         # 9: Workflow graph (#29)
@@ -686,7 +731,11 @@ class Studio(QMainWindow):
             bar.addWidget(w)
         bar.addWidget(self.evidence_hint, 1)
         lay.addLayout(bar)
-        self.evidence_dock.setWidget(box)
+        scroll = QScrollArea()              # fits a short window (#32)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(box)
+        self.evidence_dock.setWidget(scroll)
         self.evidence_dock.visibilityChanged.connect(
             lambda visible: visible and self.update_evidence_controls(observe=True))
         self.addDockWidget(Qt.BottomDockWidgetArea, self.evidence_dock)
@@ -766,6 +815,14 @@ class Studio(QMainWindow):
             self.statusBar().showMessage('Pin a QC finding or a plot point in the QC workbench first.')
             return
         self._add_evidence(ev.from_workbench(self.current, pinned))
+
+    def ask_ai_about_review(self):
+        """Ask AI from the QC workbench (#32): the pinned finding or point, or the version under review."""
+        found = self.workbench_page.version_evidence() if self.board_fresh else None
+        if found is None:
+            self.statusBar().showMessage('Load a model version in the QC workbench first.')
+            return
+        self._add_evidence(ev.from_workbench(self.current, found))
 
     def add_artifact_evidence(self):
         artifact = self.selected_artifact() if self.board_fresh else None
@@ -1147,6 +1204,7 @@ class Studio(QMainWindow):
         if 'reviews' in snap:
             self.display_pending_reviews(snap['reviews'])
             self.workbench_page.set_model_versions(snap['reviews'].get('model_versions', []))
+            self.workbench_page.set_study(snap['study']['name'])
         if 'artifacts' in snap:
             self.display_artifacts(snap['artifacts'])
 
@@ -1416,8 +1474,10 @@ class Studio(QMainWindow):
         pending = self.selected_pending_review()
         is_model = pending is not None and pending['review'] == 'Model QC'
         self.add_review_comment_btn.setEnabled(active and is_model)
-        self.approve_review_btn.setEnabled(active and pending is not None)
-        self.reject_review_btn.setEnabled(active and pending is not None)
+        e = self.review_eligibility(pending)
+        self.approve_review_btn.setEnabled(active and e is not None and e.approve)
+        self.reject_review_btn.setEnabled(active and e is not None and e.reject)
+        self._show_review_decision(e)
         self.open_workbench_btn.setEnabled(active and is_model)
         can_ri = active and pending is not None and (
             pending['review'] == 'Initial state' or (is_model and pending['kind'] == 'geo')
@@ -1427,6 +1487,53 @@ class Studio(QMainWindow):
         can_reply = active and self.review_thread_id is not None and bool(self.reply_input.text().strip())
         self.reply_input.setEnabled(bool(self.board_fresh and self.review_thread_id is not None and self.process is None))
         self.send_reply_btn.setEnabled(can_reply)
+
+    def review_eligibility(self, pending=None):
+        """rd.Eligibility of a pending review row (the selected one by default), on the board as it is."""
+        pending = pending or self.selected_pending_review()
+        if pending is None:
+            return None
+        return rd.eligibility(self.current, (pending['review'], pending['kind'], pending['core_id']),
+                              fresh=self.board_fresh, connected=self.reader is not None,
+                              stale_reason=getattr(self, 'stale_reason', ''))
+
+    def _show_review_decision(self, e):
+        if e is None:
+            self.review_decision_title.setText('Select a pending review to see whether a decision can be recorded.')
+            self.review_decision_detail.setText('')
+            return
+        self.review_decision_title.setText(e.summary())
+        lines = [f'⚠ {b}' for b in e.blockers] + [f'· {n}' for n in e.notes]
+        if e.approve or e.reject:
+            lines.append(f"Recording needs the confirmation word '{e.confirm_word if e.approve else 'reject'}'"
+                         + (" (or 'reject')" if e.approve and e.reject else '') + ', typed by you.')
+        self.review_decision_detail.setText('\n'.join(lines))
+
+    def _set_review_origin(self):
+        """Remember the task the engineer was on before a review link, to go back to it (#32)."""
+        page = self.tabs.currentWidget()
+        if page is self.graph_page and self.graph_page.selected():
+            self.review_origin = (page, f'Back to {self.graph_page.selected()} in the Workflow Graph')
+        elif page is self.workflow_page and self.selected_workflow_task():
+            self.review_origin = (page, f"Back to {self.selected_workflow_task()['task']} in Workflow")
+        elif page not in (self.reviews_page, self.workbench_page):
+            self.review_origin = None
+        self._show_review_origin()
+
+    def _show_review_origin(self):
+        words = self.review_origin[1] if self.review_origin else ''
+        for button in (self.review_back_btn, self.workbench_page.back_btn):
+            button.setText(words)
+            button.setVisible(bool(words))
+
+    def _from_task(self, go):
+        """A Workflow table button into a review: remember the task first, for the way back."""
+        self._set_review_origin()
+        go()
+
+    def return_from_review(self):
+        if self.review_origin is not None:
+            self.tabs.setCurrentWidget(self.review_origin[0])
 
     def select_thread(self):
         selected = self.feedback.selectedItems()
@@ -1554,9 +1661,10 @@ class Studio(QMainWindow):
                                 lambda t=task: self.run_workflow_action(t, 'build', f'Build {t} model'), cli_idle))
             if vid is not None:
                 actions.append(('Open QC & Visualization', 'grid',
-                                lambda t=task, v=vid: self.launch_embedded_workbench(t, v, f'{t} version #{v}'),
+                                lambda t=task, v=vid: self._from_task(lambda: self.launch_embedded_workbench(t, v, f'{t} version #{v}')),
                                 cli_idle))
-            actions.append(('Open Reviews', 'feedback', lambda: self.tabs.setCurrentWidget(self.reviews_page), active))
+            actions.append(('Open Reviews', 'feedback',
+                            lambda: self._from_task(lambda: self.tabs.setCurrentWidget(self.reviews_page)), active))
             if task == 'geo' and vid is not None:
                 actions.append(('Open 3D in ResInsight', 'grid',
                                 lambda v=vid: self.open_in_resinsight(geo_version_id=v, label=f'geo static view (ID {v})',
@@ -1576,7 +1684,8 @@ class Studio(QMainWindow):
                                 lambda d=did: self.open_in_resinsight(deck_id=d, label=f'initial state of deck #{d}',
                                                                        from_board=True),
                                 viewer_idle))
-            actions.append(('Open Reviews', 'feedback', lambda: self.tabs.setCurrentWidget(self.reviews_page), active))
+            actions.append(('Open Reviews', 'feedback',
+                            lambda: self._from_task(lambda: self.tabs.setCurrentWidget(self.reviews_page)), active))
             if state == 'done':
                 actions.append(('Reopen Deck', 'refresh',
                                 lambda: self.run_workflow_action('deck', 'reopen', 'Reopen deck task'), cli_idle))
@@ -1605,7 +1714,8 @@ class Studio(QMainWindow):
         elif task in ('match', 'forecast'):
             if targets.get('run_id') is not None:
                 actions.append(('Open Run in ResInsight', 'grid', self.open_study_run_in_resinsight, viewer_idle))
-            actions.append(('Open Reviews', 'feedback', lambda: self.tabs.setCurrentWidget(self.reviews_page), active))
+            actions.append(('Open Reviews', 'feedback',
+                            lambda: self._from_task(lambda: self.tabs.setCurrentWidget(self.reviews_page)), active))
             if state == 'done':
                 actions.append((f'Reopen {task}', 'refresh',
                                 lambda t=task: self.run_workflow_action(t, 'reopen', f'Reopen {t} task'), cli_idle))
@@ -1908,6 +2018,7 @@ class Studio(QMainWindow):
                     self.requests.selectRow(row)
                     break
         elif kind == 'feedback':
+            self._set_review_origin()
             if self.review_thread_id != target[1]:
                 self.reply_input.clear()        # a draft for another thread never goes to this one
             self.review_thread_id = target[1]
@@ -1915,6 +2026,7 @@ class Studio(QMainWindow):
             if self.review_thread_id != target[1]:
                 self._overview_target_gone(f'Feedback #{target[1]} is no longer on the Reviews page')
         elif kind == 'review':
+            self._set_review_origin()
             self.pending_reviews.clearSelection()       # the refresh must not restore another review (#31 review)
             self._show_reviews_page()
             self.pending_reviews.clearSelection()
@@ -1962,6 +2074,7 @@ class Studio(QMainWindow):
 
     def mark_stale(self, reason):
         self.board_fresh = False
+        self.stale_reason = reason
         self.statusBar().showMessage(f'STALE — {reason}')
         self._set_connection_badge('STALE', 'stale')
         self.summary.setText('STALE — refresh failed. The last recorded board is not current.')
@@ -2018,6 +2131,8 @@ class Studio(QMainWindow):
             self.clear_collaboration()
             self.display_artifacts([])
             self.graph_page.show_message('Loading the selected study…')     # never the previous study's graph
+            self.review_origin = None                                         # its task is another study's
+            self._show_review_origin()
         try:
             page = self.tabs.currentWidget()
             if page is self.artifact_page:
@@ -2059,6 +2174,7 @@ class Studio(QMainWindow):
         if 'reviews' in snap:
             self.display_pending_reviews(snap['reviews'])
             self.workbench_page.set_model_versions(snap['reviews'].get('model_versions', []))
+            self.workbench_page.set_study(snap['study']['name'])
         if 'artifacts' in snap:
             self.display_artifacts(snap['artifacts'])
         try:
@@ -2309,13 +2425,10 @@ class Studio(QMainWindow):
         verb = 'Reject' if reject else ('Approve' if is_model else 'Accept Initial State')
         confirm_word = 'reject' if reject else ('approve' if is_model else 'accept')
 
-        open_changes = 0
-        if is_model and self.current and 'reviews' in self.current:
-            open_changes = sum(
-                1 for row in self.current['reviews']['feedback']
-                if row['status'] == 'open' and row['severity'] == 'change'
-                and row['model_kind'] == pending['kind'] and row['version_id'] == pending['core_id']
-            )
+        before = self.review_eligibility(pending)
+        if not (before.reject if reject else before.approve):
+            QMessageBox.information(self, 'No decision possible', '\n'.join([before.summary(), *before.blockers]))
+            return
 
         dialog = QDialog(self)
         dialog.setWindowTitle(f"{verb} — {pending['kind']} {pending['name']}")
@@ -2332,9 +2445,8 @@ class Studio(QMainWindow):
         info.setWordWrap(True)
         layout.addWidget(info)
 
-        if not reject and open_changes:
-            warn = QLabel(f'Warning: {open_changes} open "change" comment(s) exist on this version. '
-                          'Core blocks approval until change requests are addressed.')
+        if before.blockers or before.notes:
+            warn = QLabel('\n'.join([f'⚠ {b}' for b in before.blockers] + [f'· {n}' for n in before.notes]))
             warn.setStyleSheet('color: #9B1C1C; font-weight: 600;')
             warn.setWordWrap(True)
             layout.addWidget(warn)
@@ -2382,8 +2494,7 @@ class Studio(QMainWindow):
                 valid_cmd = False
             copy_btn.setEnabled(valid_cmd)
             typed = confirm_edit.text().strip().lower()
-            blocked = (not reject) and open_changes > 0
-            run_btn.setEnabled(valid_cmd and typed == confirm_word and not blocked)
+            run_btn.setEnabled(valid_cmd and typed == confirm_word)
 
         comment_edit.textChanged.connect(refresh_cmd)
         confirm_edit.textChanged.connect(refresh_cmd)
@@ -2395,14 +2506,20 @@ class Studio(QMainWindow):
             ok = self.execute_review_decision(
                 pending['review'], pending['kind'], pending['core_id'], action,
                 confirm_word=confirm_edit.text().strip().lower(),
-                comment=comment_edit.text(),
+                comment=comment_edit.text(), before=before,
             )
-            if ok:
+            if ok or ok is None:            # None: refused, the target moved on; the dialog's target is gone
                 dialog.accept()
 
         def do_copy():
             text = cmd_view.toPlainText().strip()
             if text and copy_btn.isEnabled():
+                why = self._recheck_decision((pending['review'], pending['kind'], pending['core_id']), action, before)
+                if why:                     # the command would decide on what changed (#32 review)
+                    QMessageBox.warning(self, 'Not copied', f"Nothing was copied: {why.rstrip('.')}.")
+                    dialog.reject()
+                    self.refresh()
+                    return
                 QApplication.clipboard().setText(text)
                 self._log_info(f'Copied human review command: {text}')
                 dialog.accept()
@@ -2412,10 +2529,37 @@ class Studio(QMainWindow):
         buttons.rejected.connect(dialog.reject)
         dialog.exec()
 
+    def _recheck_decision(self, target, action, before):
+        """Read the study again: why a decision on target must not be recorded now, or None."""
+        if self.reader is None or self.current is None or not self.board_fresh:
+            return 'the board is not current'
+        study_id = self.current['study']['id']
+        try:
+            fresh = self.reader.snapshot(study_id, include_reviews=True)
+        except Exception as exc:
+            self.mark_stale(f'recheck before a decision failed: {exc}')
+            return f'could not read the study again ({exc})'
+        if self.current is None or self.current['study']['id'] != study_id:
+            return 'the selected study changed'
+        return rd.changed(before or rd.eligibility(self.current, target), rd.eligibility(fresh, target),
+                          'reject' if action.startswith('reject') else 'approve')
+
     def execute_review_decision(self, review_type: str, kind: str, target_id: int, action: str, *,
-                                confirm_word: str, comment: str | None = None) -> bool:
-        if not self.board_fresh or self.reader is None or self.connection is None:
+                                confirm_word: str, comment: str | None = None, before=None) -> bool | None:
+        """Record a human decision through Core's CLI, after reading the study again: if the target or what the
+        engineer saw about it (before, an rd.Eligibility) changed, nothing is recorded and None is returned."""
+        if not self.board_fresh or self.reader is None or self.connection is None or self.current is None:
             return False
+        target = (review_type, kind, target_id)
+        if before is None:
+            before = rd.eligibility(self.current, target)
+        why = self._recheck_decision(target, action, before)
+        if why:
+            QMessageBox.warning(self, 'Not recorded', f"Nothing was recorded: {why.rstrip('.')}.\n\nThe board is refreshed: "
+                                'look at the target again before deciding.')
+            self._log_info(f'Decision {action} on {kind} #{target_id} not recorded: {why}')
+            self.refresh()
+            return None
         try:
             program, args = self.reader.review_decision_command(
                 review_type, kind, target_id, action, comment=comment,
@@ -2530,12 +2674,13 @@ class Studio(QMainWindow):
                 self.open_selected_review_in_resinsight()
                 return
         if self.tabs.currentWidget() is self.workbench_page:
-            row = self.workbench_page.selected_model_version()
-            if row is not None and row.get('kind') == 'geo':
-                self.open_in_resinsight(
-                    geo_version_id=int(row['version_id']),
-                    label=f"geo static view (ID {row['version_id']})",
-                )
+            loaded = self.workbench_page.loaded_version()
+            target = self.workbench_page._resinsight_target()       # the version under review, when one is loaded
+            if target is not None:
+                self.open_in_resinsight(geo_version_id=target, label=f"geo static view (ID {target})")
+                return
+            if loaded is not None:                                  # a non-geo version under review: not another
+                self.statusBar().showMessage('The version under review has no 3D grid to open in ResInsight.')
                 return
         targets = self._study_resinsight_targets()
         if targets['run_id'] is not None:

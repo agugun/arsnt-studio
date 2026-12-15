@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import sqlite3
 from hashlib import sha256
 import pytest
@@ -129,5 +130,10 @@ def collaboration_workspace(artifact_workspace):
                                  (12,'SPE1','validated',NULL,NULL,NULL,NULL,NULL);
         INSERT INTO init_reviews VALUES (2,12,'accepted');
         """)
+        decks = con.execute("SELECT id, name FROM decks").fetchall()
+    for deck_id, name in decks:          # each deck's initialisation view, where Core keeps it (#32)
+        view = Path(artifact_workspace.file_store) / 'init_views' / f'{name}_deck{deck_id}' / 'init_view.json'
+        view.parent.mkdir(parents=True, exist_ok=True)
+        view.write_text(json.dumps({'deck_id': deck_id, 'in_place': {'FOIP': 1.0}}))
     return artifact_workspace
 

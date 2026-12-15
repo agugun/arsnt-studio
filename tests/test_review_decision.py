@@ -1,0 +1,604 @@
+"""#32: model review around evidence, blockers and the human decision."""
+import json
+import sqlite3
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QMessageBox
+
+from arsnt_studio import review_decision as rd
+from arsnt_studio.app import Studio
+from arsnt_studio.review_client import ReviewClient
+from arsnt_studio.workbench import NativeQCWorkbench
+
+
+# ---------------------------------------------------------------- the rules, no GUI
+
+def board(versions=(), feedback=(), decks=()):
+    return {'study': {'id': 1, 'name': 'SPE1'},
+            'reviews': {'model_versions': [{'kind': 'fluid', 'model_name': 'Oil', 'has_qc_report': 1, **v}
+                                           for v in versions],
+                        'feedback': list(feedback), 'pending_decks': list(decks)}}
+
+
+V2 = {'version_id': 12, 'version': 2, 'status': 'qc_ready'}
+TARGET = (rd.MODEL, 'fluid', 12)
+
+
+def test_an_eligible_version_can_be_approved_or_rejected():
+    e = rd.eligibility(board([V2]), TARGET)
+    assert (e.approve, e.reject, e.blockers) == (True, True, [])
+    assert e.title == 'fluid Oil v2 (version ID 12)' and e.confirm_word == 'approve'
+
+
+def test_an_open_change_comment_blocks_approval_only_and_is_named():
+    snap = board([V2], feedback=[
+        {'id': 4, 'model_kind': 'fluid', 'version_id': 12, 'severity': 'change', 'status': 'open', 'comment': 'Psat'},
+        {'id': 5, 'model_kind': 'fluid', 'version_id': 12, 'severity': 'question', 'status': 'open', 'comment': 'Bo?'},
+        {'id': 6, 'model_kind': 'fluid', 'version_id': 12, 'severity': 'change', 'status': 'addressed', 'comment': 'x'},
+        {'id': 7, 'model_kind': 'geo', 'version_id': 12, 'severity': 'change', 'status': 'open', 'comment': 'geo'}])
+    e = rd.eligibility(snap, TARGET)
+    assert (e.approve, e.reject) == (False, True)
+    assert len(e.blockers) == 1 and e.blockers[0].startswith('Open change comment #4: Psat')
+    assert e.notes == ['Open question #5: Bo?']
+
+
+def test_a_newer_reviewed_version_supersedes_but_a_draft_does_not():
+    newer = {'version_id': 13, 'version': 3, 'status': 'qc_ready'}
+    e = rd.eligibility(board([V2, newer]), TARGET)
+    assert (e.approve, e.reject) == (False, True) and 'Superseded by v3 (qc_ready, version ID 13)' in e.blockers[0]
+    draft = {'version_id': 13, 'version': 3, 'status': 'draft'}
+    e = rd.eligibility(board([V2, draft]), TARGET)
+    assert e.approve and e.notes == ['v3 is draft (version ID 13).']
+    other_model = {'version_id': 14, 'version': 9, 'status': 'approved', 'model_name': 'Gas'}
+    assert rd.eligibility(board([V2, other_model]), TARGET).approve
+
+
+def test_nothing_to_decide_on_a_decided_missing_or_unreported_version():
+    e = rd.eligibility(board([{**V2, 'status': 'approved'}]), TARGET)
+    assert not (e.approve or e.reject) and e.blockers == ['v2 is approved: it is not waiting for a decision.']
+    e = rd.eligibility(board([]), TARGET)
+    assert not (e.approve or e.reject) and 'not a model of this study' in e.blockers[0]
+    e = rd.eligibility(board([{**V2, 'has_qc_report': 0}]), TARGET)
+    assert e.approve and not e.has_qc_report and 'no QC report' in e.notes[0]      # the CLI path allows it
+
+
+def test_stale_or_disconnected_boards_decide_nothing():
+    e = rd.eligibility(board([V2]), TARGET, fresh=False, stale_reason='database is locked')
+    assert not (e.approve or e.reject) and e.blockers[0] == ('The board is stale (database is locked): refresh '
+                                                              'before deciding.')
+    e = rd.eligibility(board([V2]), TARGET, connected=False)
+    assert not (e.approve or e.reject) and 'not connected' in e.blockers[0]
+
+
+def test_initial_state_decisions():
+    e = rd.eligibility(board(decks=[{'id': 7, 'name': 'SPE1', 'init_view_sha256': 'aa'}]), (rd.DECK, 'deck', 7))
+    assert e.approve and e.reject and e.confirm_word == 'accept' and e.title == 'initial state of deck #7 (SPE1)'
+    e = rd.eligibility(board(decks=[{'id': 7, 'name': 'SPE1', 'init_view_sha256': None}]), (rd.DECK, 'deck', 7))
+    assert not (e.approve or e.reject) and 'arsnt deck init 7' in e.blockers[0]       # Core refuses without it
+    e = rd.eligibility(board(), (rd.DECK, 'deck', 7))
+    assert not (e.approve or e.reject) and 'no longer waiting' in e.blockers[0]
+
+
+def test_changed_refuses_whatever_moved_since_the_engineer_looked():
+    before = rd.eligibility(board([V2]), TARGET)
+    assert rd.changed(before, rd.eligibility(board([V2]), TARGET), 'approve') is None
+    change = {'id': 4, 'model_kind': 'fluid', 'version_id': 12, 'severity': 'change', 'status': 'open',
+              'comment': 'Psat'}
+    assert 'Open change comment #4' in rd.changed(before, rd.eligibility(board([V2], [change]), TARGET), 'approve')
+    # rejecting stays allowed, but the state moved: still refused, so the engineer sees it first
+    assert 'changed since you opened' in rd.changed(before, rd.eligibility(board([V2], [change]), TARGET), 'reject')
+    gone = rd.eligibility(board([{**V2, 'status': 'rejected'}]), TARGET)
+    assert 'is rejected' in rd.changed(before, gone, 'reject')
+    note = {'id': 5, 'model_kind': 'fluid', 'version_id': 12, 'severity': 'note', 'status': 'open', 'comment': 'n'}
+    assert rd.changed(before, rd.eligibility(board([V2], [note]), TARGET), 'approve') is None
+
+
+# ---------------------------------------------------------------- a Core review workbench stand-in
+
+class FakeCore:
+    """Core's review workbench API for one version: what it answers can change between two calls."""
+
+    def __init__(self, kind='fluid', name='SPE1_Oil', version=2, version_id=102):
+        self.kind, self.name, self.version, self.version_id = kind, name, version, version_id
+        self.status, self.blockers, self.comments, self.decisions, self.token = 'qc_ready', [], [], [], 'tok32'
+        core = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _send(self, obj, code=200):
+                raw = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.path.startswith('/api/meta'):
+                    self._send(core.meta())
+                elif self.path.startswith('/api/comments'):
+                    self._send({'ok': True, 'comments': core.comments})
+                else:
+                    self._send({'ok': False, 'message': 'not found'}, 404)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
+                if self.path == '/api/view':
+                    layer = body['spec'].get('layer', 1)
+                    self._send({'ok': True, 'spec': body['spec'], 'figure': {
+                        'data': [{'type': 'scatter', 'x': [0, 10, 20], 'y': [layer, 5, 9]}],
+                        'layout': {'title': {'text': f'layer {layer}'}}}})
+                elif self.path == '/api/comments':
+                    core.comments.append({'id': len(core.comments) + 1, 'severity': body['severity'],
+                                          'status': 'open', 'comment': body['comment'], 'messages': []})
+                    self._send({'ok': True})
+                elif self.path == '/api/decide':
+                    core.decisions.append(body)
+                    core.status = 'approved' if body['action'] == 'approve' else 'rejected'
+                    self._send({'ok': True, 'spoken_summary': f"{body['action']}d"})
+                else:
+                    self._send({'ok': False, 'message': 'not found'}, 404)
+
+            def log_message(self, *_):
+                pass
+
+        self.srv = HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.client = ReviewClient(f'http://127.0.0.1:{self.srv.server_address[1]}', self.token)
+
+    def meta(self):
+        return {'ok': True, 'kind': self.kind, 'model_name': self.name, 'version': self.version,
+                'version_id': self.version_id, 'status': self.status, 'views': ['layer_map'],
+                'keywords': ['PORO', 'PERMX'], 'grid': [3, 2, 5], 'wells': [],
+                'findings': [{'area': 'pvt', 'check': 'Bo', 'status': 'pass'},
+                             {'area': 'pvt', 'check': 'Rs', 'status': 'warn'}],
+                'decision': {'can_decide': True, 'status': self.status, 'confirm_text': f'{self.name} v{self.version}',
+                             'blockers': list(self.blockers), 'open_other': []}}
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+@pytest.fixture
+def core():
+    fake = FakeCore()
+    yield fake
+    fake.close()
+
+
+@pytest.fixture
+def window(qtbot, collaboration_workspace, monkeypatch):
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *a, **k: QMessageBox.Ok)
+    monkeypatch.setattr(QMessageBox, 'information', lambda *a, **k: QMessageBox.Ok)
+    w = Studio(None)
+    qtbot.addWidget(w)
+    w.timer.stop()
+    w.connect_config(str(collaboration_workspace.config))
+    w.resize(1300, 850)
+    w.show()
+    w.ws = collaboration_workspace
+    return w
+
+
+def db(window, sql, *args):
+    with sqlite3.connect(window.ws.database) as con:
+        con.execute(sql, args)
+
+
+def select_pending(window, core_id):
+    window.tabs.setCurrentWidget(window.reviews_page)
+    window.refresh()
+    row = next(i for i, r in enumerate(window.pending_review_rows) if r['core_id'] == core_id)
+    window.pending_reviews.selectRow(row)
+
+
+def recorder(window, monkeypatch):
+    calls = []
+
+    def command(review_type, kind, target_id, action, *, comment=None):
+        calls.append((review_type, kind, target_id, action))
+        word = 'reject' if action.startswith('reject') else ('approve' if review_type == rd.MODEL else 'accept')
+        return sys.executable, ['-c', f'assert input("Type \'{word}\' to confirm: ").strip() == "{word}"; '
+                                      'print("Recorded.")']
+
+    monkeypatch.setattr(window.reader, 'review_decision_command', command)
+    return calls
+
+
+# ---------------------------------------------------------------- the Reviews page
+
+def test_the_decision_bar_shows_core_eligibility_and_blockers(window):
+    select_pending(window, 102)
+    assert window.approve_review_btn.isEnabled() and window.reject_review_btn.isEnabled()
+    assert window.review_decision_title.text() == ('fluid SPE1_Oil v2 (version ID 102): qc_ready, eligible for a '
+                                                   'decision.')
+    assert 'no QC report' in window.review_decision_detail.text()
+    db(window, "INSERT INTO review_feedback(id,model_kind,model_name,version_id,comment,severity,status) "
+               "VALUES (40,'fluid','SPE1_Oil',102,'Psat too high','change','open')")
+    select_pending(window, 102)
+    assert not window.approve_review_btn.isEnabled() and window.reject_review_btn.isEnabled()
+    assert '⚠ Open change comment #40: Psat too high' in window.review_decision_detail.text()
+    window.mark_stale('database is locked')
+    assert not window.approve_review_btn.isEnabled() and not window.reject_review_btn.isEnabled()
+    assert 'The board is stale (database is locked)' in window.review_decision_detail.text()
+
+
+def test_a_version_that_changes_during_confirmation_gets_no_decision(window, monkeypatch):
+    calls = recorder(window, monkeypatch)
+    select_pending(window, 102)
+    before = window.review_eligibility()
+    # while the engineer types the confirmation word, a newer version reaches review
+    db(window, "INSERT INTO fluid_model_versions VALUES (104,1,4,'qc_ready',NULL)")
+    assert window.execute_review_decision('Model QC', 'fluid', 102, 'approve', confirm_word='approve',
+                                          before=before) is None
+    assert calls == []
+    select_pending(window, 102)
+    assert 'Superseded by v4' in window.review_decision_detail.text() and not window.approve_review_btn.isEnabled()
+    # or the version was decided elsewhere
+    db(window, "DELETE FROM fluid_model_versions WHERE id=104")
+    select_pending(window, 102)
+    before = window.review_eligibility()
+    db(window, "UPDATE fluid_model_versions SET status='rejected' WHERE id=102")
+    assert window.execute_review_decision('Model QC', 'fluid', 102, 'reject', confirm_word='reject',
+                                          before=before) is None
+    assert calls == [] and 'not recorded' in window.info_view.toPlainText()
+
+
+def test_an_unchanged_target_is_recorded_on_exactly_that_target(window, monkeypatch):
+    calls = recorder(window, monkeypatch)
+    select_pending(window, 102)
+    assert window.execute_review_decision('Model QC', 'fluid', 102, 'approve', confirm_word='approve',
+                                          before=window.review_eligibility()) is True
+    assert calls == [('Model QC', 'fluid', 102, 'approve')]
+
+
+def smallest(qtbot, window):
+    """The window at its smallest. The review pages are not what keeps it from getting smaller."""
+    for page in (window.reviews_page, window.workbench_page):
+        hint = page.minimumSizeHint()
+        # half of a 960-pixel-wide window; fonts differ between machines (CI's need 401 here, mine 325)
+        assert hint.width() <= 480 and hint.height() <= 320, (page, hint)
+    hint = window.minimumSizeHint()
+    assert hint.height() <= 700                 # a 768-pixel-high laptop screen (main: 1140)
+    window.resize(hint)
+    qtbot.wait(50)
+
+
+def inside(widget, page):
+    assert widget.isVisible() and widget.width() > 20, widget
+    assert page.rect().contains(widget.mapTo(page, widget.rect().bottomRight())), widget
+
+
+def test_the_review_page_works_in_a_small_window(qtbot, window):
+    select_pending(window, 102)
+    smallest(qtbot, window)
+    for widget in (window.review_decision_bar, window.review_decision_title, window.approve_review_btn,
+                   window.reject_review_btn):
+        inside(widget, window.reviews_page)
+    assert window.approve_review_btn.isEnabled()
+
+
+# ---------------------------------------------------------------- the QC workbench in Studio
+
+def load(window, core):
+    window.tabs.setCurrentWidget(window.workbench_page)
+    window.refresh()
+    wb = window.workbench_page
+    wb.attach_client(core.client, core.version_id)
+    return wb
+
+
+def test_the_workbench_keeps_the_context_and_the_decision_in_sight(qtbot, window, core):
+    wb = load(window, core)
+    assert wb.context_label.text() == ('Study SPE1 · fluid SPE1_Oil v2 (version ID 102) · qc_ready · QC 1 pass, '
+                                       '1 warn, 0 fail · 0 open comment(s), 0 change')
+    assert 'version ID 102' in wb.decision_header.text()
+    wb.confirm_input.setText('SPE1_Oil v2')
+    assert wb.approve_btn.isEnabled()
+    smallest(qtbot, window)
+    for widget in (wb.decision_bar, wb.decision_header, wb.confirm_input, wb.approve_btn, wb.reject_btn):
+        inside(widget, wb)                      # the decision stays in sight; the rest scrolls
+    inside(wb.context_label, wb)              # fixed above the scroll area, never scrolled away
+
+
+def test_a_stale_board_locks_the_workbench_decision(window, core):
+    wb = load(window, core)
+    wb.confirm_input.setText('SPE1_Oil v2')
+    assert wb.approve_btn.isEnabled()
+    window.mark_stale('database is locked')
+    assert not wb.approve_btn.isEnabled() and not wb.confirm_input.isEnabled()
+    wb._submit_decision('approve')
+    assert core.decisions == []
+
+
+def test_core_changing_during_confirmation_records_nothing(window, core):
+    wb = load(window, core)
+    wb.confirm_input.setText('SPE1_Oil v2')
+    core.blockers = [7]                             # a change comment arrived after the panel was drawn
+    wb.approve_btn.click()
+    assert core.decisions == []
+    assert not wb.approve_btn.isEnabled() and '#7' in wb.blocker_label.text()     # redrawn as Core has it now
+    core.blockers = []
+    wb.reload_session()
+    wb.confirm_input.setText('SPE1_Oil v2')
+    wb.approve_btn.click()
+    assert [d['version_id'] for d in core.decisions] == [102]
+
+
+def test_the_board_changing_during_confirmation_records_nothing(window, core):
+    wb = load(window, core)
+    wb.confirm_input.setText('SPE1_Oil v2')
+    assert wb.approve_btn.isEnabled()
+    db(window, "INSERT INTO fluid_model_versions VALUES (104,1,4,'approved',1)")    # superseded meanwhile
+    wb.approve_btn.click()
+    assert core.decisions == []
+    window.refresh()
+    assert not wb.approve_btn.isEnabled() and 'Superseded by v4' in wb.board_label.text()
+
+
+def test_the_decision_goes_to_the_loaded_version_not_the_selected_one(window, core):
+    wb = load(window, core)
+    other = next(i for i, row in enumerate(wb._model_versions) if row['version_id'] != 102)
+    wb.model_combo.setCurrentIndex(other)           # the engineer browses another version
+    wb.confirm_input.setText('SPE1_Oil v2')
+    wb.approve_btn.click()
+    assert [d['version_id'] for d in core.decisions] == [102]
+
+
+def test_reload_keeps_the_view_controls_and_zoom(window, core):
+    wb = load(window, core)
+    wb._arg_widgets['layer'].setValue(4)
+    ranges = [(x0 + 2, x1 - 2, y0, y1) for x0, x1, y0, y1 in wb.canvas.view_ranges()]
+    wb.canvas.restore_ranges(ranges)
+    wb.comment_input.setText('Check layer 4')
+    wb.post_comment_btn.click()                     # reloads the session from Core
+    assert len(core.comments) == 1 and wb.comments_table.rowCount() == 1
+    assert wb._arg_widgets['layer'].value() == 4 and wb.canvas.view_ranges() == ranges
+
+
+def test_ask_ai_uses_the_version_under_review(window, core):
+    wb = load(window, core)
+    wb.ask_ai_btn.click()
+    item = window.evidence_items[-1]
+    assert item.kind == 'model_version' and item.version_id == 102 and 'v2' in item.label
+    wb._on_finding_clicked(1, 0)                    # a pinned finding is what is asked about instead
+    wb.ask_ai_btn.click()
+    assert window.evidence_items[-1].kind == 'qc_finding'
+
+
+def test_resinsight_opens_the_geo_version_under_review(qtbot):
+    geo = FakeCore(kind='geo', name='Spe9Geo', version=1, version_id=7)
+    try:
+        wb = NativeQCWorkbench()
+        qtbot.addWidget(wb)
+        wb.set_active(True)
+        wb.set_model_versions([{'kind': 'geo', 'model_name': 'Spe9Geo', 'version': 2, 'version_id': 8,
+                                'status': 'draft'}])
+        wb.attach_client(geo.client, 7)
+        with qtbot.waitSignal(wb.resinsight_requested) as signal:
+            wb.resinsight_btn.click()
+        assert signal.args == ['geo', 7]
+    finally:
+        geo.close()
+
+
+def test_review_without_ai_or_resinsight(window, core):
+    """Neither tool is needed: deciding never goes through them."""
+    wb = load(window, core)
+    assert not wb.resinsight_btn.isEnabled()          # a fluid model: nothing for ResInsight
+    wb.confirm_input.setText('SPE1_Oil v2')
+    wb.decision_comment.setText('Fine')
+    wb.approve_btn.click()
+    assert [d['action'] for d in core.decisions] == ['approve'] and window.evidence_items == []
+
+
+# ---------------------------------------------------------------- back to the task
+
+def test_back_to_the_task_the_review_was_opened_from(window, core):
+    with sqlite3.connect(window.ws.database) as con:
+        con.execute("UPDATE study_tasks SET status='in_progress' WHERE study_id=1 AND task='fluid'")
+    window.tabs.setCurrentWidget(window.graph_page)
+    window.refresh()
+    page = window.graph_page
+    page.select('fluid')
+    page.view.zoom(2)
+    centre = page.view.mapToScene(page.view.viewport().rect().center())
+    review = next(page.details.item(i) for i in range(page.details.count())
+                  if page.details.item(i).text().strip().startswith('Review fluid SPE1_Oil v2'))
+    page.details.itemClicked.emit(review)
+    assert window.tabs.currentWidget() is window.reviews_page
+    assert window.review_back_btn.isVisible() and window.review_back_btn.text() == ('Back to fluid in the '
+                                                                                    'Workflow Graph')
+    window.open_selected_workbench = lambda: None  # the real one starts Core; the page switch is what matters
+    window.tabs.setCurrentWidget(window.workbench_page)
+    window.workbench_page.attach_client(core.client, 102)
+    assert window.workbench_page.back_btn.text() == 'Back to fluid in the Workflow Graph'
+    window.workbench_page.back_btn.click()
+    assert window.tabs.currentWidget() is page and page.selected() == 'fluid'
+    after = page.view.mapToScene(page.view.viewport().rect().center())
+    assert abs(after.x() - centre.x()) < 2 and abs(after.y() - centre.y()) < 2
+    window.selector.setCurrentIndex(window.selector.findData(2))      # another study: nothing to go back to
+    window.refresh()
+    assert not window.review_back_btn.isVisible() and not window.workbench_page.back_btn.isVisible()
+
+
+def test_an_inactive_workbench_decides_nothing_even_without_a_board_check(qtbot, core):
+    wb = NativeQCWorkbench()
+    qtbot.addWidget(wb)
+    wb.set_active(True)
+    wb.attach_client(core.client, 102)
+    wb.confirm_input.setText('SPE1_Oil v2')
+    assert wb.approve_btn.isEnabled()
+    wb.set_active(False)                # what the app does when the board goes stale or a command runs
+    assert not wb.approve_btn.isEnabled()
+    wb._submit_decision('approve')
+    assert core.decisions == []
+
+
+def test_the_context_says_when_core_recorded_no_findings(qtbot, core):
+    core.meta_findings = []
+    original = core.meta
+    core.meta = lambda: {**original(), 'findings': []}
+    wb = NativeQCWorkbench()
+    qtbot.addWidget(wb)
+    wb.attach_client(core.client, 102)
+    assert 'QC no findings recorded' in wb.context_label.text()
+
+
+# ---------------------------------------------------------------- after Codex's review of #68
+
+def drive_dialog(qtbot, window, *, reject=False, word='approve', before_click=None, button='Confirm'):
+    """Open the real decision dialog and act in it like the engineer: type the word, then click."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QPushButton
+    seen = {}
+
+    def act():
+        dialog = QApplication.activeModalWidget()
+        if not isinstance(dialog, QDialog):
+            QTimer.singleShot(20, act)
+            return
+        edits = dialog.findChildren(QLineEdit)
+        confirm = next(e for e in edits if 'to confirm' in e.placeholderText())
+        if reject:
+            next(e for e in edits if e is not confirm).setText('Wrong contacts')
+        confirm.setText(word)
+        if before_click:
+            before_click()
+        target = next(b for b in dialog.findChildren(QPushButton) if b.text().startswith(button))
+        seen['enabled'] = target.isEnabled()
+        target.click()
+        if dialog.isVisible():
+            dialog.reject()
+
+    QTimer.singleShot(20, act)
+    window.open_decision_dialog(reject=reject)
+    return seen
+
+
+def test_the_dialog_forwards_what_the_engineer_saw(qtbot, window, monkeypatch):
+    calls = recorder(window, monkeypatch)
+    select_pending(window, 102)
+    def meanwhile():            # a new QC report under the same ID while typing, and the board refreshes:
+        db(window, "UPDATE fluid_model_versions SET qc_report_file_id=3 WHERE id=102")     # still eligible
+        window.refresh()
+    seen = drive_dialog(qtbot, window, before_click=meanwhile)
+    assert seen['enabled'] and calls == []           # refused: not what the dialog showed
+    select_pending(window, 102)
+    drive_dialog(qtbot, window)
+    assert calls == [('Model QC', 'fluid', 102, 'approve')]
+
+
+def test_copying_the_terminal_command_rechecks_too(qtbot, window, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    QApplication.clipboard().setText('untouched')
+    select_pending(window, 102)
+    drive_dialog(qtbot, window, button='Copy terminal command', before_click=lambda: db(
+        window, "INSERT INTO review_feedback(id,model_kind,model_name,version_id,comment,severity,status) "
+                "VALUES (41,'fluid','SPE1_Oil',102,'Psat','change','open')"))
+    assert QApplication.clipboard().text() == 'untouched'
+    db(window, "DELETE FROM review_feedback WHERE id=41")
+    select_pending(window, 102)
+    drive_dialog(qtbot, window, button='Copy terminal command')
+    assert 'review approve fluid 102' in QApplication.clipboard().text()
+
+
+def test_new_evidence_under_the_same_id_gets_no_decision(window, monkeypatch, core):
+    calls = recorder(window, monkeypatch)
+    select_pending(window, 102)
+    before = window.review_eligibility()
+    db(window, "UPDATE fluid_model_versions SET qc_report_file_id=3 WHERE id=102")     # a new QC report, same ID
+    assert window.execute_review_decision('Model QC', 'fluid', 102, 'approve', confirm_word='approve',
+                                          before=before) is None
+    assert calls == []
+    # a deck's initialisation view regenerated for the same deck ID
+    deck = next(r for r in window.pending_review_rows if r['review'] == 'Initial state')
+    select_pending(window, deck['core_id'])
+    before = window.review_eligibility()
+    from arsnt_studio.collaboration import init_view_file
+    init_view_file(window.connection.file_store, {'id': deck['core_id'], 'name': deck['name']}).write_text('{"new": 1}')
+    assert window.execute_review_decision('Initial state', 'deck', deck['core_id'], 'accept-init',
+                                          confirm_word='accept', before=before) is None
+    assert calls == []
+    # the workbench: Core's report for the loaded version changed
+    meta = core.meta
+    core.meta = lambda: {**meta(), 'qc_report': 'files/qc/v2.html'}
+    wb = load(window, core)
+    wb.confirm_input.setText('SPE1_Oil v2')
+    core.meta = lambda: {**meta(), 'qc_report': 'files/qc/v2-again.html'}
+    wb.approve_btn.click()
+    assert core.decisions == []
+
+
+def test_a_deck_without_its_view_and_a_version_without_a_report(window, core):
+    window.tabs.setCurrentWidget(window.reviews_page)
+    window.refresh()
+    deck = next(r for r in window.pending_review_rows if r['review'] == 'Initial state')
+    from arsnt_studio.collaboration import init_view_file
+    init_view_file(window.connection.file_store, {'id': deck['core_id'], 'name': deck['name']}).unlink()
+    select_pending(window, deck['core_id'])
+    assert not window.approve_review_btn.isEnabled() and not window.reject_review_btn.isEnabled()
+    assert f"arsnt deck init {deck['core_id']}" in window.review_decision_detail.text()
+    meta = core.meta
+    core.meta = lambda: {**meta(), 'qc_report': None}         # Core's workbench: no report, no decision
+    wb = load(window, core)
+    wb.confirm_input.setText('SPE1_Oil v2')
+    wb.decision_comment.setText('reason')
+    assert not wb.approve_btn.isEnabled() and not wb.reject_btn.isEnabled()
+    assert 'No QC report recorded' in wb.board_label.text()
+
+
+def test_newer_siblings_of_a_model_linked_by_id_supersede(window):
+    # the study links OTHER_Oil v1 (999) through its fluid task's result; OTHER_Oil v2 then reaches review
+    db(window, "UPDATE study_tasks SET result_json='{\"version_id\": 999}' WHERE study_id=1 AND task='fluid'")
+    db(window, "INSERT INTO fluid_model_versions VALUES (1000,2,2,'qc_ready',3)")
+    snap = window.reader.snapshot(1, include_reviews=True)
+    assert {1000, 999} <= {m['version_id'] for m in snap['reviews']['model_versions']}
+    e = rd.eligibility(snap, (rd.MODEL, 'fluid', 999))
+    assert not e.approve and 'Superseded by v2' in e.blockers[0]
+
+
+def test_a_change_comment_from_the_board_shows_in_the_workbench(window, core):
+    wb = load(window, core)
+    wb.confirm_input.setText('SPE1_Oil v2')
+    assert wb.approve_btn.isEnabled()
+    db(window, "INSERT INTO review_feedback(id,model_kind,model_name,version_id,comment,severity,status) "
+               "VALUES (42,'fluid','SPE1_Oil',102,'Psat','change','open')")
+    window.refresh()                                         # the board knows; Core's panel was drawn before
+    assert not wb.approve_btn.isEnabled() and 'Open change comment #42: Psat' in wb.board_label.text()
+
+
+def test_workflow_buttons_remember_the_task(window, monkeypatch):
+    db(window, "UPDATE study_tasks SET result_json='{\"version_id\": 102}' WHERE study_id=1 AND task='fluid'")
+    monkeypatch.setattr(window, 'launch_embedded_workbench',
+                        lambda kind, vid, label: window.tabs.setCurrentWidget(window.workbench_page))
+    for name, page in (('Open Reviews', window.reviews_page), ('Open QC & Visualization', window.workbench_page)):
+        window.tabs.setCurrentWidget(window.workflow_page)
+        window.refresh()
+        row = next(r for r in range(window.workflow.rowCount()) if window.workflow.item(r, 0).text() == 'fluid')
+        window.workflow.selectRow(row)
+        action = next(a for a in window.workflow_actions_for(window.selected_workflow_task()) if a[0] == name)
+        action[2]()
+        assert window.tabs.currentWidget() is page, name
+        assert window.review_back_btn.text() == 'Back to fluid in Workflow', name
+    window.return_from_review()
+    assert window.tabs.currentWidget() is window.workflow_page
+
+
+def test_the_toolbar_opens_the_version_under_review(window, monkeypatch):
+    opened = []
+    monkeypatch.setattr(window, 'open_in_resinsight', lambda **kw: opened.append(kw))
+    wb = window.workbench_page
+    window.tabs.setCurrentWidget(wb)
+    window.refresh()
+    monkeypatch.setattr(wb, 'loaded_version', lambda: ('geo', 7))
+    wb.set_model_versions([{'kind': 'geo', 'model_name': 'G', 'version': 2, 'version_id': 8, 'status': 'draft'}])
+    window.open_smart_resinsight()
+    assert opened[-1]['geo_version_id'] == 7                 # not the selected v2 (ID 8)
+    monkeypatch.setattr(wb, 'loaded_version', lambda: ('fluid', 102))
+    window.open_smart_resinsight()
+    assert len(opened) == 1 and 'no 3D grid' in window.statusBar().currentMessage()

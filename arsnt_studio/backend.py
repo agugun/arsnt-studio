@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .artifacts import MODEL_KINDS, linked_decks, linked_model_versions, read_catalog, study_runs, task_result_id
-from .collaboration import TASK_ORDER, read_reviews
+from .collaboration import TASK_ORDER, init_view_sha256, read_reviews
 
 REVIEW_SEVERITIES = ('change', 'question', 'note')
 
@@ -262,6 +262,8 @@ class StudyReader:
             if include_artifacts:
                 snapshot['artifacts'] = read_catalog(con, study[0], tasks, spec)
             reviews = read_reviews(con, study[0], tasks, spec, feedback_id)
+            for deck in reviews['pending_decks']:       # the evidence an initial-state decision is made on (#32)
+                deck['init_view_sha256'] = init_view_sha256(self.connection.file_store, deck)
             # what waits on the human, on every refresh: the overview shows it on any page (#31)
             snapshot['pending_reviews'] = {'models': reviews['pending_models'], 'decks': reviews['pending_decks'],
                                            'feedback': [f for f in reviews['feedback'] if f['status'] == 'open']}

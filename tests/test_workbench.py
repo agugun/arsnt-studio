@@ -376,6 +376,7 @@ def test_native_qc_workbench_end_to_end_visualization_and_approval(qtbot):
         wb.show()
 
         client = ReviewClient(f'http://127.0.0.1:{srv.server_address[1]}', token)
+        wb.set_active(True)                 # the app's fresh board; decisions need it (#32)
         wb.attach_client(client, 7)
 
         assert wb.view_combo.currentText() == 'layer_map'
