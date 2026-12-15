@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import shlex
 from dataclasses import dataclass, field
+from . import review_decision as rd
 
 OPTIONAL = ('match', 'forecast')            # Core's OPTIONAL
 UNTOUCHED = ('waiting', 'ready')            # Core: an optional task in these states was never started
@@ -110,7 +111,10 @@ def attention(snapshot) -> list[Line]:
     reviews = [Line(f"{m['kind']} {m['model_name']} v{m['version']} (version ID {m['version_id']}) is QC ready: "
                     f'waiting for your review', ('review', 'Model QC', m['kind'], m['version_id']), tone='warn')
                for m in pending.get('models') or []]
-    reviews += [Line(f"Initial state of deck #{d['id']} ({d['name']}) is waiting for your decision",
+    reviews += [Line(f"Initial state of deck #{d['id']} ({d['name']}) is waiting for your decision"
+                     + (f" again: accepted by {d.get('was') or 'someone'}, but since then {d['since']}; "
+                        f"{rd.next_step(d['id'], d['since'])}"
+                        if d.get('since') else ''),                   # its acceptance no longer the deck's (#73)
                      ('review', 'Initial state', 'deck', d['id']), tone='warn')
                 for d in pending.get('decks') or []]
     comments = _open_comments(snapshot)

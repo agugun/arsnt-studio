@@ -247,7 +247,8 @@ def details(snapshot, graph: Graph, name: str) -> list[Line]:
                   ('review', 'Model QC', m['kind'], m['version_id']), tone='warn')
              for m in pending.get('models') or [] if m['kind'] == name]
     if name == 'deck':
-        links += [Line(f"Review the initial state of deck #{d['id']} ({d['name']})",
+        links += [Line(f"Review the initial state of deck #{d['id']} ({d['name']})"
+                       + (f" again: {d['since']}" if d.get('since') else ''),          # #73
                        ('review', 'Initial state', 'deck', d['id']), tone='warn') for d in pending.get('decks') or []]
     links += [Line(f"Feedback #{f['id']} on {f['model_kind']} {f['model_name']} (waits on "
                    f"{(f.get('waiting_on') or 'the modeler').lower()})", ('feedback', f['id']))

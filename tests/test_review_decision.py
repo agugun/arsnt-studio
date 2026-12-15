@@ -841,3 +841,120 @@ def test_a_refusal_is_told_from_an_unknown_outcome(window, monkeypatch, script, 
     select_pending(window, 102)
     assert window.execute_review_decision('Model QC', 'fluid', 102, 'approve', confirm_word='approve') is None
     assert seen == [title]
+
+
+# ---------------------------------------------------------------- #73: a deck whose acceptance is no longer its own
+
+def core_answers(window, monkeypatch, decks, *, contract='contract-1-review-list.json', returncode=0):
+    """Core's `arsnt contract --json` (captured, agugun/arsnt#347) and its `review list --json`, as a fake."""
+    import subprocess
+
+    from arsnt_studio import backend
+    from tests.test_backend import core_contract
+    state = {'decks': decks, 'returncode': returncode, 'calls': []}
+    answer = core_contract(window.ws, contract)
+    monkeypatch.setattr(backend.shutil, 'which', lambda _: '/test/arsnt')
+
+    def run(command, **kwargs):
+        state['calls'].append(command[3:])
+        if command[3:5] == ['review', 'list']:
+            return subprocess.CompletedProcess(command, state['returncode'], stdout=json.dumps(
+                {'versions': [], 'decks': state['decks']}), stderr='database is locked' if state['returncode'] else '')
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(answer), stderr='')
+    monkeypatch.setattr(backend.subprocess, 'run', run)
+    window.reader.contract = None
+    window.reader._waiting = None
+    return state
+
+
+def lists(state):
+    return sum(c[:2] == ['review', 'list'] for c in state['calls'])
+
+
+AGAIN = {'id': 12, 'name': 'SPE1', 'created_at': '', 'since': rd.REMADE, 'was': 'tester'}
+CHANGED = {**AGAIN, 'since': 'its deck file changed'}
+
+
+def test_a_deck_accepted_no_longer_its_own_waits_again_and_can_be_decided(window, monkeypatch):
+    from arsnt_studio.overview import attention
+    core = core_answers(window, monkeypatch, [AGAIN, {**AGAIN, 'id': 99, 'name': 'OTHER'},
+                                              {'id': 10, 'name': 'SPE1', 'created_at': '', 'since': None,
+                                               'was': None}])
+    select_pending(window, 12)
+    ids = [(r['core_id'], r['state']) for r in window.pending_review_rows if r['review'] == rd.DECK]
+    assert (12, 'Waiting again') in ids and (10, 'Awaiting decision') in ids and 99 not in [i for i, _ in ids]
+    e = window.review_eligibility()
+    assert e.approve and e.reject and e.status == f'waiting again: since its acceptance, {rd.REMADE}'
+    assert any(f'deck #12 (SPE1) is waiting for your decision again: accepted by tester, but since then {rd.REMADE}; '
+               'look at its view and accept it again (`arsnt review accept-init 12`)' in line.text
+               for line in attention(window.current))
+    from arsnt_studio import graph as gm
+    links = gm.details(window.current, gm.build(window.current), 'deck')
+    assert any(line.text == f'Review the initial state of deck #12 (SPE1) again: {rd.REMADE}' for line in links)
+    before = lists(core)
+    calls = recorder(window, monkeypatch)
+    assert window.execute_review_decision(rd.DECK, 'deck', 12, 'accept-init', confirm_word='accept') is True
+    assert calls == [(rd.DECK, 'deck', 12, 'accept-init')] and len(window.shown_calls[-1]['view_sha256']) == 64
+    assert lists(core) > before                                          # the recheck asked Core afresh
+
+
+def test_a_deck_core_no_longer_lists_gets_no_decision(window, monkeypatch):
+    core = core_answers(window, monkeypatch, [AGAIN])
+    calls = recorder(window, monkeypatch)
+    select_pending(window, 12)
+    before = window.review_eligibility()
+    core['decks'] = []                                                   # accepted again elsewhere meanwhile
+    assert window.execute_review_decision(rd.DECK, 'deck', 12, 'accept-init', confirm_word='accept',
+                                          before=before) is None
+    assert calls == []
+
+
+def test_core_is_asked_again_only_when_something_it_checks_may_have_changed(window, monkeypatch):
+    from pathlib import Path
+
+    from arsnt_studio import backend
+    core = core_answers(window, monkeypatch, [AGAIN])
+    window.tabs.setCurrentWidget(window.reviews_page)
+    window.refresh()
+    assert lists(core) == 1
+    window.refresh()
+    assert lists(core) == 1                                              # nothing changed: Core's last answer
+    view = Path(window.ws.file_store) / 'init_views' / 'SPE1_deck12' / 'init_view.json'
+    view.write_text('{"made": "again"}')
+    window.refresh()
+    assert lists(core) == 2                                              # a file Core checks changed
+    db(window, "UPDATE studies SET spec_json = json_set(spec_json, '$.flow_options', json('[\"--x\"]'))")
+    window.refresh()
+    assert lists(core) == 3                                              # the study's Flow options changed
+    later = backend.time.monotonic() + backend.WAITING_TTL + 1
+    monkeypatch.setattr(backend.time, 'monotonic', lambda: later)
+    window.refresh()
+    assert lists(core) == 4                                              # and at least every WAITING_TTL
+
+
+def test_an_older_core_or_one_that_fails_leaves_the_board_as_before(window, monkeypatch):
+    core = core_answers(window, monkeypatch, [AGAIN], contract='contract-1-current.json')
+    window.tabs.setCurrentWidget(window.reviews_page)
+    window.refresh()
+    assert lists(core) == 0 and 12 not in [r['core_id'] for r in window.pending_review_rows]
+    assert 10 in [r['core_id'] for r in window.pending_review_rows]
+    core = core_answers(window, monkeypatch, [AGAIN], returncode=1)
+    window.refresh()
+    assert lists(core) == 1 and 12 not in [r['core_id'] for r in window.pending_review_rows]
+    assert 'database is locked' in window.reader.waiting_error and window.board_fresh
+
+
+def test_a_deck_whose_files_changed_is_told_to_make_its_view_again_first(window, monkeypatch):
+    """Core refuses a decision on a view that is no longer the deck's (init_review._ready): the board says so first."""
+    from arsnt_studio.overview import attention
+    core_answers(window, monkeypatch, [CHANGED])
+    calls = recorder(window, monkeypatch)
+    select_pending(window, 12)
+    e = window.review_eligibility()
+    assert not e.approve and not e.reject
+    assert e.blockers == ['Deck #12: make its initialisation view again (`arsnt deck init 12`), then look at it and '
+                          'accept it (`arsnt review accept-init 12`).']
+    assert any('since then its deck file changed; make its initialisation view again (`arsnt deck init 12`)'
+               in line.text for line in attention(window.current))
+    assert window.execute_review_decision(rd.DECK, 'deck', 12, 'accept-init', confirm_word='accept') in (None, False)
+    assert calls == []
