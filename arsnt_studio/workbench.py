@@ -322,6 +322,7 @@ class NativeQCWorkbench(QWidget):
         self.board_check = None
         self.recheck = None
         self._shown_decision: tuple | None = None   # Core's decision state as rendered, compared before deciding
+        self._shown_submission: tuple = (None, None)  # the QC report and submission shown: Core checks them (#69)
 
         self.server = WorkbenchServer(self)
         self.server.ready.connect(self._on_server_ready)
@@ -769,6 +770,7 @@ class NativeQCWorkbench(QWidget):
         self.thread_view.clear()
         self.decision_header.setText('No model loaded.')
         self._shown_decision = None
+        self._shown_submission = (None, None)
         self.blocker_label.setVisible(False)
         self.confirm_input.clear()
         self.decision_comment.clear()
@@ -1122,6 +1124,7 @@ class NativeQCWorkbench(QWidget):
         can_decide = bool(dec.get('can_decide'))
 
         self._shown_decision = (status, confirm_text, tuple(blockers), can_decide)
+        self._shown_submission = (dec.get('qc_report_file_id'), dec.get('qc_ready_at'))
         self.decision_header.setText(f'Decision on {kind} {name} v{ver} (version ID {self._version_id}) '
                                      f'[{status}]')
         self.confirm_label.setText(f"Type '{confirm_text}':")
@@ -1156,14 +1159,23 @@ class NativeQCWorkbench(QWidget):
         and a missing QC report, beside Core's own state."""
         lines = []
         if self._meta is not None and not self._meta.get('qc_report', True):
-            lines.append("⚠ No QC report recorded: Core's workbench records no decision on this version.")
+            lines.append("⚠ No QC report recorded: Core records no decision on this version.")
+        if self._board_has_another_report(board):
+            lines.append('⚠ The board shows another QC report for this version than the one shown here: '
+                         'Refresh to see what you decide on.')
         if board is not None:
             shown = (self._shown_decision or ((), (), ()))[2]          # the change comments Core's panel lists
-            lines += [f'⚠ {b}' for b in board.blockers
-                      if not any(b.startswith(f'Open change comment #{i}:') for i in shown)]
-            lines += [f'· {n}' for n in board.notes if 'no QC report' not in n]
+            lines += [f'⚠ {b}' for b in board.blockers if 'no QC report' not in b       # said once, above
+                      and not any(b.startswith(f'Open change comment #{i}:') for i in shown)]
+            lines += [f'· {n}' for n in board.notes]
         self.board_label.setText('\n'.join(lines))
         self.board_label.setVisible(bool(lines))
+
+    def _board_has_another_report(self, board) -> bool:
+        """The study's board has read another QC report for this version than Core's panel shows (#69)."""
+        shown = self._shown_submission[0]
+        on_board = (board.evidence or (None,))[0] if board is not None else None
+        return shown is not None and on_board is not None and int(on_board) != int(shown)
 
     def _update_decision_buttons(self):
         if self._client is None or self._meta is None:
@@ -1175,8 +1187,8 @@ class NativeQCWorkbench(QWidget):
         dec = self._meta.get('decision') or {}
         board = self._board()
         self._show_board(board)
-        board_ok = board is None or board.reject or board.approve
-        has_report = bool(self._meta.get('qc_report', True))   # Core's decide_version refuses without one
+        board_ok = (board is None or board.reject or board.approve) and not self._board_has_another_report(board)
+        has_report = bool(self._meta.get('qc_report', True))   # Core refuses any decision without one
         ready = self._active and board_ok and has_report and (dec.get('status') == 'qc_ready') \
             and bool(dec.get('can_decide'))
         self.confirm_input.setEnabled(ready)
@@ -1201,16 +1213,22 @@ class NativeQCWorkbench(QWidget):
             self.confirm_input.clear()
             self.reload_session()
             return
+        report, submitted = self._shown_submission
         try:
             res = self._client.decide(
                 self._version_id,
                 action,
                 confirm=self.confirm_input.text().strip(),
                 comment=self.decision_comment.text().strip(),
+                qc_report_file_id=report, qc_ready_at=submitted,
             )
         except ReviewClientError as exc:
-            QMessageBox.warning(self, f'{action.capitalize()} failed', str(exc))
-            self.status_message.emit(f'Native {action} failed: {exc}')
+            # Core refused (or couldn't be reached): say why, show the version as it is now, never resend (#69)
+            QMessageBox.warning(self, f'{action.capitalize()} not recorded', f'{exc}\n\n'
+                                'Look at the version again before deciding.')
+            self.status_message.emit(f'Native {action} not recorded: {exc}')
+            self.confirm_input.clear()
+            self.reload_session()
             return
         summary = res.get('spoken_summary') or f'Recorded {action} decision.'
         self.status_message.emit(summary)
@@ -1238,6 +1256,8 @@ class NativeQCWorkbench(QWidget):
                bool(dec.get('can_decide')))
         if meta.get('qc_report') != self._meta.get('qc_report'):
             return f'{kind} version ID {vid} has another QC report now'
+        if (dec.get('qc_report_file_id'), dec.get('qc_ready_at')) != self._shown_submission:
+            return f'{kind} version ID {vid} was resubmitted since it was shown (another QC report or submission)'
         if now != self._shown_decision:
             return (f"{kind} version ID {vid} changed since it was shown: now {now[0]}"
                     + (f", open change comment(s) {', '.join(f'#{i}' for i in now[2])}" if now[2] else ''))

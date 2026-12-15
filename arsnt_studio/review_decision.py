@@ -6,16 +6,16 @@ reaching the wrong target. Core refuses:
 - a model version that is not qc_ready (models.decide, the approvals_require_qc_ready trigger);
 - a rejection without a reason (models.decide, init_review.reject);
 - an initial-state decision on a deck that already has one (init_review._record);
-- in its review workbench only (review_app.decide_version): approving a version with open "change" comments, and
-  any decision on a version without a QC report. `arsnt review approve`, which the Reviews page runs, checks
-  neither (for agugun/arsnt#325). Studio applies the change-comment rule on both paths, as the Reviews page
-  did before #32; a missing QC report is shown, and blocks only the workbench, where Core refuses it.
+- approving a version with open "change" comments, and any decision on a version without a QC report: since
+  agugun/arsnt#336 on every path (models.decide), the terminal's `arsnt review approve` as well as the workbench.
 Studio's own guards: a stale or disconnected board, a target no longer on the board, and a version superseded by a
 newer qc_ready or approved version of the same model (approval only: rejecting an old version stays possible).
 
 Before recording, the caller reads the study again and asks `changed` whether anything the engineer saw moved,
 the evidence included (the QC report's ID and hash, the initialisation view's hash). Between that last read and Core's
-write a change can still slip in: only Core can check and write in one step (agugun/arsnt#325).
+write a change can still slip in; Core closes it (agugun/arsnt#336) by checking, in the transaction that records the
+decision, what the caller says it showed: the terminal the report it printed, Studio's workbench the report and
+submission its decision bar showed (#69).
 """
 from __future__ import annotations
 
@@ -80,8 +80,9 @@ def _model(reviews, target) -> Eligibility:
         e.blockers.append(f"v{row['version']} is {row['status']}: it is not waiting for a decision.")
         return e
     e.has_qc_report = bool(row.get('has_qc_report') or row.get('qc_report_file_id'))
-    if not e.has_qc_report:
-        e.notes.append(f"v{row['version']} has no QC report recorded: the QC workbench can't decide on it.")
+    if not e.has_qc_report:                  # Core refuses any decision without one, on every path (#69)
+        e.blockers.append(f"v{row['version']} has no QC report recorded: Core records no decision on it.")
+        return e
     e.reject = True
     newer = [m for m in versions if m['model_name'] == row['model_name'] and m['version'] > row['version']]
     superseding = [m for m in newer if m['status'] in ('qc_ready', 'approved')]
