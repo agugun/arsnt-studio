@@ -42,7 +42,8 @@ def read_reviews(con, study, task_rows, spec, feedback_id):
         model_versions.extend({'kind': kind, **dict(row)} for row in con.execute(f"""
             SELECT v.id AS version_id, m.name AS model_name, v.version, v.status,
                    v.qc_report_file_id IS NOT NULL AS has_qc_report, v.qc_report_file_id,
-                   (SELECT sha256 FROM files WHERE id = v.qc_report_file_id) AS qc_report_sha256
+                   (SELECT sha256 FROM files WHERE id = v.qc_report_file_id) AS qc_report_sha256,
+                   v.qc_ready_at
             FROM {kind}_model_versions v JOIN {kind}_models m ON m.id = v.{kind}_model_id
             WHERE (m.name = ? OR m.id IN (SELECT {kind}_model_id FROM {kind}_model_versions
                                          WHERE id IN ({placeholders})))

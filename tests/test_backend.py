@@ -231,3 +231,36 @@ def test_review_cli_argument_validation(workspace):
         workspace.review_decision_args('Model QC', 'geo', 102, 'reject')
     with pytest.raises(ValueError, match='requires a comment'):
         workspace.review_decision_args('Initial state', 'deck', 10, 'reject-init')
+
+
+# ---------------------------------------------------------------- #71: what the engineer was shown, when declared
+
+def test_the_options_are_used_only_once_core_declares_them(workspace, monkeypatch):
+    """Core's real contract before and after agugun/arsnt#339: the same revision, the options declared only after."""
+    from arsnt_studio.backend import declared
+    old, new = core_contract(workspace), core_contract(workspace, 'contract-1-decision-shown.json')
+    assert old['contract'] == new['contract'] == 1
+    for command, option in (('review approve', '--qc-report'), ('review reject', '--submitted'),
+                            ('review accept-init', '--view-sha256'), ('review reject-init', '--view-sha256')):
+        assert declared(new, command, option) and not declared(old, command, option)
+    assert not declared(new, 'review approve', '--qc') and not declared(None, 'review approve', '--qc-report')
+    shown = {'qc_report': 23, 'submitted': '2026-12-15 10:00:00.123456'}
+    fake_core(monkeypatch, new)
+    reader = StudyReader(workspace)
+    _, args = reader.review_decision_command('Model QC', 'fluid', 3, 'approve', shown=shown)
+    assert args[-4:] == ['--qc-report', '23', '--submitted', '2026-12-15 10:00:00.123456']
+    assert "--submitted '2026-12-15 10:00:00.123456'" in reader.review_decision_shell_command(
+        'Model QC', 'fluid', 3, 'reject', comment='Psat high', shown=shown)
+    _, args = reader.review_decision_command('Initial state', 'deck', 4, 'accept-init', shown={'view_sha256': 'ab12'})
+    assert args[-2:] == ['--view-sha256', 'ab12']
+    fake_core(monkeypatch, old)                          # a Core from before: the command as before, no options
+    _, args = StudyReader(workspace).review_decision_command('Model QC', 'fluid', 3, 'approve', shown=shown)
+    assert args[-2:] == ['fluid', '3']
+
+
+def test_the_shown_options_are_never_passed_empty_or_misplaced(workspace):
+    connection = StudyReader(workspace).connection
+    args = connection.review_decision_args('Model QC', 'fluid', 3, 'approve', shown={'qc_report': 23, 'submitted': ' '})
+    assert args[-2:] == ['--qc-report', '23']
+    with pytest.raises(ValueError, match='Unsupported option'):
+        connection.review_decision_args('Initial state', 'deck', 4, 'accept-init', shown={'qc_report': 23})

@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 import os
+import re
 import shlex
 import shutil
 import sqlite3
@@ -29,6 +30,19 @@ def check_schema(con):
     if version != SCHEMA_VERSION:
         raise ValueError(f'Unsupported ARSNT database schema {version}. Studio supports schema {SCHEMA_VERSION}. '
                          'Run `arsnt contract` in the workspace for the recovery.')
+
+
+# What a terminal decision is told the engineer was shown (agugun/arsnt#339), by review type: the option for each.
+SHOWN_OPTIONS = {'Model QC': {'qc_report': '--qc-report', 'submitted': '--submitted'},
+                 'Initial state': {'view_sha256': '--view-sha256'}}
+
+
+def declared(contract: dict | None, command: str, option: str) -> bool:
+    """Whether Core's contract declares option for command. Additions don't bump the contract revision, so an older
+    Core answers the same revision without it: Studio uses an option only once it is declared (agugun/arsnt#339,
+    docs/studio-contract.md step 3)."""
+    args = (((contract or {}).get('commands') or {}).get(command) or {}).get('args') or ''
+    return re.search(rf'(?<![\w-]){re.escape(option)}(?![\w-])', args) is not None
 
 
 def parse_contract(stdout: str, returncode: int, connection: 'Connection', *, stderr: str = '') -> dict:
@@ -113,7 +127,9 @@ class Connection:
         return ['--config', str(self.config), 'review', 'thread', str(feedback_id), '--reply', clean_reply]
 
     def review_decision_args(self, review_type: str, kind: str, target_id: int, action: str, *,
-                             comment: str | None = None) -> list[str]:
+                             comment: str | None = None, shown: dict | None = None) -> list[str]:
+        """shown: what the engineer was shown ({'qc_report', 'submitted'} or {'view_sha256'}), passed so Core refuses
+        the decision if it changed (agugun/arsnt#339); only the options the caller found declared."""
         if type(target_id) is not int or target_id <= 0:
             raise ValueError('Review target ID must be a positive integer.')
         clean_comment = (comment or '').strip()
@@ -135,6 +151,13 @@ class Connection:
             raise ValueError(f'Unsupported review type: {review_type}')
         if clean_comment:
             args.extend(['--comment', clean_comment])
+        allowed = SHOWN_OPTIONS[review_type]
+        for key, value in (shown or {}).items():
+            if key not in allowed:
+                raise ValueError(f'Unsupported option for a {review_type} decision: {key}')
+            if value is None or str(value).strip() == '':
+                continue                         # never passed empty: Core refuses an empty one
+            args.extend([allowed[key], str(value)])
         return args
 
     def review_workbench_args(self, kind: str, version_id: int, *, no_open: bool = False,
@@ -367,11 +390,19 @@ class StudyReader:
         executable = self._verified_cli()
         return executable, self.connection.review_reply_args(feedback_id, reply)
 
+    def _declared_shown(self, review_type: str, action: str, shown: dict | None) -> dict:
+        """The part of shown that Core's contract declares for this command; the rest is left out (an older Core)."""
+        command = f'review {action}'
+        return {k: v for k, v in (shown or {}).items()
+                if k in SHOWN_OPTIONS.get(review_type, {}) and declared(self.contract, command,
+                                                                         SHOWN_OPTIONS[review_type][k])}
+
     def review_decision_command(self, review_type: str, kind: str, target_id: int, action: str, *,
-                                comment: str | None = None) -> tuple[str, list[str]]:
-        executable = self._verified_cli()
+                                comment: str | None = None, shown: dict | None = None) -> tuple[str, list[str]]:
+        executable = self._verified_cli()            # reads Core's contract, so the options are checked against it
         return executable, self.connection.review_decision_args(
             review_type, kind, target_id, action, comment=comment,
+            shown=self._declared_shown(review_type, action, shown),
         )
 
     def review_workbench_command(self, kind: str, version_id: int, *,
@@ -393,8 +424,14 @@ class StudyReader:
         return executable, self.connection.workflow_action_args(study, task, action)
 
     def review_decision_shell_command(self, review_type: str, kind: str, target_id: int, action: str, *,
-                                      comment: str | None = None) -> str:
-        args = self.connection.review_decision_args(review_type, kind, target_id, action, comment=comment)
+                                      comment: str | None = None, shown: dict | None = None) -> str:
+        if shown and self.contract is None:          # once: the copied command carries only declared options
+            try:
+                self._verified_cli()
+            except ValueError:                       # no Core to ask here: the command as before, without them
+                pass
+        args = self.connection.review_decision_args(review_type, kind, target_id, action, comment=comment,
+                                                    shown=self._declared_shown(review_type, action, shown))
         return shlex.join(['arsnt', *args])
 
     def review_workbench_shell_command(self, kind: str, version_id: int) -> str:

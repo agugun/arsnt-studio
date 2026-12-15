@@ -218,8 +218,9 @@ def select_pending(window, core_id):
 def recorder(window, monkeypatch):
     calls = []
 
-    def command(review_type, kind, target_id, action, *, comment=None):
+    def command(review_type, kind, target_id, action, *, comment=None, shown=None):
         calls.append((review_type, kind, target_id, action))
+        window.shown_calls = getattr(window, 'shown_calls', []) + [shown]
         word = 'reject' if action.startswith('reject') else ('approve' if review_type == rd.MODEL else 'accept')
         return sys.executable, ['-c', f'assert input("Type \'{word}\' to confirm: ").strip() == "{word}"; '
                                       'print("Recorded.")']
@@ -251,7 +252,7 @@ def test_a_version_that_changes_during_confirmation_gets_no_decision(window, mon
     select_pending(window, 102)
     before = window.review_eligibility()
     # while the engineer types the confirmation word, a newer version reaches review
-    db(window, "INSERT INTO fluid_model_versions VALUES (104,1,4,'qc_ready',NULL)")
+    db(window, "INSERT INTO fluid_model_versions(id, fluid_model_id, version, status, qc_report_file_id) VALUES (104,1,4,'qc_ready',NULL)")
     assert window.execute_review_decision('Model QC', 'fluid', 102, 'approve', confirm_word='approve',
                                           before=before) is None
     assert calls == []
@@ -352,7 +353,7 @@ def test_the_board_changing_during_confirmation_records_nothing(window, core):
     wb = load(window, core)
     wb.confirm_input.setText('SPE1_Oil v2')
     assert wb.approve_btn.isEnabled()
-    db(window, "INSERT INTO fluid_model_versions VALUES (104,1,4,'approved',1)")    # superseded meanwhile
+    db(window, "INSERT INTO fluid_model_versions(id, fluid_model_id, version, status, qc_report_file_id) VALUES (104,1,4,'approved',1)")    # superseded meanwhile
     wb.approve_btn.click()
     assert core.decisions == []
     window.refresh()
@@ -574,7 +575,7 @@ def test_a_deck_without_its_view_and_a_version_without_a_report(window, core):
 def test_newer_siblings_of_a_model_linked_by_id_supersede(window):
     # the study links OTHER_Oil v1 (999) through its fluid task's result; OTHER_Oil v2 then reaches review
     db(window, "UPDATE study_tasks SET result_json='{\"version_id\": 999}' WHERE study_id=1 AND task='fluid'")
-    db(window, "INSERT INTO fluid_model_versions VALUES (1000,2,2,'qc_ready',3)")
+    db(window, "INSERT INTO fluid_model_versions(id, fluid_model_id, version, status, qc_report_file_id) VALUES (1000,2,2,'qc_ready',3)")
     snap = window.reader.snapshot(1, include_reviews=True)
     assert {1000, 999} <= {m['version_id'] for m in snap['reviews']['model_versions']}
     e = rd.eligibility(snap, (rd.MODEL, 'fluid', 999))
@@ -731,3 +732,59 @@ def test_the_client_tells_a_refusal_from_no_answer(core):
     with pytest.raises(ReviewClientError) as e:
         ReviewClient(f'http://127.0.0.1:{port}', 'tok').decide(102, 'approve', 'SPE1_Oil v2', qc_report_file_id=2)
     assert not e.value.refused
+
+
+# ---------------------------------------------------------------- #71: the Reviews page passes what it showed
+
+def test_the_reviews_page_passes_the_report_and_submission_shown(window, monkeypatch):
+    calls = recorder(window, monkeypatch)
+    select_pending(window, 102)
+    assert window.execute_review_decision('Model QC', 'fluid', 102, 'approve', confirm_word='approve') is True
+    assert window.shown_calls[-1] == {'qc_report': 1, 'submitted': '2026-12-15 10:00:00.000000'}
+    deck = next(r for r in window.pending_review_rows if r['review'] == 'Initial state')
+    select_pending(window, deck['core_id'])
+    shown = rd.shown(window.review_eligibility())
+    assert window.execute_review_decision('Initial state', 'deck', deck['core_id'], 'accept-init',
+                                          confirm_word='accept') is True
+    assert window.shown_calls[-1] == shown and len(shown['view_sha256']) == 64
+    assert len(calls) == 2
+
+
+def test_a_resubmission_with_the_same_report_gets_no_decision(window, monkeypatch):
+    calls = recorder(window, monkeypatch)
+    select_pending(window, 102)
+    before = window.review_eligibility()
+    db(window, "UPDATE fluid_model_versions SET qc_ready_at='2026-12-15 10:05:00.000001' WHERE id=102")   # same report
+    assert window.execute_review_decision('Model QC', 'fluid', 102, 'approve', confirm_word='approve',
+                                          before=before) is None
+    assert calls == []
+    assert 'a resubmission' in rd.changed(before, window.review_eligibility(), 'approve')
+
+
+def test_cores_refusal_is_shown_and_not_retried(window, monkeypatch):
+    seen, runs = [], []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda _p, title, text, *a: seen.append((title, text)) or QMessageBox.Ok)
+
+    def command(review_type, kind, target_id, action, *, comment=None, shown=None):
+        runs.append(shown)                  # Core's answer when the version changed after Studio's last check
+        return sys.executable, ['-c', 'import sys; print("fluid SPE1_Oil v2 was resubmitted since you were shown it; '
+                                      'nothing was recorded."); sys.exit(1)']
+    monkeypatch.setattr(window.reader, 'review_decision_command', command)
+    select_pending(window, 102)
+    refreshed = []
+    monkeypatch.setattr(window, 'refresh', lambda *a, **k: refreshed.append(1))
+    assert window.execute_review_decision('Model QC', 'fluid', 102, 'approve', confirm_word='approve') is None
+    assert len(runs) == 1 and refreshed                                     # once, then the board again
+    assert seen and seen[-1][0] == 'Review decision not recorded' and 'resubmitted since' in seen[-1][1]
+
+
+def test_the_copied_command_carries_what_the_dialog_showed(qtbot, window):
+    from pathlib import Path
+    from PySide6.QtWidgets import QApplication
+    window.reader.contract = json.loads((Path(__file__).parent / 'fixtures' / 'contract-1-decision-shown.json')
+                                        .read_text())                       # Core with agugun/arsnt#339
+    QApplication.clipboard().setText('untouched')
+    select_pending(window, 102)
+    drive_dialog(qtbot, window, button='Copy terminal command')
+    assert QApplication.clipboard().text().endswith(
+        "review approve fluid 102 --qc-report 1 --submitted '2026-12-15 10:00:00.000000'")

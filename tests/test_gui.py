@@ -540,7 +540,7 @@ def test_embedded_qc_workbench_and_approval_flow(qtbot, collaboration_workspace,
     )
     monkeypatch.setattr(
         window.reader, 'review_decision_command',
-        lambda review_type, kind, target_id, action, *, comment=None: (sys.executable, ['-c', approve_script]),
+        lambda review_type, kind, target_id, action, *, comment=None, shown=None: (sys.executable, ['-c', approve_script]),
     )
     ok = window.execute_review_decision('Model QC', 'fluid', 102, 'approve', confirm_word='approve')
     assert ok is True

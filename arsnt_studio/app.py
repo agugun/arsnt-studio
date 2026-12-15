@@ -2485,7 +2485,7 @@ class Studio(QMainWindow):
             try:
                 cmd = self.reader.review_decision_shell_command(
                     pending['review'], pending['kind'], pending['core_id'], action,
-                    comment=comment_edit.text(),
+                    comment=comment_edit.text(), shown=rd.shown(before),     # what this dialog shows (#71)
                 )
                 cmd_view.setPlainText(cmd)
                 valid_cmd = True
@@ -2563,6 +2563,7 @@ class Studio(QMainWindow):
         try:
             program, args = self.reader.review_decision_command(
                 review_type, kind, target_id, action, comment=comment,
+                shown=rd.shown(before),     # Core refuses if what the engineer saw changed (agugun/arsnt#339, #71)
             )
         except Exception as exc:
             QMessageBox.warning(self, 'Cannot record decision', str(exc))
@@ -2574,10 +2575,12 @@ class Studio(QMainWindow):
             QMessageBox.warning(self, 'Review decision failed', str(exc))
             self._log_info(f'Review decision failed: {exc}')
             return False
-        if not ok:
-            QMessageBox.warning(self, 'Review decision failed', output)
-            self._log_info(f'Review decision failed: {output}')
-            return False
+        if not ok:          # Core refused (or failed): say why, show the board as it is now, never retry (#71)
+            QMessageBox.warning(self, 'Review decision not recorded', f'{output}\n\nThe board is refreshed: look at '
+                                'the target again before deciding.')
+            self._log_info(f'Review decision not recorded: {output}')
+            self.refresh()
+            return None
         self._log_info(f'Decision recorded: {output}')
         self.statusBar().showMessage(f'Recorded {action} on {kind} #{target_id}')
         self.refresh()
