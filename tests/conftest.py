@@ -123,7 +123,7 @@ def artifact_workspace(workspace):
 def collaboration_workspace(artifact_workspace):
     with sqlite3.connect(artifact_workspace.database) as con:
         con.executescript("""
-        INSERT INTO fluid_model_versions VALUES (102,1,2,'qc_ready',NULL),(103,1,3,'draft',NULL);
+        INSERT INTO fluid_model_versions VALUES (102,1,2,'qc_ready',1),(103,1,3,'draft',NULL);
         INSERT INTO init_reviews VALUES (1,7,'rejected');
         INSERT INTO decks VALUES (10,'SPE1','validated',NULL,NULL,NULL,NULL,NULL),
                                  (11,'SPE1','failed',NULL,NULL,NULL,NULL,NULL),

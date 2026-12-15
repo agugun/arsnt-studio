@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from arsnt_studio import review_decision as rd
 from arsnt_studio.app import Studio
-from arsnt_studio.review_client import ReviewClient
+from arsnt_studio.review_client import ReviewClient, ReviewClientError
 from arsnt_studio.workbench import NativeQCWorkbench
 
 
@@ -62,8 +62,8 @@ def test_nothing_to_decide_on_a_decided_missing_or_unreported_version():
     assert not (e.approve or e.reject) and e.blockers == ['v2 is approved: it is not waiting for a decision.']
     e = rd.eligibility(board([]), TARGET)
     assert not (e.approve or e.reject) and 'not a model of this study' in e.blockers[0]
-    e = rd.eligibility(board([{**V2, 'has_qc_report': 0}]), TARGET)
-    assert e.approve and not e.has_qc_report and 'no QC report' in e.notes[0]      # the CLI path allows it
+    e = rd.eligibility(board([{**V2, 'has_qc_report': 0, 'qc_report_file_id': None}]), TARGET)
+    assert not (e.approve or e.reject) and 'no QC report' in e.blockers[0]   # Core refuses on every path (#69)
 
 
 def test_stale_or_disconnected_boards_decide_nothing():
@@ -105,6 +105,9 @@ class FakeCore:
     def __init__(self, kind='fluid', name='SPE1_Oil', version=2, version_id=102):
         self.kind, self.name, self.version, self.version_id = kind, name, version, version_id
         self.status, self.blockers, self.comments, self.decisions, self.token = 'qc_ready', [], [], [], 'tok32'
+        self.report_id, self.ready_at, self.refused, self.on_decide = 1, '2026-12-15 10:00:00', [], None
+        self.sends_submission = True      # False: a Core from before #336, without them in its decision state
+        self.drop_reply = False           # True: record the decision, then lose the reply
         core = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -136,8 +139,22 @@ class FakeCore:
                                           'status': 'open', 'comment': body['comment'], 'messages': []})
                     self._send({'ok': True})
                 elif self.path == '/api/decide':
+                    if core.on_decide:                  # something changes between Studio's recheck and the write
+                        core.on_decide()
+                    # Core's rules (#336): the report and submission shown must still be the version's
+                    if body.get('qc_report_file_id', core.report_id) != core.report_id:
+                        core.refused.append(body)
+                        return self._send({'ok': False, 'message': "fluid SPE1_Oil v2's QC report changed since you "
+                                                                   'looked at it; nothing was recorded'}, 400)
+                    if body.get('qc_ready_at', core.ready_at) != core.ready_at:
+                        core.refused.append(body)
+                        return self._send({'ok': False, 'message': 'fluid SPE1_Oil v2 was resubmitted since you '
+                                                                   'looked at it; nothing was recorded'}, 400)
                     core.decisions.append(body)
                     core.status = 'approved' if body['action'] == 'approve' else 'rejected'
+                    if core.drop_reply:
+                        self.close_connection = True
+                        return
                     self._send({'ok': True, 'spoken_summary': f"{body['action']}d"})
                 else:
                     self._send({'ok': False, 'message': 'not found'}, 404)
@@ -156,7 +173,9 @@ class FakeCore:
                 'findings': [{'area': 'pvt', 'check': 'Bo', 'status': 'pass'},
                              {'area': 'pvt', 'check': 'Rs', 'status': 'warn'}],
                 'decision': {'can_decide': True, 'status': self.status, 'confirm_text': f'{self.name} v{self.version}',
-                             'blockers': list(self.blockers), 'open_other': []}}
+                             'blockers': list(self.blockers), 'open_other': [],
+                             **({'qc_report_file_id': self.report_id, 'qc_ready_at': self.ready_at}
+                                if self.sends_submission else {})}}
 
     def close(self):
         self.srv.shutdown()
@@ -216,7 +235,7 @@ def test_the_decision_bar_shows_core_eligibility_and_blockers(window):
     assert window.approve_review_btn.isEnabled() and window.reject_review_btn.isEnabled()
     assert window.review_decision_title.text() == ('fluid SPE1_Oil v2 (version ID 102): qc_ready, eligible for a '
                                                    'decision.')
-    assert 'no QC report' in window.review_decision_detail.text()
+    assert 'no QC report' not in window.review_decision_detail.text()
     db(window, "INSERT INTO review_feedback(id,model_kind,model_name,version_id,comment,severity,status) "
                "VALUES (40,'fluid','SPE1_Oil',102,'Psat too high','change','open')")
     select_pending(window, 102)
@@ -602,3 +621,113 @@ def test_the_toolbar_opens_the_version_under_review(window, monkeypatch):
     monkeypatch.setattr(wb, 'loaded_version', lambda: ('fluid', 102))
     window.open_smart_resinsight()
     assert len(opened) == 1 and 'no 3D grid' in window.statusBar().currentMessage()
+
+
+# ---------------------------------------------------------------- #69: Core checks what the decision bar showed
+
+def test_the_decision_carries_the_report_and_submission_shown(window, core):
+    wb = load(window, core)
+    wb.confirm_input.setText('SPE1_Oil v2')
+    wb.approve_btn.click()
+    assert [(d['qc_report_file_id'], d['qc_ready_at']) for d in core.decisions] == [(1, '2026-12-15 10:00:00')]
+
+
+def test_a_core_without_them_gets_the_old_request(window, core):
+    core.sends_submission = False
+    wb = load(window, core)
+    wb.confirm_input.setText('SPE1_Oil v2')
+    wb.approve_btn.click()
+    assert len(core.decisions) == 1 and not {'qc_report_file_id', 'qc_ready_at'} & set(core.decisions[0])
+
+
+def test_resubmitted_after_the_panel_was_drawn_is_not_sent(window, core):
+    wb = load(window, core)
+    wb.confirm_input.setText('SPE1_Oil v2')
+    core.ready_at = '2026-12-15 10:05:00'               # taken back to draft and resubmitted with the same report
+    wb.approve_btn.click()
+    assert core.decisions == [] and core.refused == []    # Studio's own recheck stopped it: nothing sent
+
+
+@pytest.mark.parametrize('change', ['report', 'submission'])
+def test_core_refuses_a_resubmission_after_studios_recheck(window, core, monkeypatch, change):
+    seen = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda _p, title, text, *a: seen.append((title, text)) or QMessageBox.Ok)
+    wb = load(window, core)
+    wb.confirm_input.setText('SPE1_Oil v2')
+
+    def resubmit():
+        if change == 'report':
+            core.report_id = 2
+        else:
+            core.ready_at = '2026-12-15 10:05:00'
+    core.on_decide = resubmit
+    wb.approve_btn.click()
+    core.on_decide = None
+    assert core.decisions == [] and len(core.refused) == 1                # sent once, refused, never resent
+    assert seen and seen[0][0] == 'Approve not recorded' and 'nothing was recorded' in seen[0][1]
+    assert wb.confirm_input.text() == '' and not wb.approve_btn.isEnabled()
+    assert wb._shown_submission == (core.report_id, core.ready_at)       # the view shows the version as it is now
+
+
+def test_the_board_with_another_report_locks_the_decision(window, core):
+    db(window, 'UPDATE fluid_model_versions SET qc_report_file_id = 3 WHERE id = 102')   # Core's panel shows 1
+    window.refresh()
+    wb = load(window, core)
+    wb.confirm_input.setText('SPE1_Oil v2')
+    wb.decision_comment.setText('Psat high')
+    assert not wb.approve_btn.isEnabled() and not wb.reject_btn.isEnabled() and not wb.confirm_input.isEnabled()
+    assert 'another QC report' in wb.board_label.text()
+    db(window, 'UPDATE fluid_model_versions SET qc_report_file_id = 1 WHERE id = 102')   # the same one again
+    window.refresh()
+    wb.confirm_input.setText('SPE1_Oil v2')
+    assert wb.approve_btn.isEnabled() and 'another QC report' not in wb.board_label.text()
+
+
+def test_the_client_sends_only_what_it_has(core):
+    core.client.decide(102, 'approve', 'SPE1_Oil v2', qc_report_file_id=None, qc_ready_at=None)
+    core.status = 'qc_ready'
+    core.client.decide(102, 'approve', 'SPE1_Oil v2', qc_report_file_id=1, qc_ready_at='2026-12-15 10:00:00')
+    assert ['qc_report_file_id' in d for d in core.decisions] == [False, True]
+
+
+def test_a_reload_after_a_resubmission_asks_for_the_confirmation_again(window, core):
+    wb = load(window, core)
+    wb.confirm_input.setText('SPE1_Oil v2')
+    wb.decision_comment.setText('Psat high')
+    core.ready_at = '2026-12-15 10:05:00'               # resubmitted with the same report while it was typed
+    wb.reload_session()                                 # Refresh, or a reload after a comment
+    assert wb.confirm_input.text() == '' and not wb.approve_btn.isEnabled() and not wb.reject_btn.isEnabled()
+    assert wb.decision_comment.text() == 'Psat high'    # the reason is kept
+    wb.approve_btn.click()
+    assert core.decisions == [] and core.refused == []
+    wb.reload_session()                                 # nothing changed: what was typed stays
+    wb.confirm_input.setText('SPE1_Oil v2')
+    wb.reload_session()
+    assert wb.confirm_input.text() == 'SPE1_Oil v2'
+
+
+def test_a_lost_reply_is_not_called_a_refusal(window, core, monkeypatch):
+    seen = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda _p, title, text, *a: seen.append((title, text)) or QMessageBox.Ok)
+    wb = load(window, core)
+    wb.confirm_input.setText('SPE1_Oil v2')
+    core.drop_reply = True                                  # Core records it, the reply never arrives
+    wb.approve_btn.click()
+    core.drop_reply = False
+    assert len(core.decisions) == 1                         # sent once, never resent
+    assert seen and seen[0][0] == 'Approve: no answer from Core' and 'could not tell' in seen[0][1]
+    assert 'approved' in wb.decision_header.text()          # shown again as Core has it now
+
+
+def test_the_client_tells_a_refusal_from_no_answer(core):
+    core.report_id = 2
+    with pytest.raises(ReviewClientError) as e:
+        core.client.decide(102, 'approve', 'SPE1_Oil v2', qc_report_file_id=1)
+    assert e.value.refused
+    import socket
+    with socket.socket() as sock:                       # a port nothing listens on: no answer at all
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    with pytest.raises(ReviewClientError) as e:
+        ReviewClient(f'http://127.0.0.1:{port}', 'tok').decide(102, 'approve', 'SPE1_Oil v2', qc_report_file_id=2)
+    assert not e.value.refused
