@@ -854,19 +854,24 @@ def core_answers(window, monkeypatch, decks, *, contract='contract-1-review-list
 
     from arsnt_studio import backend
     from tests.test_backend import core_contract
-    state = {'decks': decks, 'returncode': returncode, 'answer': answer, 'calls': []}
+    state = {'decks': decks, 'returncode': returncode, 'answer': answer, 'calls': [], 'contract_fails': False,
+             'during': None}
     contract_answer = core_contract(window.ws, contract)
     monkeypatch.setattr(backend.shutil, 'which', lambda _: '/test/arsnt')
 
     def run(command, **kwargs):
         state['calls'].append(command[3:])
         if command[3:5] == ['review', 'list']:
+            if state['during']:
+                state['during'](command, kwargs)
             out = state['answer'] if state['answer'] is not None else {'versions': [], 'decks': state['decks']}
             return subprocess.CompletedProcess(command, state['returncode'], stdout=json.dumps(out),
                                                stderr='database is locked' if state['returncode'] else '')
+        if state['contract_fails']:
+            return subprocess.CompletedProcess(command, 1, stdout='', stderr='unsupported contract')
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(contract_answer), stderr='')
     monkeypatch.setattr(backend.subprocess, 'run', run)
-    window.reader.contract = window.reader._executable = None
+    window.reader.contract = None
     window.reader._waiting = window.reader._waiting_failed = None
     return state
 
@@ -876,9 +881,14 @@ def lists(state):
 
 
 def later(monkeypatch, seconds):
+    """Studio's clock moved on by seconds, from where it is now."""
     from arsnt_studio import backend
     now = backend.time.monotonic() + seconds
     monkeypatch.setattr(backend.time, 'monotonic', lambda: now)
+
+
+def contracts(state):
+    return sum(c[:1] == ['contract'] for c in state['calls'])
 
 
 AGAIN = {'id': 12, 'name': 'SPE1', 'created_at': '', 'since': REMADE, 'was': 'tester'}
@@ -960,6 +970,32 @@ def test_core_is_asked_again_only_when_something_it_checks_may_have_changed(wind
     later(monkeypatch, 61)
     window.refresh()
     assert lists(core) == 5                                              # and at least every WAITING_TTL
+    assert contracts(core) >= lists(core)                                # Core's contract read again each time
+
+
+def test_the_fingerprint_follows_a_symlinked_main_file_and_counts_every_entry(window, monkeypatch, tmp_path):
+    from arsnt_studio import backend
+    core = core_answers(window, monkeypatch, [AGAIN])
+    shared, deck = tmp_path / 'shared', tmp_path / 'deck'
+    shared.mkdir()
+    deck.mkdir()
+    (shared / 'SPE1.DATA').write_text('INCLUDE PROPS.INC /')
+    (shared / 'PROPS.INC').write_text('a')
+    (deck / 'SPE1.DATA').symlink_to(shared / 'SPE1.DATA')           # Core reads the real file's folder
+    db(window, "INSERT INTO files(id, path, sha256, size_bytes) VALUES (912, ?, 'x', 1)", str(deck / 'SPE1.DATA'))
+    db(window, 'UPDATE decks SET deck_file_id = 912 WHERE id = 12')
+    window.tabs.setCurrentWidget(window.reviews_page)
+    window.refresh()
+    assert lists(core) == 1
+    (shared / 'PROPS.INC').write_text('changed')
+    window.refresh()
+    assert lists(core) == 2
+    for i in range(30):                                                  # folders without a file to read
+        (deck / f'empty{i:02}').mkdir()
+    monkeypatch.setattr(backend, 'WAITING_SCAN', 20)
+    with sqlite3.connect(window.ws.database) as con:
+        con.row_factory = sqlite3.Row
+        assert window.reader._fingerprint(con, [{'id': 12}])[-1] == 'capped'
 
 
 def test_the_fingerprint_follows_symlinked_includes_and_stops_at_its_cap(window, monkeypatch, tmp_path):
@@ -1004,47 +1040,50 @@ def test_an_older_core_or_none_leaves_the_board_as_before(window, monkeypatch):
     window.tabs.setCurrentWidget(window.reviews_page)
     window.refresh()
     assert lists(core) == 0 and 12 not in [r['core_id'] for r in window.pending_review_rows]
+    n = contracts(core)
+    window.refresh()
+    assert contracts(core) == n                                          # its contract isn't read every refresh
     assert 10 in [r['core_id'] for r in window.pending_review_rows] and window.board_fresh
     from arsnt_studio import backend
     monkeypatch.setattr(backend.shutil, 'which', lambda _: None)        # no Core program: Studio reads the board
-    window.reader.contract = window.reader._executable = None
+    window.reader.contract = window.reader._waiting = None
     window.refresh()
     assert window.board_fresh and 12 not in [r['core_id'] for r in window.pending_review_rows]
 
 
-@pytest.mark.parametrize('failure', ['exit', 'no decks', 'timeout'])
+@pytest.mark.parametrize('failure', ['exit', 'no decks', 'no since', 'contract', 'timeout'])
 def test_core_failing_keeps_the_board_it_showed_and_marks_it_stale(window, monkeypatch, failure):
+    import subprocess
+
+    from arsnt_studio import backend
     core = core_answers(window, monkeypatch, [AGAIN])
     select_pending(window, 12)
     assert 12 in [r['core_id'] for r in window.pending_review_rows]
+    clock = {'now': backend.time.monotonic() + 61}
+    monkeypatch.setattr(backend.time, 'monotonic', lambda: clock['now'])
     if failure == 'exit':
         core['returncode'] = 1
-    elif failure == 'timeout':
-        import subprocess
-
-        from arsnt_studio import backend
-        run = backend.subprocess.run
-
-        def slow(command, **kwargs):
-            if command[3:5] == ['review', 'list']:
-                raise subprocess.TimeoutExpired(command, kwargs['timeout'])
-            return run(command, **kwargs)
-        monkeypatch.setattr(backend.subprocess, 'run', slow)
-    else:
+    elif failure == 'no decks':
         core['answer'] = {}
-    later(monkeypatch, 61)
+    elif failure == 'no since':
+        core['answer'] = {'decks': [{'id': 12, 'name': 'SPE1', 'was': 'tester'}]}
+    elif failure == 'contract':
+        core['contract_fails'] = True
+    else:
+        def slow(command, kwargs):                                       # Core takes the whole timeout
+            clock['now'] += kwargs['timeout']
+            raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+        core['during'] = slow
     window.refresh()
     assert not window.board_fresh and 'Core could not list what waits for review' in window.stale_reason
-    assert {'exit': 'database is locked', 'no decks': 'no list of decks',
-            'timeout': 'no answer in 30 s'}[failure] in window.stale_reason
-    if failure == 'timeout':
-        return                                                           # the rest as for the other failures
+    assert {'exit': 'database is locked', 'no decks': 'no list of decks', 'no since': 'each with an id and a since',
+            'contract': 'unsupported contract', 'timeout': 'no answer in 30 s'}[failure] in window.stale_reason
     assert 12 in [r['core_id'] for r in window.pending_review_rows]      # the board it showed, marked stale
     n = lists(core)
     window.refresh()
     assert lists(core) == n and not window.board_fresh                   # not asked again before WAITING_RETRY
-    core['returncode'], core['answer'] = 0, None
-    later(monkeypatch, 61 + 16)
+    core['returncode'], core['answer'], core['contract_fails'], core['during'] = 0, None, False, None
+    clock['now'] += 16                                                   # counted from the failure, not the ask
     window.refresh()
     assert lists(core) == n + 1 and window.board_fresh
 
@@ -1063,3 +1102,18 @@ def test_a_repointed_config_is_not_asked_about_this_workspace(window, monkeypatc
     later(monkeypatch, 61)
     window.refresh()
     assert lists(core) == n and not window.board_fresh and 'paths changed' in window.stale_reason
+
+
+def test_a_config_repointed_while_core_runs_discards_its_answer(window, monkeypatch, tmp_path):
+    import shutil
+    from pathlib import Path
+    core = core_answers(window, monkeypatch, [AGAIN])
+    other = tmp_path / 'other.db'
+    shutil.copy(window.ws.database, other)
+    config = Path(window.ws.config)
+    text = config.read_text()
+    core['during'] = lambda *_: config.write_text(text.replace(str(window.ws.database), str(other)))
+    window.tabs.setCurrentWidget(window.reviews_page)
+    window.refresh()
+    assert lists(core) == 1 and not window.board_fresh and 'paths changed' in window.stale_reason
+    assert window.reader._waiting is None                                # nothing kept from that answer

@@ -60,6 +60,26 @@ Codex's review and the triage are posted on the pull request.
   the view's digest. That Core records it is Core's tests' (agugun/arsnt#341, #346). Recording a real acceptance live
   would be an AI making a human decision.
 
+## After the follow-up review (Codex, PR #74)
+
+Codex reviewed the fixes and found eight more. The review and the triage are posted on the pull request.
+- **Core's contract is read again each time Core is asked** (finding 2), so a Core upgraded in place isn't run before
+  its contract is checked. That is only when Core's last answer is out of date. An older Core's answer (not declared)
+  is kept like any other, so its contract isn't read on every refresh.
+- **Only no `arsnt` on PATH means a read-only board** (finding 3). A contract that fails or can't be read marks the
+  board stale, like any failure.
+- **Every row needs an `id` and a `since` key** (finding 4), or the answer is a failure.
+- **The config is checked again after Core answers** (finding 5), and the answer is discarded if it changed. Core's
+  contract check refuses a config repointed before. Studio's own earlier check was redundant and is gone.
+- **The retry wait is timed from the failure** (finding 6), not from the ask, so a timeout doesn't use it up.
+- **A symlinked main deck file** (finding 7): the real file's folder is scanned too.
+- **The scan cap counts every folder and entry** (finding 8). One very large folder is still listed whole before the
+  count is checked.
+- **Core's race** (finding 1): a concurrent rejection can be overwritten between `_ready` and `_record`; added to
+  agugun/arsnt#349.
+- **Tests**: the developer's installed `arsnt` never answers a test (`no_installed_core` in `tests/conftest.py`): a
+  test that wants Core gives its own stand-in.
+
 ## Done when
 
 - [x] The board lists such a deck and why: `test_a_deck_accepted_no_longer_its_own_waits_again_and_can_be_decided`,
@@ -76,12 +96,14 @@ Codex's review and the triage are posted on the pull request.
   `test_studio_reads_only_the_init_reviews_column_the_contract_declares`.
 - [x] Core is asked again only when something it checks may have changed, and at least every 60 s:
   `test_core_is_asked_again_only_when_something_it_checks_may_have_changed`,
-  `test_the_fingerprint_follows_symlinked_includes_and_stops_at_its_cap`.
+  `test_the_fingerprint_follows_symlinked_includes_and_stops_at_its_cap`,
+  `test_the_fingerprint_follows_a_symlinked_main_file_and_counts_every_entry`; a config repointed while Core runs
+  discards its answer: `test_a_config_repointed_while_core_runs_discards_its_answer`.
 
 ## Checks
 
-- Removing each fix in turn: a test failed for all 18 removals, and for all 24 after the review.
-- Full suite: 292 passed, 8 skipped.
+- Removing each fix in turn: a test failed for all 18 removals, all 24 after the review, and all 11 after the follow-up.
+- Full suite: 296 passed, 8 skipped.
 - **Live, against real Core** (`402f968`), through `StudyReader.snapshot` and the decision rules, on scratch
   workspaces:
   - SPE9, deck 2, accepted automatically before #341. As accepted: nothing waiting (0.97 s; a second read reused

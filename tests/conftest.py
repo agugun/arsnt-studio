@@ -15,6 +15,16 @@ def own_home(tmp_path_factory, monkeypatch):
     return home
 
 
+
+@pytest.fixture(autouse=True)
+def no_installed_core(monkeypatch):
+    """The developer's installed `arsnt` never answers a test: a refresh asks Core what waits for review (#73), so a
+    test that wants Core gives its own stand-in (it patches shutil.which after this)."""
+    import shutil
+    which = shutil.which
+    monkeypatch.setattr(shutil, 'which', lambda name, *a, **k: None if name == 'arsnt' else which(name, *a, **k))
+
+
 @pytest.fixture
 def workspace(tmp_path):
     store=tmp_path/'store'; folder=store/'studies'/'SPE1'; folder.mkdir(parents=True)
