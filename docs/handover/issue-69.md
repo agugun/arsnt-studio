@@ -16,6 +16,11 @@ that would record it, when either is no longer the version's.
   stopped before anything is sent, even with the same report.
 - **When Core refuses**, Studio shows Core's message ("nothing was recorded"), clears the confirmation and reloads the
   version as it is now. It never resends.
+- **When Core doesn't answer** (a lost connection, a timeout), Studio doesn't claim nothing was recorded: Core may
+  have recorded the decision before the reply was lost. It says it can't tell, reloads the version and the board as
+  Core has them, and never resends (`ReviewClientError.refused`).
+- **A reload that shows another version state** (a new report, a resubmission, a new blocker) clears the typed
+  confirmation, so a confirmation typed for one submission can't approve another. The reason is kept.
 - **A board that shows another QC report for the version** than Core's panel disables both decisions. It says
   "Refresh to see what you decide on".
 
@@ -37,15 +42,18 @@ the confirmation words, and who decides.
     `test_core_refuses_a_resubmission_after_studios_recheck`, run for both a new report and a new submission.
 - [x] The decision bar disables both buttons when the board shows another report:
   `test_the_board_with_another_report_locks_the_decision`.
+- [x] From the review: `test_a_reload_after_a_resubmission_asks_for_the_confirmation_again`,
+  `test_a_lost_reply_is_not_called_a_refusal`, `test_the_client_tells_a_refusal_from_no_answer`.
 - [x] Tests: the stand-in Core server applies Core's rules to the fields, and a resubmission during confirmation is
   refused.
 
 ## Checks
 
-- **Suite:** 264 passed, 8 skipped (`QT_QPA_PLATFORM=offscreen`).
+- **Suite:** 267 passed, 8 skipped (`QT_QPA_PLATFORM=offscreen`).
 - **Each fix removed in turn, and a test fails every time:** the client dropping the report, the client dropping the
-  submission, the workbench sending neither, the recheck ignoring the submission, no reload after a refusal, and the
-  board's report ignored.
+  submission, the workbench sending neither, the recheck ignoring the submission, no reload after a refusal, the
+  board's report ignored, the board locking Approve only, a reload keeping the typed confirmation, a lost reply
+  reported as a refusal, and the client never marking a refusal.
 - **Live, against real Core on a scratch copy of the SPE9 workspace** (fluid SPE9_Oil v2, version ID 3):
   - The workbench showed Core's decision state: report 23, submitted 2026-12-14 13:05:51. Studio would send both with
     Approve; the send went to a recorder, so nothing reached Core.
@@ -56,6 +64,20 @@ the confirmation words, and who decides.
 - **Not run live:** Core's own refusal of a decision sent with an old submission. That would mean sending a decision
   as the human reviewer. The stand-in server covers it here, and Core's tests cover it (`tests/test_decision_rules.py`).
 - No Core workbench server was left running.
+
+## Limits
+
+- **A submission is identified to the second.** Core stamps `qc_ready_at` to the second. A version taken back to
+  draft and resubmitted with the same report within the second it was first submitted has the same report and
+  submission, so neither Studio nor Core can tell the two apart. A person can't look at a version that fast, but an
+  automated modeler could resubmit that fast. The fix is in Core: a finer submission identity, which needs a schema
+  change (proposed in the issue drafted for the review's finding 2).
+- **The Reviews page's terminal-command path doesn't see the submission.** Studio runs `arsnt review approve` in a
+  hidden terminal and types the confirmation word itself, so the engineer never sees what the command printed. The
+  board doesn't read `qc_ready_at`, which isn't among the columns Core's contract lets Studio read. So a resubmission
+  with the same report while the dialog is open passes Studio's recheck. The fix needs Core: the command takes the
+  report and submission that were shown, and the contract lists `qc_ready_at`. Proposed as follow-up issues (the
+  review's finding 2).
 
 ## Not done
 

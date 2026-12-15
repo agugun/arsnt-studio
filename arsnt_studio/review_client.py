@@ -8,7 +8,12 @@ from urllib.parse import parse_qs, urlparse
 
 
 class ReviewClientError(RuntimeError):
-    pass
+    """refused: Core answered and said no, so nothing was written. False: no answer (a lost connection, a timeout,
+    an unreadable reply), so a write may or may not have happened (#69)."""
+
+    def __init__(self, message: str, *, refused: bool = False):
+        super().__init__(message)
+        self.refused = refused
 
 
 class ReviewClient:
@@ -53,13 +58,16 @@ class ReviewClient:
             try:
                 err = json.loads(raw)
                 msg = err.get('message') or raw
+                refused = isinstance(err, dict) and err.get('ok') is False       # Core's own answer
             except ValueError:
-                msg = raw or f'HTTP {exc.code}'
-            raise ReviewClientError(msg) from None
+                msg, refused = raw or f'HTTP {exc.code}', False
+            raise ReviewClientError(msg, refused=refused) from None
         except (OSError, ValueError) as exc:
             raise ReviewClientError(str(exc)) from None
         if not isinstance(body, dict) or not body.get('ok'):
-            raise ReviewClientError(str(body.get('message') if isinstance(body, dict) else 'Invalid Core response'))
+            if isinstance(body, dict) and body.get('ok') is False:
+                raise ReviewClientError(str(body.get('message')), refused=True)
+            raise ReviewClientError('Invalid Core response')
         return body
 
     def meta(self, version_id: int) -> dict:

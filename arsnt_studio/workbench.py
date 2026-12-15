@@ -1123,8 +1123,11 @@ class NativeQCWorkbench(QWidget):
         blockers = dec.get('blockers') or []
         can_decide = bool(dec.get('can_decide'))
 
+        before = (self._shown_decision, self._shown_submission)
         self._shown_decision = (status, confirm_text, tuple(blockers), can_decide)
         self._shown_submission = (dec.get('qc_report_file_id'), dec.get('qc_ready_at'))
+        if before[0] is not None and before != (self._shown_decision, self._shown_submission):
+            self.confirm_input.clear()     # typed for what was shown before: type it again for this (#69 review)
         self.decision_header.setText(f'Decision on {kind} {name} v{ver} (version ID {self._version_id}) '
                                      f'[{status}]')
         self.confirm_label.setText(f"Type '{confirm_text}':")
@@ -1223,10 +1226,18 @@ class NativeQCWorkbench(QWidget):
                 qc_report_file_id=report, qc_ready_at=submitted,
             )
         except ReviewClientError as exc:
-            # Core refused (or couldn't be reached): say why, show the version as it is now, never resend (#69)
-            QMessageBox.warning(self, f'{action.capitalize()} not recorded', f'{exc}\n\n'
-                                'Look at the version again before deciding.')
-            self.status_message.emit(f'Native {action} not recorded: {exc}')
+            # say why, show the version as Core has it now, never resend (#69)
+            if exc.refused:
+                QMessageBox.warning(self, f'{action.capitalize()} not recorded', f'{exc}\n\n'
+                                    'Look at the version again before deciding.')
+                self.status_message.emit(f'Native {action} not recorded: {exc}')
+            else:                          # no answer: Core may have recorded it before the reply was lost
+                QMessageBox.warning(self, f'{action.capitalize()}: no answer from Core',
+                                    f'Studio could not tell whether Core recorded the decision ({exc}).\n\n'
+                                    "The version is shown again as Core has it now: check its status before "
+                                    'deciding again.')
+                self.status_message.emit(f'Native {action}: no answer from Core ({exc}); reloaded to check')
+                self.decision_recorded.emit()      # the board refreshes too, in case it was
             self.confirm_input.clear()
             self.reload_session()
             return
