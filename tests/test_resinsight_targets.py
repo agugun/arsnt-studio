@@ -27,7 +27,7 @@ def two_studies(collaboration_workspace):
         INSERT INTO study_tasks VALUES (6,2,'run','done','',NULL,'{"run_id":2}'),
                                        (7,1,'geo','done','',NULL,'{"version_id":201}');
         INSERT INTO geo_models VALUES (1,'SPE1_Geo'),(2,'SPE9_Geo');
-        INSERT INTO geo_model_versions VALUES (201,1,1,'approved',NULL),(202,2,1,'approved',NULL);
+        INSERT INTO geo_model_versions(id, geo_model_id, version, status, qc_report_file_id) VALUES (201,1,1,'approved',NULL),(202,2,1,'approved',NULL);
         INSERT INTO runs VALUES (3,8,'running','/nowhere',NULL,NULL);
         """)
     return collaboration_workspace

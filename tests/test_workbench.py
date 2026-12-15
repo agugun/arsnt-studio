@@ -405,3 +405,14 @@ def test_native_qc_workbench_end_to_end_visualization_and_approval(qtbot):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+
+def test_nothing_recorded_reads_cores_answer():
+    from arsnt_studio.workbench import REFUSED_BEFORE_PROMPT, nothing_recorded
+    assert nothing_recorded(f'fluid v2: no QC report\n{REFUSED_BEFORE_PROMPT}')
+    assert nothing_recorded("... look at it again, then decide; nothing was recorded.")
+    assert nothing_recorded("Type 'approve' to confirm: no\nCancelled.")
+    assert not nothing_recorded('ARSNT Core decision command timed out.')
+    assert not nothing_recorded('Traceback (most recent call last): ... nothing was recorded')
+    assert not nothing_recorded('ARSNT exited with -9.')

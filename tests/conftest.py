@@ -44,16 +44,16 @@ def workspace(tmp_path):
     CREATE TABLE init_reviews(id INTEGER PRIMARY KEY,deck_id INTEGER,decision TEXT);
     CREATE TABLE fluid_models(id INTEGER PRIMARY KEY, name TEXT);
     CREATE TABLE fluid_model_versions(id INTEGER PRIMARY KEY, fluid_model_id INTEGER, version INTEGER, status TEXT,
-                                    qc_report_file_id INTEGER);
+                                    qc_report_file_id INTEGER, qc_ready_at TEXT);
     CREATE TABLE geo_models(id INTEGER PRIMARY KEY, name TEXT);
     CREATE TABLE geo_model_versions(id INTEGER PRIMARY KEY, geo_model_id INTEGER, version INTEGER, status TEXT,
-                                    qc_report_file_id INTEGER);
+                                    qc_report_file_id INTEGER, qc_ready_at TEXT);
     CREATE TABLE res_models(id INTEGER PRIMARY KEY, name TEXT);
     CREATE TABLE res_model_versions(id INTEGER PRIMARY KEY, res_model_id INTEGER, version INTEGER, status TEXT,
-                                    qc_report_file_id INTEGER);
+                                    qc_report_file_id INTEGER, qc_ready_at TEXT);
     CREATE TABLE well_models(id INTEGER PRIMARY KEY, name TEXT);
     CREATE TABLE well_model_versions(id INTEGER PRIMARY KEY, well_model_id INTEGER, version INTEGER, status TEXT,
-                                    qc_report_file_id INTEGER);
+                                    qc_report_file_id INTEGER, qc_ready_at TEXT);
     INSERT INTO study_tasks VALUES(1,1,'fluid','waiting','data',NULL,NULL),(2,1,'data','ready','',NULL,NULL),(3,2,'data','done','',NULL,NULL);
     INSERT INTO study_requests VALUES
         (1,1,'fluid','data','missing_data','PVT','open',NULL,'2026-12-10',NULL),
@@ -105,7 +105,7 @@ def artifact_workspace(workspace):
                                        (5,1,'run','waiting','','reopened','{"run_id":1}');
         """)
         con.execute("INSERT INTO fluid_models VALUES (1,'SPE1_Oil'),(2,'OTHER_Oil')")
-        con.execute("INSERT INTO fluid_model_versions VALUES (101,1,1,'approved',1),(999,2,1,'qc_ready',3)")
+        con.execute("INSERT INTO fluid_model_versions(id, fluid_model_id, version, status, qc_report_file_id) VALUES (101,1,1,'approved',1),(999,2,1,'qc_ready',3)")
         con.executemany("INSERT INTO files VALUES (?,?,?,?)", [
             (1, str(qc), digest, 7), (2, str(deck), digest, 7), (3, str(store / 'unrelated.html'), digest, 7),
         ])
@@ -123,7 +123,8 @@ def artifact_workspace(workspace):
 def collaboration_workspace(artifact_workspace):
     with sqlite3.connect(artifact_workspace.database) as con:
         con.executescript("""
-        INSERT INTO fluid_model_versions VALUES (102,1,2,'qc_ready',1),(103,1,3,'draft',NULL);
+        INSERT INTO fluid_model_versions(id, fluid_model_id, version, status, qc_report_file_id) VALUES (102,1,2,'qc_ready',1),(103,1,3,'draft',NULL);
+        UPDATE fluid_model_versions SET qc_ready_at = '2026-12-15 10:00:00.000000' WHERE status = 'qc_ready';
         INSERT INTO init_reviews VALUES (1,7,'rejected');
         INSERT INTO decks VALUES (10,'SPE1','validated',NULL,NULL,NULL,NULL,NULL),
                                  (11,'SPE1','failed',NULL,NULL,NULL,NULL,NULL),

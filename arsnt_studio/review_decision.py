@@ -13,9 +13,12 @@ newer qc_ready or approved version of the same model (approval only: rejecting a
 
 Before recording, the caller reads the study again and asks `changed` whether anything the engineer saw moved,
 the evidence included (the QC report's ID and hash, the initialisation view's hash). Between that last read and Core's
-write a change can still slip in; Core closes it (agugun/arsnt#336) by checking, in the transaction that records the
-decision, what the caller says it showed: the terminal the report it printed, Studio's workbench the report and
-submission its decision bar showed (#69).
+write a change can still slip in. For a model version Core closes it (agugun/arsnt#336, #339) by checking, in the
+transaction that records the decision, what the caller says it showed: the terminal the report and submission it
+printed or was given (--qc-report, --submitted: the Reviews page, #71), Studio's workbench those its decision bar
+showed (#69). For a deck's initial state Core compares the view's digest (--view-sha256) before its write
+transaction, not inside it, and its run gate doesn't yet check the view is still the one accepted
+(agugun/arsnt#341).
 """
 from __future__ import annotations
 
@@ -35,7 +38,7 @@ class Eligibility:
     notes: list = field(default_factory=list)        # worth knowing, blocks nothing
     confirm_word: str = 'approve'                     # what the engineer types for Core's confirmation
     has_qc_report: bool = True
-    evidence: tuple = ()                              # the QC report (ID, hash) or the init view's hash
+    evidence: tuple = ()                              # the QC report (ID, hash, submission) or the view's hash
 
     @property
     def state(self) -> tuple:
@@ -75,7 +78,10 @@ def _model(reviews, target) -> Eligibility:
         return Eligibility(target, f'{kind} version ID {vid}', '',
                            blockers=[f'{kind} version ID {vid} is not a model of this study any more.'])
     title = f"{kind} {row['model_name']} v{row['version']} (version ID {vid})"
-    e = Eligibility(target, title, row['status'], evidence=(row.get('qc_report_file_id'), row.get('qc_report_sha256')))
+    # the report (ID, hash) and the submission (qc_ready_at, agugun/arsnt#339): a resubmission with the same report
+    # is another submission, and the terminal decision is told which one was shown (#71)
+    e = Eligibility(target, title, row['status'], evidence=(row.get('qc_report_file_id'), row.get('qc_report_sha256'),
+                                                            row.get('qc_ready_at')))
     if row['status'] != 'qc_ready':
         e.blockers.append(f"v{row['version']} is {row['status']}: it is not waiting for a decision.")
         return e
@@ -128,10 +134,31 @@ def changed(before: Eligibility, after: Eligibility, action: str) -> str | None:
     if not allowed:
         return '; '.join(after.blockers) or f'{after.title} can no longer be decided'
     if after.evidence != before.evidence:
-        return (f'the evidence of {after.title} changed since you opened the decision (a new QC report or '
-                'initialisation view): look at it again')
+        return (f'the evidence of {after.title} changed since you opened the decision (a new QC report, a '
+                'resubmission, or a new initialisation view): look at it again')
     if after.state != before.state:
         what = [b for b in after.blockers if b not in before.blockers]
         return (f'{after.title} changed since you opened the decision'
                 + (': ' + '; '.join(what) if what else f' (now {after.status})'))
     return None
+
+
+def shown(e: Eligibility) -> dict:
+    """What the engineer was shown, as Core's terminal decision takes it (agugun/arsnt#339): the QC report's file ID
+    and the submission time for a model version, the initialisation view's sha256 for a deck. Empty values are left
+    out, never passed empty (Core refuses an empty one)."""
+    if e.target[0] == MODEL:
+        report, _sha, submitted = (tuple(e.evidence) + (None, None, None))[:3]
+        return {k: v for k, v in (('qc_report', report), ('submitted', submitted)) if v not in (None, '')}
+    view = (tuple(e.evidence) + (None,))[0]
+    return {'view_sha256': view} if view else {}
+
+
+def shown_text(e: Eligibility) -> str:
+    """What the decision is bound to, in words, for the engineer to see before confirming (#71 review)."""
+    v = shown(e)
+    if 'view_sha256' in v:
+        return f"initialisation view {v['view_sha256'][:12]}… (sha256)"
+    if v:
+        return (f"QC report file {v.get('qc_report', '?')}, submitted {v.get('submitted', '(time unknown)')} UTC")
+    return 'what Core holds when it asks (no report or submission recorded)'

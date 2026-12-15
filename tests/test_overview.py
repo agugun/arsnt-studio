@@ -298,7 +298,7 @@ def test_a_review_link_whose_target_is_gone_leaves_nothing_selected(qtbot, studi
     connect(studio)
     w = studio.w
     with sqlite3.connect(studio.ws.database) as con:
-        con.execute("INSERT INTO fluid_model_versions VALUES (104,1,4,'qc_ready',NULL)")
+        con.execute("INSERT INTO fluid_model_versions(id, fluid_model_id, version, status, qc_report_file_id) VALUES (104,1,4,'qc_ready',NULL)")
     w.refresh()
     click(w, 'fluid SPE1_Oil v4')                         # select v4 through its link
     assert w.selected_pending_review()['core_id'] == 104

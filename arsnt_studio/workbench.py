@@ -59,6 +59,18 @@ def _clean_pty_output(raw: str) -> str:
     return text.replace('\r\n', '\n').replace('\r', '\n').strip()
 
 
+REFUSED_BEFORE_PROMPT = '(Core refused before asking for the confirmation word.)'
+
+
+def nothing_recorded(output: str) -> bool:
+    """Whether Core's answer says nothing was recorded: it refused before asking for the word, or said so itself
+    (agugun/arsnt#336, #339), or the engineer's word was refused ("Cancelled."). Anything else after the word was
+    sent (a timeout, a crash, a killed process) leaves the outcome unknown (#71 review)."""
+    low = output.lower()
+    return (REFUSED_BEFORE_PROMPT.lower() in low or 'nothing was recorded' in low
+            or low.rstrip().endswith('cancelled.')) and 'traceback' not in low
+
+
 def run_interactive_decision(
     program: str,
     args: list[str],
@@ -67,7 +79,10 @@ def run_interactive_decision(
     *,
     timeout: float = 20.0,
 ) -> tuple[bool, str]:
-    """Run a verified Core review decision CLI in a local PTY after human typed confirmation."""
+    """Run a verified Core review decision CLI in a local PTY after human typed confirmation.
+
+    Returns (ok, output). ok is True when Core exited 0; False when it refused or the outcome is unknown: tell the two
+    apart with nothing_recorded(output)."""
     word = confirm_word.strip().lower()
     if word not in CONFIRM_WORDS:
         raise ValueError(f'Unsupported confirmation word: {confirm_word!r}')
@@ -129,6 +144,8 @@ def run_interactive_decision(
 
         code = proc.wait(timeout=2)
         cleaned = _clean_pty_output(''.join(output_chunks))
+        if code != 0 and code > 0 and not sent_confirmation and 'Traceback' not in cleaned:
+            cleaned = f'{cleaned}\n{REFUSED_BEFORE_PROMPT}'.strip()   # refused before the word: nothing was sent
         return code == 0, cleaned or (f'ARSNT exited with {code}.' if code != 0 else 'Decision recorded.')
     finally:
         if slave_fd >= 0:
