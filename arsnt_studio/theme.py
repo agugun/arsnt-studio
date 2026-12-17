@@ -33,6 +33,9 @@ LIGHT_PALETTE = {
     'ok_bg': '#DEF7EC',
     'ok_fg': '#03543F',
     'ok_border': '#84E1BC',
+    'warn_bg': '#FEF3C7',
+    'warn_fg': '#8A4B08',
+    'warn_border': '#F59E0B',
 }
 
 DARK_PALETTE = {
@@ -62,6 +65,9 @@ DARK_PALETTE = {
     'ok_bg': '#14382B',
     'ok_fg': '#6EE7B7',
     'ok_border': '#047857',
+    'warn_bg': '#422E0D',
+    'warn_fg': '#FCD34D',
+    'warn_border': '#B45309',
 }
 
 STATUS_TINTS = {
@@ -365,6 +371,33 @@ def build_stylesheet(theme: str = 'light') -> str:
         padding: 1px 6px;
         font-size: 10px;
         font-weight: 600;
+    }}
+    QLabel#verdictBadge[verdict="ok"] {{
+        background-color: {p['ok_bg']};
+        color: {p['ok_fg']};
+        border: 1px solid {p['ok_border']};
+        border-radius: 3px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: 700;
+    }}
+    QLabel#verdictBadge[verdict="warn"] {{
+        background-color: {p['warn_bg']};
+        color: {p['warn_fg']};
+        border: 1px solid {p['warn_border']};
+        border-radius: 3px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: 700;
+    }}
+    QLabel#verdictBadge[verdict="fail"] {{
+        background-color: {p['stale_bg']};
+        color: {p['stale_fg']};
+        border: 1px solid {p['stale_border']};
+        border-radius: 3px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: 700;
     }}
     """
 

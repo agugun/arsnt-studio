@@ -296,3 +296,305 @@ def test_a_study_preview_names_its_workflow_and_project():
     item = ev.Evidence('task', 'Task data', 1, 'SPE1', {'task': 'data'})
     text = ev.compose('explain', '', [item], workspace='/ws', stamp='now')
     assert 'Workflow: study' in text and 'Project ID: study-1' in text and 'Study: SPE1' in text
+
+
+# ---------------------------------------------------------------- comparison verdict (#80)
+def _with_comparison(base: dict, *, rebuild: bool = True, compare_status: str = 'done',
+                     compare_reason: str | None = None, detail: dict | None = None,
+                     drop_compare: bool = False) -> dict:
+    """Copy a Remaster record with controlled rebuild/compare stage fields."""
+    rec = json.loads(json.dumps(base))
+    rec['rebuild'] = rebuild
+    stages = []
+    for s in rec['stages']:
+        if s['name'] == 'rebuild' and rebuild:
+            s.update(status='done', reason=None, detail={'models': {'fluid': 1, 'geo': 1, 'res': 1, 'well': 1},
+                                                         'deck': 'work/rebuilt.DATA'})
+        elif s['name'] == 'compare':
+            if drop_compare:
+                continue
+            s.update(status=compare_status, reason=compare_reason,
+                     evidence=['reports/report.json'] if compare_status == 'done' else [],
+                     detail={} if detail is None else detail)
+        stages.append(s)
+    rec['stages'] = stages
+    return rec
+
+
+def _multi_remaster_core(monkeypatch, ws, records: dict[str, dict], *, fail_name: str | None = None):
+    """Fake Core serving multiple named Remasters beside Study SPE1."""
+    monkeypatch.setattr(backend.shutil, 'which', lambda name, *a, **k: '/test/arsnt' if name == 'arsnt' else None)
+    listed = [{'type': 'study', 'id': 'study-1', 'name': 'SPE1', 'root': 'x', 'status': 'active'}] + [
+        {k: r[k] for k in ('type', 'id', 'name', 'root', 'status')} for r in records.values()
+    ]
+
+    def run(command, **kwargs):
+        verb = command[3]
+        if verb == 'contract':
+            payload = core_contract(ws, REMASTER_CONTRACT)
+        elif verb == 'projects':
+            payload = {'projects': listed}
+        elif verb == 'remaster':
+            name = command[5]
+            if name == fail_name:
+                return subprocess.CompletedProcess(command, 2, stdout='', stderr=f'remaster {name}: Core refused')
+            payload = records[name]
+        elif verb == 'review':
+            payload = {'decks': []}
+        else:
+            raise AssertionError(f'unexpected Core command: {command}')
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr='')
+
+    monkeypatch.setattr(backend.subprocess, 'run', run)
+
+
+def _open_window(qtbot, ws, monkeypatch, records: dict[str, dict], *, fail_name: str | None = None):
+    opened = []
+    monkeypatch.setattr(QDesktopServices, 'openUrl', lambda url: opened.append(url.toLocalFile()) or True)
+    _multi_remaster_core(monkeypatch, ws, records, fail_name=fail_name)
+    w = Studio(None)
+    qtbot.addWidget(w)
+    w.timer.stop()
+    w.resize(1400, 900)
+    w.connect_config(str(ws.config))
+    w.show()
+    return w, opened
+
+
+def _write_remaster(ws, name: str, rec: dict) -> dict:
+    root = ws.file_store / 'remaster' / name
+    rec = json.loads(json.dumps(rec).replace(rec['root'], str(root)))
+    rec['name'] = name
+    rec['root'] = str(root)
+    (root / 'reports').mkdir(parents=True, exist_ok=True)
+    (root / 'raw' / f'{name}.deck-extract').mkdir(parents=True, exist_ok=True)
+    (root / 'remaster.json').write_text(json.dumps(rec))
+    (root / 'reports' / 'report.md').write_text(f'# Remaster {name}\n')
+    return rec
+
+
+def test_comparison_verdict_match_is_separate_from_stage_progress(qtbot, workspace, monkeypatch):
+    base = spe1_remaster(workspace)
+    rec = _with_comparison(base, detail={
+        'passed': True,
+        'checks': [
+            {'check': 'deck', 'status': 'done', 'passed': True, 'detail': []},
+            {'check': 'static', 'status': 'done', 'passed': True, 'detail': {'failed': []}},
+            {'check': 'init', 'status': 'done', 'passed': True, 'detail': {'failed': []}},
+            {'check': 'dynamic', 'status': 'done', 'passed': True, 'detail': {'failed': []}},
+        ],
+    })
+    rec = _write_remaster(workspace, 'SPE1', rec)
+    w, opened = _open_window(qtbot, workspace, monkeypatch, {'SPE1': rec})
+    select(w, f"remaster:{rec['id']}")
+    assert '6 of 6 stages done' in w.overview_progress.text()
+    assert w.overview_verdict.isVisible()
+    assert w.overview_verdict.property('verdict') == 'ok'
+    assert '✓' in w.overview_verdict.text() and 'match (4 of 4 levels)' in w.overview_verdict.text()
+    lines = overview(w)
+    assert 'deck — ✓ match' in lines and 'dynamic — ✓ match' in lines
+    assert 'View report' in lines
+    w.open_target(('remaster-report',), w.overview_study)
+    assert opened == [str(workspace.file_store / 'remaster' / 'SPE1' / 'reports' / 'report.md')]
+    assert not w.board_fresh and not w.open_folder.isEnabled()
+
+
+def test_comparison_verdict_mismatch_surfaces_diff_and_skipped_level(qtbot, workspace, monkeypatch):
+    base = spe1_remaster(workspace)
+    rec = _with_comparison(base, detail={
+        'passed': False,
+        'checks': [
+            {'check': 'deck', 'status': 'done', 'passed': True, 'detail': []},
+            {'check': 'static', 'status': 'done', 'passed': True, 'detail': {'failed': []}},
+            {'check': 'init', 'status': 'done', 'passed': False,
+             'detail': {'failed': ['PRESSURE', 'SWAT', 'SGAS', 'RS']}},
+            {'check': 'dynamic', 'status': 'skipped', 'passed': None,
+             'reason': 'an earlier level differs, which explains any later difference'},
+        ],
+    })
+    rec = _write_remaster(workspace, 'SPE1', rec)
+    w, opened = _open_window(qtbot, workspace, monkeypatch, {'SPE1': rec})
+    select(w, f"remaster:{rec['id']}")
+    assert '6 of 6 stages done' in w.overview_progress.text()
+    assert w.overview_verdict.isVisible()
+    assert w.overview_verdict.property('verdict') == 'fail'
+    assert '✕' in w.overview_verdict.text()
+    assert 'differs (init)' in w.overview_verdict.text()
+    assert '1 skipped (dynamic)' in w.overview_verdict.text()
+    assert 'differs (init)' in w.summary.text()
+    lines = overview(w)
+    assert 'deck — ✓ match' in lines
+    assert 'static — ✓ match' in lines
+    assert any('init — ✕ differs' in line and 'PRESSURE, SWAT, SGAS, RS' in line for line in lines)
+    assert 'dynamic — ⤼ skipped: an earlier level differs, which explains any later difference' in lines
+    assert 'View report' in lines
+    w.open_target(('remaster-report',), w.overview_study)
+    assert opened == [str(workspace.file_store / 'remaster' / 'SPE1' / 'reports' / 'report.md')]
+    assert 'do not copy, load or remove anything' in w.handover.toPlainText()
+    # Graph compare stage details also show the verdict and per-level results
+    g = rv.graph(rec)
+    detail_text = '\n'.join(line.text for line in rv.details(rec, g, 'compare'))
+    assert 'differs (init)' in detail_text and 'PRESSURE, SWAT, SGAS, RS' in detail_text
+
+
+def test_comparison_verdict_partial_evidence_never_reports_match(qtbot, workspace, monkeypatch):
+    """When Flow is missing, Core sets detail.passed=True across done checks; Studio must still report partial."""
+    base = spe1_remaster(workspace)
+    rec = _with_comparison(base, detail={
+        'passed': True,
+        'checks': [
+            {'check': 'deck', 'status': 'done', 'passed': True, 'detail': []},
+            {'check': 'static', 'status': 'unavailable', 'passed': None, 'reason': 'Flow not found (flow)'},
+            {'check': 'init', 'status': 'unavailable', 'passed': None, 'reason': 'Flow not found (flow)'},
+            {'check': 'dynamic', 'status': 'unavailable', 'passed': None, 'reason': 'Flow not found (flow)'},
+        ],
+    })
+    rec = _write_remaster(workspace, 'SPE1', rec)
+    w, _opened = _open_window(qtbot, workspace, monkeypatch, {'SPE1': rec})
+    select(w, f"remaster:{rec['id']}")
+    assert w.overview_verdict.isVisible()
+    assert w.overview_verdict.property('verdict') == 'warn'
+    assert '⚠' in w.overview_verdict.text()
+    assert 'partial (1 matched, 3 unavailable)' in w.overview_verdict.text()
+    lines = overview(w)
+    assert 'deck — ✓ match' in lines
+    assert 'static — ⊘ unavailable: Flow not found (flow)' in lines
+    assert 'init — ⊘ unavailable: Flow not found (flow)' in lines
+    assert 'dynamic — ⊘ unavailable: Flow not found (flow)' in lines
+
+
+def test_comparison_verdict_no_rebuild_states_not_verified(qtbot, workspace, monkeypatch):
+    rec = spe1_remaster(workspace)
+    w, _opened = _open_window(qtbot, workspace, monkeypatch, {'SPE1': rec})
+    select(w, f"remaster:{rec['id']}")
+    assert w.overview_verdict.isVisible()
+    assert w.overview_verdict.property('verdict') == 'warn'
+    assert '⤼' in w.overview_verdict.text() and 'not run (no --rebuild)' in w.overview_verdict.text()
+    lines = overview(w)
+    assert any('Not verified' in line and '--rebuild' in line for line in lines)
+
+
+@pytest.mark.parametrize('drop_compare, detail', [
+    (False, {}),
+    (False, {'passed': True}),
+    (True, {}),
+])
+def test_comparison_verdict_older_record_never_infers_match(qtbot, workspace, monkeypatch, drop_compare, detail):
+    base = spe1_remaster(workspace)
+    rec = _with_comparison(base, detail=detail, drop_compare=drop_compare)
+    rec.pop('rebuild', None)
+    rec = _write_remaster(workspace, 'SPE1', rec)
+    w, _opened = _open_window(qtbot, workspace, monkeypatch, {'SPE1': rec})
+    select(w, f"remaster:{rec['id']}")
+    assert w.overview_verdict.isVisible()
+    assert w.overview_verdict.property('verdict') == 'warn'
+    assert 'unverified' in w.overview_verdict.text()
+    assert 'match' not in w.overview_verdict.text().lower()
+    assert any('Not verified' in line for line in overview(w))
+
+
+def test_switching_projects_clears_previous_comparison_verdict(qtbot, workspace, monkeypatch):
+    base = spe1_remaster(workspace)
+    mismatch = _with_comparison(base, detail={
+        'passed': False,
+        'checks': [
+            {'check': 'deck', 'status': 'done', 'passed': True, 'detail': []},
+            {'check': 'static', 'status': 'done', 'passed': True, 'detail': {'failed': []}},
+            {'check': 'init', 'status': 'done', 'passed': False, 'detail': {'failed': ['PRESSURE']}},
+            {'check': 'dynamic', 'status': 'skipped', 'passed': None, 'reason': 'earlier level differs'},
+        ],
+    })
+    mismatch['id'] = 'rm-mismatch0001'
+    mismatch = _write_remaster(workspace, 'SPE1', mismatch)
+
+    matched = _with_comparison(base, detail={
+        'passed': True,
+        'checks': [
+            {'check': 'deck', 'status': 'done', 'passed': True, 'detail': []},
+            {'check': 'static', 'status': 'done', 'passed': True, 'detail': {'failed': []}},
+            {'check': 'init', 'status': 'done', 'passed': True, 'detail': {'failed': []}},
+            {'check': 'dynamic', 'status': 'done', 'passed': True, 'detail': {'failed': []}},
+        ],
+    })
+    matched['id'] = 'rm-matched00002'
+    matched = _write_remaster(workspace, 'SPE9', matched)
+
+    broken = _with_comparison(base, rebuild=False, compare_status='skipped', compare_reason='rebuild did not finish')
+    broken['id'] = 'rm-broken000003'
+    broken = _write_remaster(workspace, 'NORNE', broken)
+
+    w, _opened = _open_window(qtbot, workspace, monkeypatch,
+                              {'SPE1': mismatch, 'SPE9': matched, 'NORNE': broken}, fail_name='NORNE')
+
+    # 1. Start on mismatching Remaster SPE1
+    select(w, f"remaster:{mismatch['id']}")
+    assert w.overview_verdict.isVisible() and 'differs (init)' in w.overview_verdict.text()
+
+    # 2. Switch to same-named Study SPE1: verdict badge clears and hides
+    select(w, 1)
+    assert not w.overview_verdict.isVisible() and w.overview_verdict.text() == ''
+    assert w.current['study']['name'] == 'SPE1' and w.remaster is None
+
+    # 3. Switch back to mismatching Remaster SPE1, then to matching Remaster SPE9: verdict updates cleanly
+    select(w, f"remaster:{mismatch['id']}")
+    assert 'differs (init)' in w.overview_verdict.text()
+    select(w, f"remaster:{matched['id']}")
+    assert w.overview_verdict.isVisible() and w.overview_verdict.property('verdict') == 'ok'
+    assert 'match (4 of 4 levels)' in w.overview_verdict.text()
+    assert 'differs' not in w.overview_verdict.text()
+
+    # 4. Switch to Remaster NORNE whose Core read fails: previous verdict is cleared, never lingers
+    select(w, f"remaster:{broken['id']}")
+    assert not w.overview_verdict.isVisible() and w.overview_verdict.text() == ''
+    assert not w.remaster_fresh and 'Remaster NORNE not read' in w.statusBar().currentMessage()
+
+
+def test_core_393_top_level_comparison_block_is_read():
+    """Core #393 adds a top-level `comparison` block (`match`, `differs`, `incomplete`, `not_run`, `not_recorded`)."""
+    base = json.loads((FIXTURES / 'remaster-status-spe1.json').read_text().replace('{root}', '/ws/SPE1'))
+
+    # 1. Core #393 match with init time-zero records and dynamic vector counts
+    matched = _with_comparison(base, detail={})
+    matched['comparison'] = {
+        'verdict': 'match',
+        'checks': [
+            {'check': 'deck', 'status': 'done', 'passed': True, 'detail': []},
+            {'check': 'static', 'status': 'done', 'passed': True, 'detail': {'failed': []}},
+            {'check': 'init', 'status': 'done', 'passed': True,
+             'detail': {'failed': [], 'records': {'original': {'step': 0, 'day': 0.0},
+                                                  'rebuilt': {'step': 0, 'day': 0.0},
+                                                  'from': 'time-zero runs of both decks'}}},
+            {'check': 'dynamic', 'status': 'done', 'passed': True,
+             'detail': {'failed': [], 'vectors_compared': 12, 'times_compared': 31}},
+        ],
+    }
+    v = rv.comparison_verdict(matched)
+    assert v.kind == 'match' and v.tone == 'ok' and '4 of 4 levels' in v.badge
+    level_text = '\n'.join(line.text for line in v.levels)
+    assert 'day 0.0 vs 0.0' in level_text and 'time-zero runs of both decks' in level_text
+    assert '12 vectors across 31 times' in level_text
+
+    # 2. Core #393 not_recorded for an older record
+    old = _with_comparison(base, detail={})
+    old['comparison'] = {
+        'verdict': 'not_recorded', 'checks': [],
+        'reason': 'This Remaster was run before ARSNT recorded a comparison verdict: run it again with --rebuild.',
+    }
+    v_old = rv.comparison_verdict(old)
+    assert v_old.kind == 'unverified' and v_old.tone == 'warn' and 'not recorded' in v_old.badge
+    assert 'before ARSNT recorded a comparison verdict' in v_old.summary
+
+    # 3. Core #393 incomplete (init unavailable, dynamic skipped)
+    inc = _with_comparison(base, detail={})
+    inc['comparison'] = {
+        'verdict': 'incomplete',
+        'checks': [
+            {'check': 'deck', 'status': 'done', 'passed': True, 'detail': []},
+            {'check': 'static', 'status': 'done', 'passed': True, 'detail': {'failed': []}},
+            {'check': 'init', 'status': 'unavailable', 'passed': None, 'reason': 'no day-0 restart record'},
+            {'check': 'dynamic', 'status': 'skipped', 'passed': None, 'reason': 'earlier level unavailable'},
+        ],
+    }
+    v_inc = rv.comparison_verdict(inc)
+    assert v_inc.kind == 'partial' and v_inc.tone == 'warn'
+    assert '2 matched, 1 unavailable, 1 skipped' in v_inc.badge

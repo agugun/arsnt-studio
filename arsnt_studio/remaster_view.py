@@ -7,6 +7,7 @@ outside Studio.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 
 from . import graph as gm
@@ -16,6 +17,271 @@ from .overview import Line
 STAGE_STATE = {'done': 'complete', 'failed': 'failed', 'skipped': 'skipped', 'unavailable': 'unavailable'}
 TONE = {'failed': 'fail', 'skipped': 'warn', 'unavailable': 'warn'}
 PACKAGE_ONLY = ('pvt', 'scal', 'completions')
+
+
+@dataclass(frozen=True)
+class ComparisonVerdict:
+    """Core's recorded comparison outcome, kept separate from stage execution (#80)."""
+    kind: str       # 'match' | 'differs' | 'partial' | 'not-run' | 'unavailable' | 'failed' | 'unverified'
+    tone: str       # 'ok' | 'warn' | 'fail'
+    icon: str       # '✓' | '✕' | '⚠' | '⤼' | '⊘'
+    badge: str      # concise label for the header next to completion progress
+    summary: str    # explanation for the Comparison section
+    levels: tuple[Line, ...] = ()
+
+
+def _format_failure_detail(detail, reason: str | None) -> str:
+    parts = []
+    if reason:
+        parts.append(str(reason))
+    if isinstance(detail, dict):
+        if detail.get('error'):
+            parts.append(str(detail['error']))
+        failed = detail.get('failed')
+        if isinstance(failed, list) and failed:
+            shown = ', '.join(str(x) for x in failed[:8])
+            if len(failed) > 8:
+                shown += f' (+{len(failed) - 8} more)'
+            parts.append(f'failed: {shown}')
+    elif isinstance(detail, list) and detail:
+        names = [str(s.get('section', s)) if isinstance(s, dict) else str(s) for s in detail[:6]]
+        shown = ', '.join(names)
+        if len(detail) > 6:
+            shown += f' (+{len(detail) - 6} more)'
+        parts.append(f'sections: {shown}')
+    return '; '.join(parts)
+
+
+def _format_match_detail(detail) -> str:
+    if not isinstance(detail, dict):
+        return ''
+    parts = []
+    recs = detail.get('records')
+    if isinstance(recs, dict):
+        src = recs.get('source') or recs.get('original')
+        reb = recs.get('rebuilt')
+        if isinstance(src, dict) and isinstance(reb, dict) and 'day' in src and 'day' in reb:
+            parts.append(f"day {src['day']} vs {reb['day']}")
+        if recs.get('from') and recs['from'] != 'the runs':
+            parts.append(str(recs['from']))
+    if isinstance(detail.get('vectors_compared'), int) and isinstance(detail.get('times_compared'), int):
+        parts.append(f"{detail['vectors_compared']} vectors across {detail['times_compared']} times")
+    return '; '.join(parts)
+
+
+def _verdict_from_checks(checks: list[dict], *, explicit_fail: bool = False,
+                         explicit_incomplete: bool = False) -> ComparisonVerdict:
+    matched, differed, skipped, unavailable, unverified = [], [], [], [], []
+    level_lines = []
+    for c in checks:
+        name = c['check']
+        cst = c.get('status')
+        passed = c.get('passed')
+        creason = c.get('reason')
+        cdetail = c.get('detail')
+        if passed is False or cst == 'failed':
+            differed.append(name)
+            extra = _format_failure_detail(cdetail, creason)
+            level_lines.append(Line(f'{name} — ✕ differs' + (f': {extra}' if extra else ''),
+                                    ('stage', 'compare'), tone='fail'))
+        elif cst == 'done' and passed is True:
+            matched.append(name)
+            extra = _format_match_detail(cdetail)
+            level_lines.append(Line(f'{name} — ✓ match' + (f' ({extra})' if extra else ''),
+                                    ('stage', 'compare'), tone='ok'))
+        elif cst == 'skipped':
+            skipped.append(name)
+            level_lines.append(Line(f"{name} — ⤼ skipped: {creason or 'no reason recorded'}",
+                                    ('stage', 'compare'), tone='warn'))
+        elif cst == 'unavailable':
+            unavailable.append(name)
+            level_lines.append(Line(f"{name} — ⊘ unavailable: {creason or 'no reason recorded'}",
+                                    ('stage', 'compare'), tone='warn'))
+        else:
+            unverified.append(name)
+            level_lines.append(Line(f"{name} — ? unverified: {creason or 'no result recorded'}",
+                                    ('stage', 'compare'), tone='warn'))
+
+    if differed or explicit_fail:
+        tail = []
+        if skipped:
+            tail.append(f"{len(skipped)} skipped ({', '.join(skipped)})")
+        if unavailable:
+            tail.append(f"{len(unavailable)} unavailable ({', '.join(unavailable)})")
+        if unverified:
+            tail.append(f"{len(unverified)} unverified ({', '.join(unverified)})")
+        head = f"differs ({', '.join(differed)})" if differed else 'differs'
+        badge = f"✕ Comparison: {head}" + (f"; {', '.join(tail)}" if tail else '')
+        summary_parts = [f"Differences recorded at {', '.join(differed)}" if differed
+                         else 'Core recorded a comparison failure']
+        if skipped:
+            summary_parts.append(f"skipped: {', '.join(skipped)}")
+        if unavailable:
+            summary_parts.append(f"unavailable: {', '.join(unavailable)}")
+        if unverified:
+            summary_parts.append(f"unverified: {', '.join(unverified)}")
+        summary = '; '.join(summary_parts) + '. Stage completion does not mean the rebuilt deck matches the source.'
+        return ComparisonVerdict('differs', 'fail', '✕', badge, summary, tuple(level_lines))
+
+    if skipped or unavailable or unverified or explicit_incomplete:
+        counts = []
+        if matched:
+            counts.append(f'{len(matched)} matched')
+        if unavailable:
+            counts.append(f'{len(unavailable)} unavailable')
+        if skipped:
+            counts.append(f'{len(skipped)} skipped')
+        if unverified:
+            counts.append(f'{len(unverified)} unverified')
+        gaps = []
+        if unavailable:
+            gaps.append(f"{len(unavailable)} unavailable ({', '.join(unavailable)})")
+        if skipped:
+            gaps.append(f"{len(skipped)} skipped ({', '.join(skipped)})")
+        if unverified:
+            gaps.append(f"{len(unverified)} unverified ({', '.join(unverified)})")
+        badge = f"⚠ Comparison: partial ({', '.join(counts)})" if counts else '⚠ Comparison: incomplete'
+        gap_text = f"; {', '.join(gaps)}" if gaps else ''
+        summary = (f"Only {len(matched)} of {len(checks)} recorded levels matched{gap_text}. "
+                   f"Remaining levels are not verified.")
+        return ComparisonVerdict('partial', 'warn', '⚠', badge, summary, tuple(level_lines))
+
+    total = len(checks)
+    badge = f'✓ Comparison: match ({len(matched)} of {total} levels)'
+    summary = f"All {total} recorded comparison levels matched ({', '.join(matched)})."
+    return ComparisonVerdict('match', 'ok', '✓', badge, summary, tuple(level_lines))
+
+
+def comparison_verdict(r: dict) -> ComparisonVerdict:
+    """Word Core's recorded comparison verdict and per-level checks without ever inferring a match from stage completion.
+    Reads Core's top-level `comparison` block (agugun/arsnt#393) when present, and falls back to `compare.detail.checks`
+    for records from Core 01979ac or earlier."""
+    compare = _stage(r, 'compare')
+    rebuild = _stage(r, 'rebuild')
+
+    cmp = r.get('comparison')
+    if isinstance(cmp, dict) and isinstance(cmp.get('verdict'), str):
+        v = cmp['verdict']
+        reason = cmp.get('reason')
+        raw_checks = cmp.get('checks')
+        checks = [c for c in raw_checks if isinstance(c, dict) and isinstance(c.get('check'), str)] \
+            if isinstance(raw_checks, list) else []
+        if v == 'not_recorded':
+            why = reason or 'This Remaster was run before ARSNT recorded a comparison verdict.'
+            return ComparisonVerdict(
+                kind='unverified', tone='warn', icon='⚠',
+                badge='⚠ Comparison: unverified (not recorded)',
+                summary=f'Not verified: {why}',
+            )
+        if v == 'not_run':
+            if compare is not None and compare.get('status') == 'failed':
+                why = compare.get('reason') or reason or 'no reason recorded'
+                return ComparisonVerdict(
+                    kind='failed', tone='fail', icon='✕',
+                    badge='✕ Comparison: failed',
+                    summary=f'Comparison stage failed: {why}.',
+                    levels=(Line(f'compare — ✕ failed: {why}', ('stage', 'compare'), tone='fail'),),
+                )
+            if compare is not None and compare.get('status') == 'unavailable':
+                why = compare.get('reason') or reason or 'no reason recorded'
+                return ComparisonVerdict(
+                    kind='unavailable', tone='warn', icon='⊘',
+                    badge='⊘ Comparison: unavailable',
+                    summary=f'Not verified: comparison unavailable ({why}).',
+                    levels=(Line(f'compare — ⊘ unavailable: {why}', ('stage', 'compare'), tone='warn'),),
+                )
+            why = reason or (compare.get('reason') if compare else None) or 'nothing was compared'
+            no_rebuild = r.get('rebuild') is False or 'rebuild' in why.lower() and '--rebuild' in why.lower()
+            if no_rebuild:
+                return ComparisonVerdict(
+                    kind='not-run', tone='warn', icon='⤼',
+                    badge='⤼ Comparison: not run (no --rebuild)',
+                    summary='Not verified: rebuild and comparison were not run (run with --rebuild to verify deck, '
+                            'static, init and dynamic equivalence).',
+                    levels=(Line(f'compare — ⤼ skipped: {why}', ('stage', 'compare'), tone='warn'),),
+                )
+            return ComparisonVerdict(
+                kind='not-run', tone='warn', icon='⤼',
+                badge=f'⤼ Comparison: not run ({why})',
+                summary=f'Not verified: comparison was not run ({why}).',
+                levels=(Line(f'compare — ⤼ skipped: {why}', ('stage', 'compare'), tone='warn'),),
+            )
+        if checks:
+            return _verdict_from_checks(checks, explicit_fail=(v == 'differs'),
+                                        explicit_incomplete=(v == 'incomplete'))
+        return ComparisonVerdict(
+            kind='unverified', tone='warn', icon='⚠',
+            badge='⚠ Comparison: unverified (no level results recorded)',
+            summary='Not verified: Core recorded no per-level comparison checks. Stage completion does not mean the '
+                    'rebuilt deck matches the source.',
+        )
+
+    if compare is None:
+        return ComparisonVerdict(
+            kind='unverified', tone='warn', icon='⚠',
+            badge='⚠ Comparison: unverified (no compare stage recorded)',
+            summary='Not verified: no compare stage was recorded in this Remaster.',
+        )
+
+    st = compare.get('status')
+    reason = compare.get('reason')
+    if st == 'failed':
+        why = reason or 'no reason recorded'
+        return ComparisonVerdict(
+            kind='failed', tone='fail', icon='✕',
+            badge='✕ Comparison: failed',
+            summary=f'Comparison stage failed: {why}.',
+            levels=(Line(f'compare — ✕ failed: {why}', ('stage', 'compare'), tone='fail'),),
+        )
+    if st == 'unavailable':
+        why = reason or 'no reason recorded'
+        return ComparisonVerdict(
+            kind='unavailable', tone='warn', icon='⊘',
+            badge='⊘ Comparison: unavailable',
+            summary=f'Not verified: comparison unavailable ({why}).',
+            levels=(Line(f'compare — ⊘ unavailable: {why}', ('stage', 'compare'), tone='warn'),),
+        )
+    if st == 'skipped':
+        why = reason or 'no reason recorded'
+        no_rebuild = r.get('rebuild') is False or (
+            rebuild is not None and rebuild.get('status') == 'skipped'
+            and 'rebuild' in (rebuild.get('reason') or '').lower()
+        )
+        if no_rebuild:
+            return ComparisonVerdict(
+                kind='not-run', tone='warn', icon='⤼',
+                badge='⤼ Comparison: not run (no --rebuild)',
+                summary='Not verified: rebuild and comparison were not run (run with --rebuild to verify deck, static, '
+                        'init and dynamic equivalence).',
+                levels=(Line(f'compare — ⤼ skipped: {why}', ('stage', 'compare'), tone='warn'),),
+            )
+        return ComparisonVerdict(
+            kind='not-run', tone='warn', icon='⤼',
+            badge=f'⤼ Comparison: skipped ({why})',
+            summary=f'Not verified: comparison was skipped ({why}).',
+            levels=(Line(f'compare — ⤼ skipped: {why}', ('stage', 'compare'), tone='warn'),),
+        )
+    if st != 'done':
+        return ComparisonVerdict(
+            kind='unverified', tone='warn', icon='⚠',
+            badge=f'⚠ Comparison: unverified (status {st or "unknown"})',
+            summary='Not verified: comparison stage status is unknown. Stage completion does not imply a match.',
+        )
+
+    detail = compare.get('detail')
+    raw_checks = detail.get('checks') if isinstance(detail, dict) else None
+    checks = [c for c in raw_checks if isinstance(c, dict) and isinstance(c.get('check'), str)] \
+        if isinstance(raw_checks, list) else []
+    if not checks:
+        return ComparisonVerdict(
+            kind='unverified', tone='warn', icon='⚠',
+            badge='⚠ Comparison: unverified (no level results recorded)',
+            summary='Not verified: this record contains no per-level comparison results (older record or incomplete '
+                    'evidence). Stage completion does not mean the rebuilt deck matches the source.',
+        )
+
+    explicit_fail = isinstance(detail, dict) and detail.get('passed') is False
+    return _verdict_from_checks(checks, explicit_fail=explicit_fail)
 
 
 def _stage_order(r: dict):
@@ -57,6 +323,12 @@ def details(r: dict, g: gm.Graph, name: str) -> list[Line]:
     if stage['status'] == 'failed':
         blockers.append(Line(f"{name} failed: {stage.get('reason') or 'no reason recorded'}", tone='fail'))
     lines += blockers or [Line(f'None: it is {node.label}.')]
+    if name == 'compare':
+        verdict = comparison_verdict(r)
+        lines.append(Line('Comparison', heading=True))
+        lines.append(Line(verdict.badge, tone=verdict.tone))
+        lines.append(Line(verdict.summary, tone=verdict.tone))
+        lines += list(verdict.levels)
     lines.append(Line('Evidence', heading=True))
     lines += [Line(f'Open {e}', ('remaster-file', e)) for e in stage.get('evidence') or []] or [Line('None recorded.')]
     return lines
@@ -70,7 +342,9 @@ def _source(r: dict) -> str:
 
 def summary(r: dict) -> str:
     done = sum(1 for s in r['stages'] if s['status'] == 'done')
-    return f"{r['name']}  |  Remaster  |  {r['status']}  |  {done} of {len(r['stages'])} stages done\nSource: {_source(r)}"
+    verdict = comparison_verdict(r)
+    return (f"{r['name']}  |  Remaster  |  {r['status']}  |  {done} of {len(r['stages'])} stages done\n"
+            f"Source: {_source(r)}  |  {verdict.badge}")
 
 
 def copy_guidance(r: dict) -> list[Line]:
@@ -102,12 +376,17 @@ def copy_guidance(r: dict) -> list[Line]:
 
 
 def overview_lines(r: dict) -> list[Line]:
+    verdict = comparison_verdict(r)
     lines = [Line(f"Remaster {r['name']} of {_source(r)} — {r['status']}", heading=True)]
     failed = [s for s in r['stages'] if s['status'] == 'failed']
     lines += [Line(f"{s['name']} failed: {s.get('reason') or 'no reason recorded'}", ('stage', s['name']), tone='fail')
               for s in failed]
     if not failed:
-        lines.append(Line('No stage failed.'))
+        lines.append(Line('No stage failed (execution).'))
+    lines.append(Line('Comparison', heading=True))
+    report_target = ('remaster-report',) if (r.get('outputs') or {}).get('report') else None
+    lines.append(Line(verdict.summary, report_target, tone=verdict.tone))
+    lines += list(verdict.levels)
     lines.append(Line('Stages', heading=True))
     for s in r['stages']:
         icon, label, _w = gm.STATES[STAGE_STATE.get(s['status'], 'unknown')]
@@ -126,12 +405,17 @@ def evidence(r: dict, stage: str | None = None) -> Evidence:
     """The Remaster, or one of its stages, as evidence for the AI preview (#33): what Core recorded."""
     facts = {'workflow': 'remaster', 'project_id': r['id'], 'remaster': r['name'], 'status': r['status'],
              'source': r.get('source', {}).get('name'), 'source_sha256': r.get('source', {}).get('sha256')}
+    verdict = comparison_verdict(r)
     if stage:
         s = _stage(r, stage) or {}
         facts['stage'] = {k: s.get(k) for k in ('name', 'status', 'reason', 'depends_on', 'evidence')}
+        if stage == 'compare':
+            facts['comparison'] = {'verdict': verdict.kind, 'summary': verdict.badge,
+                                   'checks': (s.get('detail') or {}).get('checks') if isinstance(s.get('detail'), dict) else None}
         label = f"Remaster {r['name']} stage {stage} ({s.get('status')})"
     else:
         facts['stages'] = [{k: s.get(k) for k in ('name', 'status', 'reason')} for s in r['stages']]
+        facts['comparison'] = {'verdict': verdict.kind, 'summary': verdict.badge}
         facts['outputs'] = {k: (r.get('outputs') or {}).get(k) for k in ('package', 'report')}
         label = f"Remaster {r['name']} ({r['status']})"
     return Evidence('remaster', label, r['id'], r['name'], facts, state={'updated': r.get('updated'),
