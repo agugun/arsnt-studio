@@ -1,8 +1,31 @@
-# Read-only preview compatibility
+# Studio and Core compatibility
 
-Studio and ARSNT Core have separate versions. This matrix records the scope verified for Studio 0.1.0.dev0, and the Core–Studio contract adopted for 1.2.0.
+## Development pair for 1.2.0
 
-## Core–Studio pairs
+| Component | Reviewed revision | Check |
+| --- | --- | --- |
+| [Studio](https://github.com/agugun/arsnt-studio/commit/5e047171f25fd1aca4bdc36bc5046b24039a7712) | 5e04717 · 1.2.0.dev0 | Reads schema 25. Uses Core for engineering decisions. |
+| [Core](https://github.com/agugun/arsnt/commit/e1cf37ba2e18027f59d0b9c922c0e360923a2250) | e1cf37b · reports 1.1.1 | Contract 1, schema 25, workspace state `current`. |
+| [Released Core v1.1.1](https://github.com/agugun/arsnt/releases/tag/v1.1.1) | Release tag | Lacks `arsnt contract`. Use the [development setup](../README.md#development-preview) to try Studio. |
+
+Run `command -v arsnt` in the shell that starts Studio. Run `arsnt --config /path/to/arsnt.toml contract --json`
+and check the database path, contract revision, schema and workspace state. The version and `schema_by`
+alone cannot identify a compatible build. Back up your workspace before a migration. Only Core can perform it.
+
+The [offscreen review](https://github.com/agugun/arsnt-studio/issues/6) covered 335 tests against the installed development wheel,
+including eight live Core cases with disposable workspaces. The [native review](https://github.com/agugun/arsnt-studio/issues/25#issuecomment-7801316289)
+covered Ubuntu Wayland, SPE1 and Norne viewer launches, and same-name Study and Remaster isolation.
+These results apply to the revisions above. Follow [release verification](https://github.com/agugun/arsnt/issues/323)
+for candidate packages and authenticated clients.
+
+## Distribution after Studio #88
+
+Python source distribution and pure-Python wheel, which depends on PySide6-Essentials (QtCore, QtGui and QtWidgets). On Ubuntu 24.04 or newer, also the `arsnt-studio` apt package, which Studio's own release publishes in Studio's signed apt repository, signed with ARSNT's key (`tools/build-deb.sh`, `tools/make-apt-repo.sh`, `.github/workflows/release.yml`). It holds Studio, its own Python and PySide6-Essentials in `/opt/arsnt-studio`, and depends on `arsnt` (any version: Studio's contract check decides) and on Ubuntu's Qt system libraries. Studio's releases are independent of Core's.
+
+## Historical preview results
+
+The tables below describe earlier builds. Their schema 24 requirement and refusal of schema 25
+apply to those builds only.
 
 | Studio | Core | Result |
 | --- | --- | --- |
@@ -13,7 +36,7 @@ Studio and ARSNT Core have separate versions. This matrix records the scope veri
 | 1.2.0.dev0 | ARSNT 1.1.0 package (`/usr/bin/arsnt`) | Refused: no `arsnt contract`, needs 1.2.0 or later. Database unchanged. |
 | 0.1.0.dev0 | ARSNT 1.1.0 only | The earlier pin on `--version` and `schema_by = '1.1.0'`, which rejected every 1.1.1 install. |
 
-SPE9, the released 1.2.0 packages and an upgraded real workspace are still to be run for agugun/arsnt#323.
+At that review, SPE9, the released 1.2.0 packages and an upgraded real workspace were still pending.
 
 
 | Component | Verified scope |
@@ -23,7 +46,6 @@ SPE9, the released 1.2.0 packages and an upgraded real workspace are still to be
 | ARSNT Core | The Core–Studio contract, `arsnt contract --json` (agugun/arsnt#325): contract revision 1 and SQLite schema 24. Studio checks them, not the version string, and doesn't compare `schema_by` (the release that last migrated the schema). |
 | Core CLI actions | ARSNT 1.2.0 or later on PATH. Studio checks the workspace paths, then Core's contract for the workspace: same database, state `current`. Other states stop with Core's recovery message. ARSNT 1.1.x has no `arsnt contract` and is refused. |
 | SQLite runtimes | Studio used Python SQLite 3.50.4 for its read-only board. The installed Core CLI used SQLite 3.54.1 for its commands. |
-| Package format | Python source distribution and pure-Python wheel, which depends on PySide6-Essentials (QtCore, QtGui and QtWidgets). On Ubuntu 24.04 or newer, also the `arsnt-studio` apt package, which Studio's own release publishes in Studio's signed apt repository, signed with ARSNT's key (`tools/build-deb.sh`, `tools/make-apt-repo.sh`, `.github/workflows/release.yml`). It holds Studio, its own Python and PySide6-Essentials in `/opt/arsnt-studio`, and depends on `arsnt` (any version: Studio's contract check decides) and on Ubuntu's Qt system libraries. Studio's releases are independent of Core's. |
 
 Keep the workspace on a local filesystem in the same Linux environment as Core. SQLite WAL reads can need access to the database's `-wal` and `-shm` sidecars or permission to create them in the same directory. A lock that prevents a board read marks the current observation stale. A Core inbox check that cannot acquire its write lock reports **Unknown**. [SQLite WAL behavior](https://sqlite.org/wal.html#readonly)
 
@@ -32,5 +54,7 @@ The board and manual data results are observations of the selected study. Openin
 ## Distribution and licenses
 
 - Studio declares GPL-3.0-or-later in its metadata and includes the license in both archives. Keep the license and corresponding Studio source available when distributing the wheel. [Studio license](../LICENSE)
-- The Python interpreter is installed separately and covered by the Python Software Foundation license and accompanying notices. The local Studio wheel also leaves Qt for Python to its upstream wheels. The resolved PySide6 6.12.1 installation included Essentials, Addons, PDF, WebEngine and Shiboken. The Qt packages retain their own license choices and third-party notices. The apt package (#87) is such a bundle. It ships the unmodified upstream PySide6-Essentials and Shiboken6 wheels, installed by pip into `/opt/arsnt-studio`, with their license files in their `.dist-info` folders; the Qt libraries stay separate, dynamically loaded files that can be replaced. The review of the actual Qt modules, platform plugins, embedded third-party code and required source and notices for that bundle is open for the release. [Python license](https://docs.python.org/3.12/license.html), [Qt for Python licensing](https://doc.qt.io/qtforpython-6/commercial/index.html), [Qt redistribution obligations](https://www.qt.io/development/open-source-lgpl-obligations)
+- A wheel installation uses a separately installed Python interpreter and Qt dependencies. The current Studio wheel requires PySide6-Essentials. The earlier full PySide6 installation also included Addons, PDF and WebEngine.
+- The apt package (#87) bundles Python, PySide6-Essentials and Shiboken6 under `/opt/arsnt-studio`. The Qt libraries remain separate and dynamically loaded. In a clean Linux wheel installation, PySide6-Essentials and Shiboken6 6.12.1 declared license choices in `METADATA`. Neither installed distribution included license texts under `.dist-info`.
+- Before distribution, inspect the actual apt bundle for Python and Qt licenses, platform plugins, embedded third-party components, notices and corresponding source obligations. Track that review in [#6](https://github.com/agugun/arsnt-studio/issues/6). [Python license](https://docs.python.org/3.12/license.html), [Qt for Python licensing](https://doc.qt.io/qtforpython-6/commercial/index.html), [Qt redistribution obligations](https://www.qt.io/development/open-source-lgpl-obligations)
 - The SPE1 and SPE9 decks used for verification came from OPM. Those deck headers identify ODbL 1.0 and the Database Contents License. The Studio archives contain synthetic test definitions and no SPE decks, reports, run files, or study databases. [OPM test data](https://github.com/OPM/opm-tests), [OPM data licensing](https://opm-project.org/?page_id=559)
