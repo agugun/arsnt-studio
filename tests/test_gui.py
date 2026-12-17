@@ -179,10 +179,10 @@ def test_unsupported_schema_after_connect_marks_snapshot_stale(qtbot, workspace)
     window = open_studio(qtbot, workspace)
     window.loaded_data.show_result(READY_INVENTORY)
     with sqlite3.connect(workspace.database) as con:
-        con.execute('PRAGMA user_version = 25')
+        con.execute('PRAGMA user_version = 26')
     window.refresh()
     assert 'STALE' in window.summary.text()
-    assert 'Unsupported ARSNT database schema 25' in window.statusBar().currentMessage()
+    assert 'Unsupported ARSNT database schema 26' in window.statusBar().currentMessage()
     assert not window.loaded_data.check.isEnabled()
     assert window.loaded_data.readiness.rowCount() == 0
 

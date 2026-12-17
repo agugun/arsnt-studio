@@ -30,7 +30,7 @@ def workspace(tmp_path):
     store=tmp_path/'store'; folder=store/'studies'/'SPE1'; folder.mkdir(parents=True)
     db=tmp_path/'arsnt.db'; con=sqlite3.connect(db)
     con.executescript('''
-    PRAGMA user_version = 24;
+    PRAGMA user_version = 25;
     CREATE TABLE arsnt_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
     INSERT INTO arsnt_meta VALUES('schema_by','1.1.0');
     CREATE TABLE studies(id INTEGER PRIMARY KEY,name TEXT,status TEXT,folder TEXT,requirement TEXT,spec_json TEXT);

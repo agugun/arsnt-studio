@@ -22,7 +22,7 @@ REVIEW_SEVERITIES = ('change', 'question', 'note')
 # revision and database schema are checked, never the version string. arsnt_meta.schema_by is the release that last
 # migrated the schema (a release without a migration leaves it as it was), so it is shown, never compared.
 SUPPORTED_CONTRACTS = frozenset({1})
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 CONTRACT_TIMEOUT = 10
 REVIEW_LIST_TIMEOUT = 30
 WAITING_TTL = 60.0      # Core is asked again at least this often (s), and whenever what it checks may have changed
