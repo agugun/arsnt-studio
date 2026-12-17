@@ -1,51 +1,146 @@
-# ARSNT Studio — independent desktop workbench
+# ARSNT Studio
 
-Development preview 0.1.0.dev0. This supersedes the ResInsight-fork plan. Studio is a native PySide6 desktop pre-processing workbench; ARSNT Core remains the engineering backend, external AI clients remain optional orchestrators, OPM Flow performs simulation, and ResInsight performs post-processing. No new REST API, web server, database, or fork is required.
+**See what is ready, what is blocked and what needs your decision in a reservoir simulation study.**
+Studio is a native desktop workbench for [ARSNT Core](https://github.com/agugun/arsnt).
+Select a task to inspect its dependencies, review model evidence and open the corresponding grid or run in ResInsight.
 
-## Features
+[Install](#install) · [Try SPE1](#try-spe1) · [Review a model](#review-a-model) · [Use AI](#use-ai) · [Open ResInsight](#open-resinsight) · [Remaster](#remaster)
 
-- Open an existing ARSNT `arsnt.toml` configuration and select a study.
-- Read task status, dependencies, notes, recorded results, and the latest 100 events from the existing SQLite study board. The selected board refreshes every five seconds. Use **Refresh study list** to look for new studies.
-- Review open and resolved agent requests, recorded feedback threads, and models and deck initial states waiting for human review.
-- Use **Data readiness** to read the loaded inventory or check the raw inbox separately. Studio displays the modeler readiness and grouped findings returned by Core. The loaded inventory also includes dataset row counts.
-- Browse the selected study directory; explicitly open supported documents or the directory in the default OS application.
-- View Core-linked model QC reports, decks, study reports and runs on the **Artifacts** tab. The catalog shows missing files and stale workflow references. Select an artifact and confirm before opening it in the default application.
-- Preview and copy a continuation prompt for a configured ARSNT client. The prompt contains recorded identifiers and task states. Review comments, request messages and workspace paths stay in Studio.
+[![Project Tree and Workflow Graph for MyFirstStudy. Data is complete and the fluid model awaits review.](docs/screens/graph.png)](docs/screens/graph.png)
 
-The database reader opens SQLite in `mode=ro`, applies `query_only`, and takes a read transaction. Studio reads schema 24. Before running any Core command, Studio checks the workspace paths and asks Core for its contract (`arsnt contract --json`, read only): a supported contract revision, schema 24, the same database, and a current one. Otherwise it stops and shows Core's recovery message. The database's `schema_by` metadata is shown by Core, never compared. The raw inbox check uses Core's `data check` command, which may hold a write lock while it evaluates the inbox and rolls back its temporary database changes.
+*The Project Tree selects a view. In Workflow Graph, select a task to see its prerequisites, blockers and available actions. Click any screenshot for full size.*
 
-The database adapter has been exercised with ARSNT 1.1.0 on disposable SPE1 and SPE9 workspaces, and the contract check with an ARSNT 1.2.0 development checkout on SPE1. Studio's Core commands need ARSNT 1.2.0 or later. See the [compatibility and distribution review](docs/COMPATIBILITY.md) for tested versions and release scope.
+## Install
 
-## First run on Ubuntu / WSL2
+| What you have | What to do |
+| --- | --- |
+| Published Core v1.1.1 or earlier | Keep using the [Core CLI](https://github.com/agugun/arsnt#try-spe1) for that workspace. It lacks the contract required by this Studio preview. |
+| A paired development build | Use Python 3.11+ and a local Linux workspace. Check for contract **1**, database schema **25** and workspace state **current**. |
+| A newer or older database | Follow Core's recovery message. Studio does not migrate the database. |
 
-Use the same Linux environment in which ARSNT is installed. On Windows, use WSLg for the first desktop test, rather than native Windows access to the Linux database. Do not edit a live SQLite database over a cross-OS network path.
+### Ubuntu packages
 
-Check the installed Core and the workspace before opening it. Studio needs contract 1 and a `current` database.
+The [paired apt packages](https://github.com/agugun/arsnt/issues/402) are planned for 1.2.0.
+**Wait for both packages to be published** before using this route. Check the
+[Core releases](https://github.com/agugun/arsnt/releases) and [Studio releases](https://github.com/agugun/arsnt-studio/releases).
+
+Once you have added Core's signed Ubuntu repository and it contains the paired version, run
+`sudo apt update && sudo apt install arsnt-studio`. For a new Ubuntu 24.04+ installation,
+download and inspect the matching [Core installer](https://github.com/agugun/arsnt#install-core)
+before running `WITH_STUDIO=1 bash get.sh`. Use the ARSNT Studio desktop entry or `arsnt-studio`.
+
+### Development preview
+
+Use a fresh folder and a disposable workspace. Keep Core and Studio in the same Linux environment.
+On Windows, use a Linux desktop session such as WSLg with the database on the Linux filesystem.
+The native verification below covers Ubuntu Wayland.
+
+If you already have a compatible Core on PATH, skip the Core installation block.
+For a source installation, start with Git, Python 3.11+ with venv support, Java 17 and OPM Flow.
 
 ```bash
-arsnt --config /path/to/arsnt.toml contract
+git clone https://github.com/agugun/arsnt.git
+python3 -m venv core-venv
+core-venv/bin/python -m pip install './arsnt[geo,opm]'
+export PATH="$PWD/core-venv/bin:$PATH"
 ```
 
-For a trial, use a disposable ARSNT workspace. In that workspace, `arsnt samples fetch --for spe1` fetches the public sample when needed and `arsnt study init StudioSPE1 --sample spe1` creates a study.
-
-Clone the independent repository (not the ARSNT Core repository). In a fresh shell:
+Install Studio separately in the same shell. Keep the Core executable on PATH, including when you return in a new shell.
 
 ```bash
 git clone https://github.com/agugun/arsnt-studio.git
-cd arsnt-studio
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e '.[dev]'
-QT_QPA_PLATFORM=offscreen python -m pytest -q
-arsnt-studio --config ~/ars-agents/arsnt.toml
+python3 -m venv studio-venv
+studio-venv/bin/python -m pip install ./arsnt-studio
+export PATH="$PWD/studio-venv/bin:$PATH"
+command -v arsnt
+arsnt --version
+arsnt-studio --help
 ```
 
-Adjust the config path to your workspace. ARSNT should remain on PATH for the optional CLI inventory. Studio has no dependency on importing ARSNT's package. Both database and file_store in [paths] must resolve to existing absolute paths (tilde expansion supported). The config chooser is available in the UI. If the window fails under WSL, check WSLg and Qt platform dependencies against the current PySide6 installation. Do not install system packages automatically without maintainer approval.
+If `command -v arsnt` points to an older system installation, put the intended Core environment's
+`bin` folder first on PATH before starting Studio. A development checkout can report the previous
+release number. Verify the [workspace contract](docs/COMPATIBILITY.md) as well.
 
-## Validation status
+## Try SPE1
 
-The default test suite covers the adapter and offscreen Qt behavior with synthetic fixtures. The [release-candidate verification](https://github.com/agugun/arsnt-studio/blob/main/docs/handover/S06.md) records the native SPE1 and SPE9 results.
+Choose a new folder for the sample. If you already have a compatible workspace, skip creation
+and use its absolute `arsnt.toml` path when opening Studio.
 
-## Next step
+```bash
+arsnt workspace create ~/arsnt-demo --no-default --no-arsws --no-approve-servers
+cd ~/arsnt-demo
+arsnt contract --json
+```
 
-The read-only preview awaits independent review and maintainer approval.
+Check `contract`, `schema` and `workspace.state` against the table above before continuing.
+The sample needs no AI login. The workspace setup may ask which client configurations to prepare.
+
+```bash
+arsnt samples fetch --for spe1
+arsnt study init MyFirstStudy --sample spe1
+arsnt data from-deck MyFirstStudy SPE1CASE1.DATA --complete
+arsnt study build fluid MyFirstStudy
+arsnt-studio --config "$PWD/arsnt.toml"
+```
+
+Select **MyFirstStudy**. Under **Data Readiness**, compare **Loaded inventory** with **Raw inbox**.
+The first describes data already loaded. The second asks Core to check the files currently in the inbox.
+A raw check can briefly take a write lock and rolls back its temporary database changes.
+
+## Review a model
+
+1. Open **Reviews** and select the pending fluid version.
+2. Choose **Open QC & Visualization**. Check the model, version, units, assumptions and findings.
+3. Leave a comment if more work is needed. Before a decision, verify the target and read any blockers.
+   Core checks the submission again when you confirm. Review the assembled deck's initial state separately.
+
+[![Fluid model QC, assumptions, comment form and human decision controls for SPE1](docs/screens/qc.png)](docs/screens/qc.png)
+
+Studio reads the board through a read-only SQLite connection. **Core records changes**, including review
+comments and approval or rejection decisions. A stale board calls for a refresh before acting.
+OPM Flow performs the simulation. See the [User Guide](https://github.com/agugun/arsnt/wiki/User-Guide)
+for the published workflow and [Core's development README](https://github.com/agugun/arsnt) for upcoming features.
+
+## Use AI
+
+Claude Code (`claude`), Codex CLI (`codex`) and Antigravity CLI (`agy`) are optional.
+Select the client and mode. For terminal reuse, check the workspace and target session in tmux.
+Inspect the prompt in **AI Handover** before using **Send to AI**.
+
+[![AI Handover showing the selected client, terminal mode and the continuation prompt before sending](docs/screens/ai.png)](docs/screens/ai.png)
+
+The continuation prompt summarizes recorded identifiers and task states. **Selected evidence can also include
+review comments, observations and file paths.** Read the exact preview before confirming a send.
+An external client can transmit data to its provider under your account and workspace permissions.
+Keep human reviewer credentials separate from agent sessions.
+
+## Open ResInsight
+
+Use **Open in ResInsight** to select the geological grid, the deck's initial state or the simulation results.
+Check the version, deck or run ID. A target requires the corresponding output in the selected Study.
+Core starts the external viewer. Confirm the case, property and date in ResInsight itself.
+
+![Studio's ResInsight target menu with example run, deck and geological model IDs](docs/screens/targets.png)
+
+*The menu uses synthetic IDs. The [native verification record](https://github.com/agugun/arsnt-studio/issues/25#issuecomment-7801316289)
+covers SPE1 grid, initial state and run launches plus a Norne grid launch on Ubuntu Wayland.*
+
+## Remaster
+
+[Run Remaster in Core](https://github.com/agugun/arsnt#remaster) to reconstruct inputs from an existing deck.
+Refresh the project list and select the entry ending in **· Remaster**. A Study can share its name.
+Check the project ID and source deck before opening the recovered data.
+
+[![Remaster overview showing stage progress and a separate comparison verdict for the SPE1 deck](docs/screens/remaster.png)](docs/screens/remaster.png)
+
+Read the **Comparison** badge separately from progress. **View report** explains differences,
+unavailable levels and the number of vectors and shared times compared. A skipped comparison gives no evidence of a match.
+
+To continue, **manually copy** the intact package or a supported dataset with its dependencies into a Study inbox.
+Check and load it through Core. Studio does not move files or approve the Study on your behalf.
+
+## Verification and support
+
+- [Compatibility and historical results](docs/COMPATIBILITY.md) · [Integration test setup](docs/handover/issue-85.md)
+- [Core wiki](https://github.com/agugun/arsnt/wiki) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/agugun/arsnt-studio/issues)
+- [GPL-3.0-or-later](LICENSE) · [OPM sample data terms](https://github.com/agugun/arsnt/blob/main/docs/data-and-licensing.md)

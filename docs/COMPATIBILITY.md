@@ -1,8 +1,27 @@
-# Read-only preview compatibility
+# Studio and Core compatibility
 
-Studio and ARSNT Core have separate versions. This matrix records the scope verified for Studio 0.1.0.dev0, and the Core–Studio contract adopted for 1.2.0.
+## Development pair for 1.2.0
 
-## Core–Studio pairs
+| Component | Reviewed revision | Check |
+| --- | --- | --- |
+| [Studio](https://github.com/agugun/arsnt-studio/commit/5e047171f25fd1aca4bdc36bc5046b24039a7712) | 5e04717 · 1.2.0.dev0 | Reads schema 25. Uses Core for engineering decisions. |
+| [Core](https://github.com/agugun/arsnt/commit/e1cf37ba2e18027f59d0b9c922c0e360923a2250) | e1cf37b · reports 1.1.1 | Contract 1, schema 25, workspace state `current`. |
+| [Released Core v1.1.1](https://github.com/agugun/arsnt/releases/tag/v1.1.1) | Release tag | Lacks `arsnt contract`. Use the [development setup](../README.md#development-preview) to try Studio. |
+
+Run `command -v arsnt` in the shell that starts Studio. Run `arsnt --config /path/to/arsnt.toml contract --json`
+and check the database path, contract revision, schema and workspace state. The version and `schema_by`
+alone cannot identify a compatible build. Back up your workspace before a migration. Only Core can perform it.
+
+The [offscreen review](https://github.com/agugun/arsnt-studio/issues/6) covered 335 tests against the installed development wheel,
+including eight live Core cases with disposable workspaces. The [native review](https://github.com/agugun/arsnt-studio/issues/25#issuecomment-7801316289)
+covered Ubuntu Wayland, SPE1 and Norne viewer launches, and same-name Study and Remaster isolation.
+These results apply to the revisions above. Follow [release verification](https://github.com/agugun/arsnt/issues/323)
+for candidate packages and authenticated clients.
+
+## Historical preview results
+
+The tables below describe earlier builds. Their schema 24 requirement and refusal of schema 25
+apply to those builds only.
 
 | Studio | Core | Result |
 | --- | --- | --- |
@@ -13,7 +32,7 @@ Studio and ARSNT Core have separate versions. This matrix records the scope veri
 | 1.2.0.dev0 | ARSNT 1.1.0 package (`/usr/bin/arsnt`) | Refused: no `arsnt contract`, needs 1.2.0 or later. Database unchanged. |
 | 0.1.0.dev0 | ARSNT 1.1.0 only | The earlier pin on `--version` and `schema_by = '1.1.0'`, which rejected every 1.1.1 install. |
 
-SPE9, the released 1.2.0 packages and an upgraded real workspace are still to be run for agugun/arsnt#323.
+At that review, SPE9, the released 1.2.0 packages and an upgraded real workspace were still pending.
 
 
 | Component | Verified scope |
