@@ -41,7 +41,7 @@ jobs:
       - run: python -m pip install uv
       - run: tools/check-sdist.sh python
   apt-package:
-    # Studio's apt package (#87), built with Core's tools/deb/ (agugun/arsnt#402) from Core's main and this wheel
+    # Studio's apt package and signed repository (#87), with ARSNT's package from agugun/arsnt main beside it
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -52,20 +52,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Build the two packages
+      - name: Build ARSNT's package, and Studio's in a repository signed with a throwaway key
         run: |
           python -m pip install -q build uv
+          command -v apt-ftparchive >/dev/null || sudo apt-get install -yq apt-utils
           python -m build --wheel -o dist .
           (cd core && python -m build --wheel -o ../core-dist .)
           core/tools/deb/build_deb.sh core-dist/arsnt-*.whl debs
-          # development builds: Studio depends on the arsnt package built here (agugun/arsnt#402)
-          ARSNT_VERSION="$(dpkg-deb -f debs/arsnt_*_amd64.deb Version)" \
-            core/tools/deb/build_studio_deb.sh dist/arsnt_studio-*.whl debs
-          ls -la debs
+          tools/build-deb.sh dist/arsnt_studio-*.whl repo
+          export GNUPGHOME="$(mktemp -d)"
+          gpg --batch --quiet --passphrase '' --quick-gen-key "ARSNT Studio CI throwaway <ci@example.invalid>" ed25519 sign never
+          ARSNT_APT_KEY="$(gpg --batch --armor --export-secret-keys)" tools/make-apt-repo.sh repo
+          ls -la debs repo
       - uses: actions/upload-artifact@v4
         with:
-          name: debs
-          path: debs/
+          name: apt
+          path: |
+            debs/
+            repo/
           retention-days: 3
   apt-in-ubuntu:
     needs: apt-package
@@ -75,6 +79,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: debs
-          path: /tmp/debs
-      - run: bash tools/check-apt.sh /tmp/debs
+          name: apt
+          path: /tmp/apt
+      - run: bash tools/check-apt.sh /tmp/apt/debs /tmp/apt/repo

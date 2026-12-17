@@ -18,13 +18,21 @@ The database adapter has been exercised with ARSNT 1.1.0 on disposable SPE1 and 
 
 ## Install
 
-On Ubuntu 24.04 or newer, Studio comes from ARSNT's own signed apt repository, beside ARSNT Core (agugun/arsnt#402). Core's installer adds that repository; `WITH_STUDIO=1` installs Studio with it:
+Studio is optional, like OPM Flow beside ARSNT Core. It has its own releases and its own signed apt repository on Ubuntu 24.04 or newer, signed with ARSNT's key. Core's installer adds that repository and installs Studio when asked:
 
 ```bash
 curl -fsSL https://github.com/agugun/arsnt/releases/latest/download/get.sh | WITH_STUDIO=1 bash
 ```
 
-With Core already installed from apt: `sudo apt update && sudo apt install arsnt-studio`. The package holds Studio and its own Python in `/opt/arsnt-studio`, plus a desktop entry (ARSNT Studio). It depends on ARSNT of the same release and the Qt libraries it needs from Ubuntu. `sudo apt upgrade` upgrades it with Core. `sudo apt remove arsnt-studio` removes Studio alone, leaving Core and the workspaces.
+Run without `WITH_STUDIO`, it asks at the terminal. With Core already installed from apt, add the source by hand:
+
+```bash
+printf 'Types: deb\nURIs: https://github.com/agugun/arsnt-studio/releases/latest/download/\nSuites: ./\nSigned-By: /usr/share/keyrings/arsnt-archive-keyring.gpg\n' \
+  | sudo tee /etc/apt/sources.list.d/arsnt-studio.sources
+sudo apt update && sudo apt install arsnt-studio
+```
+
+The package holds Studio and its own Python in `/opt/arsnt-studio`, and adds a desktop entry (ARSNT Studio). It depends on ARSNT and on the Qt libraries it needs from Ubuntu. When Studio starts, it checks that Core is one it supports. `arsnt doctor` reports Studio's version. `sudo apt upgrade` upgrades it, and `sudo apt remove arsnt-studio` removes Studio alone.
 
 For development, install from a clone with pip, as below.
 
