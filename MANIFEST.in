@@ -1,2 +1,5 @@
 include docs/COMPATIBILITY.md
 include tests/conftest.py
+# The tests read Core's recorded contracts, a Remaster record and the readiness and AI-screen samples (#79).
+graft tests/fixtures
+global-exclude __pycache__ *.py[cod]
