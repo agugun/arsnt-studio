@@ -23,6 +23,7 @@
 - **Package size:** Core's `build_studio_deb.sh` made a 201 MB package (787 MB installed) with PySide6, and 77 MB (357 MB installed) with PySide6-Essentials.
 - **Libraries:** with the package unpacked, `ldd` finds every library for the six files above.
 - **Start:** Studio started offscreen on a new `init-db` database and was still running after 20 s (exit 124), with no traceback.
+- **Source archive** (`tools/check-sdist.sh` at `99e6672`): installed clean with PySide6-Essentials; 327 passed, 8 skipped.
 - **Not run here:** the clean 24.04 install. That is this pull request's `apt-in-ubuntu` job, and Core's `Ubuntu install` run.
 
 ## Order
