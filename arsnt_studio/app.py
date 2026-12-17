@@ -1406,10 +1406,12 @@ class Studio(QMainWindow):
             ])
         elif self.remaster is not None:
             r = self.remaster
+            verdict = rv.comparison_verdict(r)
             add_group('Remaster', [
                 ('Name', r['name']),
                 ('Project ID', r['id']),
                 ('Status', r['status']),
+                ('Comparison', verdict.badge),
                 ('Source', (r.get('source') or {}).get('name') or '—'),
                 ('Updated', r.get('updated') or '—'),
                 ('Folder', r['root']),
@@ -1944,6 +1946,10 @@ class Studio(QMainWindow):
         self.overview_progress = QLabel('')
         self.overview_progress.setObjectName('overviewProgress')
         top.addWidget(self.overview_progress)
+        self.overview_verdict = QLabel('')
+        self.overview_verdict.setObjectName('verdictBadge')
+        self.overview_verdict.setVisible(False)
+        top.addWidget(self.overview_verdict)
         self.overview_bar = QProgressBar()
         self.overview_bar.setTextVisible(False)
         self.overview_bar.setMaximumHeight(8)
@@ -1983,15 +1989,25 @@ class Studio(QMainWindow):
                 item.setData(Qt.UserRole, line.target)
                 if line.target is None:
                     item.setFlags(Qt.ItemIsEnabled)
-                colors = status_colors({'fail': 'failed', 'warn': 'open'}.get(line.tone), self.theme_name)
+                colors = status_colors({'ok': 'done', 'fail': 'failed', 'warn': 'open'}.get(line.tone), self.theme_name)
                 if colors is not None:
                     item.setForeground(colors[1])
             self.overview_list.addItem(item)
+
+    def _set_overview_verdict(self, text: str = '', tone: str = ''):
+        """Show or clear the separate Remaster comparison verdict badge next to stage completion (#80)."""
+        self.overview_verdict.setText(text)
+        self.overview_verdict.setProperty('verdict', tone)
+        self.overview_verdict.style().unpolish(self.overview_verdict)
+        self.overview_verdict.style().polish(self.overview_verdict)
+        self.overview_verdict.setVisible(bool(text))
 
     # ------------------------------------------------------------ a Remaster (#75)
     def _leave_remaster(self):
         self.remaster, self.remaster_fresh = None, False
         self.overview_study = None
+        self._set_overview_verdict()
+        self.overview_list.clear()
 
     def _leave_study(self):
         """Nothing of the study shown stays when a Remaster is selected: its board, observations and selections."""
@@ -2086,8 +2102,10 @@ class Studio(QMainWindow):
             r = self.remaster
             self.overview_study = f"remaster:{r['id']}"
             done = sum(1 for st in r['stages'] if st['status'] == 'done')
+            verdict = rv.comparison_verdict(r)
             self.overview_progress.setText(f"{r['name']} · Remaster · {r['status']} · {done} of "
                                            f"{len(r['stages'])} stages done")
+            self._set_overview_verdict(verdict.badge, verdict.tone)
             self.overview_bar.setVisible(True)
             self.overview_bar.setRange(0, max(len(r['stages']), 1))
             self.overview_bar.setValue(done)
@@ -2096,6 +2114,7 @@ class Studio(QMainWindow):
             self.overview_fresh.setText(f'Read through Core {self.last_refresh_at}')
             self._show_overview_lines(rv.overview_lines(r))
             return
+        self._set_overview_verdict()
         if self.connection is None:
             self.overview_study = None
             self.overview_progress.setText('')
