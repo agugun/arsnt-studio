@@ -52,6 +52,17 @@ def _format_failure_detail(detail, reason: str | None) -> str:
     return '; '.join(parts)
 
 
+def _record_days(rec) -> int | float | None:
+    """Return Core's recorded restart time in days (plural `days`, or legacy singular `day`), preserving 0/0.0."""
+    if not isinstance(rec, dict):
+        return None
+    for key in ('days', 'day'):
+        val = rec.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return val
+    return None
+
+
 def _format_match_detail(detail) -> str:
     if not isinstance(detail, dict):
         return ''
@@ -60,8 +71,9 @@ def _format_match_detail(detail) -> str:
     if isinstance(recs, dict):
         src = recs.get('source') or recs.get('original')
         reb = recs.get('rebuilt')
-        if isinstance(src, dict) and isinstance(reb, dict) and 'day' in src and 'day' in reb:
-            parts.append(f"day {src['day']} vs {reb['day']}")
+        src_days, reb_days = _record_days(src), _record_days(reb)
+        if src_days is not None and reb_days is not None:
+            parts.append(f'day {src_days} vs {reb_days}')
         if recs.get('from') and recs['from'] != 'the runs':
             parts.append(str(recs['from']))
     if isinstance(detail.get('vectors_compared'), int) and isinstance(detail.get('times_compared'), int):
