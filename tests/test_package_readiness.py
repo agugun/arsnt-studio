@@ -98,6 +98,7 @@ def package_workspace():
     return Connection.load(Path(config))
 
 
+@pytest.mark.real_core          # its installed CLI answers (#85)
 @pytest.mark.parametrize('case, kind', CASES)
 def test_real_readiness_matches_core(qtbot, package_workspace, case, kind):
     """Live: Studio's own inventory command (contract check included) against the CLI, and the database unchanged."""
