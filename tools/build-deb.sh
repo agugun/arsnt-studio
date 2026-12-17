@@ -23,6 +23,7 @@ WHEEL="${1:?usage: tools/build-deb.sh <wheel> [outdir]}"
 OUT="${2:-dist}"
 PYTHON_VERSION="${PYTHON_VERSION:-3.12}"
 PREFIX=/opt/arsnt-studio
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ok()  { printf '\033[32mok\033[0m   %s\n' "$*"; }
 die() { printf '\033[31mFAIL\033[0m %s\n' "$*" >&2; exit 1; }
 
@@ -49,7 +50,10 @@ PY="$(ls "$STAGE"/python/cpython-"$PYTHON_VERSION"*/bin/python"$PYTHON_VERSION" 
 "$PY" -m venv "$STAGE"
 "$STAGE/bin/python" -m pip install -q --no-cache-dir --upgrade pip
 "$STAGE/bin/python" -m pip install -q --no-cache-dir "$WHEEL"
-ok "arsnt-studio $PYVER and PySide6 $("$STAGE/bin/python" -c 'import PySide6; print(PySide6.__version__)') on Python $("$PY" -c 'import platform; print(platform.python_version())')"
+PYSIDE_VER="$("$STAGE/bin/python" -c 'import PySide6; print(PySide6.__version__)')"
+SHIBOKEN_VER="$("$STAGE/bin/python" -c 'import shiboken6; print(shiboken6.__version__)')"
+CPY_VER="$("$PY" -c 'import platform; print(platform.python_version())')"
+ok "arsnt-studio $PYVER and PySide6 $PYSIDE_VER on Python $CPY_VER"
 
 # from the scratch folder to /opt/arsnt-studio, as build_deb.sh does
 find "$STAGE" -type l | while read -r l; do
@@ -70,6 +74,62 @@ Icon=applications-science
 Terminal=false
 Categories=Science;Education;Qt;
 DESKTOP
+
+# Debian copyright (/usr/share/doc/arsnt-studio/copyright is kept even on minimized Ubuntu images)
+# and bundled full license texts under /opt/arsnt-studio/licenses/ (#90)
+DOC_DIR="$ROOT/usr/share/doc/arsnt-studio"
+LIC_DIR="$STAGE/licenses"
+mkdir -p "$DOC_DIR" "$LIC_DIR"
+[ -s "$REPO_ROOT/LICENSE" ] || die "missing repository LICENSE"
+[ -s "$REPO_ROOT/tools/licenses/LGPL-3.0.txt" ] || die "missing tools/licenses/LGPL-3.0.txt"
+PY_LIC="$(ls "$STAGE"/python/cpython-"$PYTHON_VERSION"*/lib/python"$PYTHON_VERSION"/LICENSE.txt 2>/dev/null | head -1)"
+[ -s "$PY_LIC" ] || die "missing bundled CPython LICENSE.txt"
+cp "$REPO_ROOT/LICENSE" "$LIC_DIR/GPL-3.0.txt"
+cp "$REPO_ROOT/tools/licenses/LGPL-3.0.txt" "$LIC_DIR/LGPL-3.0.txt"
+cp "$PY_LIC" "$LIC_DIR/PYTHON-LICENSE.txt"
+cat > "$DOC_DIR/copyright" <<COPYRIGHT
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: ARSNT Studio
+Source: https://github.com/agugun/arsnt-studio
+
+Files: /opt/arsnt-studio/lib/python${PYTHON_VERSION}/site-packages/arsnt_studio/*
+License: GPL-3.0-or-later
+ ARSNT Studio is licensed under the GNU General Public License, version 3 or
+ (at your option) any later version.
+ Full license text: /opt/arsnt-studio/licenses/GPL-3.0.txt
+ Corresponding source: https://github.com/agugun/arsnt-studio
+
+Files: /opt/arsnt-studio/python/*
+License: PSF-2.0
+ This package bundles standalone CPython ${CPY_VER} (python-build-standalone).
+ Full license text: /opt/arsnt-studio/licenses/PYTHON-LICENSE.txt
+ Upstream source: https://www.python.org/downloads/source/
+ Build scripts: https://github.com/astral-sh/python-build-standalone
+
+Files: /opt/arsnt-studio/lib/python${PYTHON_VERSION}/site-packages/PySide6/*
+       /opt/arsnt-studio/lib/python${PYTHON_VERSION}/site-packages/shiboken6/*
+License: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+ This package bundles PySide6-Essentials ${PYSIDE_VER} and shiboken6 ${SHIBOKEN_VER}
+ (including Qt 6 shared libraries and platform/format plugins under PySide6/Qt/).
+ Qt shared libraries and plugins are dynamically linked and may be replaced or
+ relinked by the user in accordance with LGPL-3.0.
+ Full LGPL-3.0 text: /opt/arsnt-studio/licenses/LGPL-3.0.txt
+ Full GPL-3.0 text:  /opt/arsnt-studio/licenses/GPL-3.0.txt
+ Corresponding Qt for Python source:
+   https://download.qt.io/official_releases/QtForPython/pyside6/
+ Corresponding Qt source:
+   https://download.qt.io/official_releases/qt/
+
+Files: /opt/arsnt-studio/lib/python${PYTHON_VERSION}/site-packages/pip/*
+License: MIT and vendored open-source licenses
+ Bundled pip and its vendored library licenses are installed under
+ /opt/arsnt-studio/lib/python${PYTHON_VERSION}/site-packages/pip-*/licenses/
+ and /opt/arsnt-studio/lib/python${PYTHON_VERSION}/site-packages/pip/_vendor/.
+COPYRIGHT
+for req in "$DOC_DIR/copyright" "$LIC_DIR/GPL-3.0.txt" "$LIC_DIR/LGPL-3.0.txt" "$LIC_DIR/PYTHON-LICENSE.txt"; do
+  [ -s "$req" ] || die "missing or empty required license file: $req"
+done
+ok "Debian copyright and GPL-3.0 / LGPL-3.0 / PSF license texts bundled"
 
 # Qt's libraries from Ubuntu (24.04's names; t64 alternatives for the renamed ones)
 QT_DEPENDS="libstdc++6, libgcc-s1, zlib1g, libzstd1, libgl1, libegl1, libdrm2, libfontconfig1, libfreetype6,
