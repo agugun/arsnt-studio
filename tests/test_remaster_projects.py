@@ -553,7 +553,7 @@ def test_core_393_top_level_comparison_block_is_read():
     """Core #393 adds a top-level `comparison` block (`match`, `differs`, `incomplete`, `not_run`, `not_recorded`)."""
     base = json.loads((FIXTURES / 'remaster-status-spe1.json').read_text().replace('{root}', '/ws/SPE1'))
 
-    # 1. Core #393 match with init time-zero records and dynamic vector counts
+    # 1. Core #393 (2e07f9f) match with init time-zero records (`days`, `step`, `from`, `because`) and dynamic counts
     matched = _with_comparison(base, detail={})
     matched['comparison'] = {
         'verdict': 'match',
@@ -561,18 +561,27 @@ def test_core_393_top_level_comparison_block_is_read():
             {'check': 'deck', 'status': 'done', 'passed': True, 'detail': []},
             {'check': 'static', 'status': 'done', 'passed': True, 'detail': {'failed': []}},
             {'check': 'init', 'status': 'done', 'passed': True,
-             'detail': {'failed': [], 'records': {'original': {'step': 0, 'day': 0.0},
-                                                  'rebuilt': {'step': 0, 'day': 0.0},
-                                                  'from': 'time-zero runs of both decks'}}},
+             'detail': {'failed': [], 'records': {
+                 'original': {'step': 0, 'days': 0.0},
+                 'rebuilt': {'step': 0, 'days': 0.0},
+                 'from': 'time-zero runs of both decks',
+                 'because': "no state at time zero to compare: the original run's restart file begins at report step 1 (day 31)",
+             }}},
             {'check': 'dynamic', 'status': 'done', 'passed': True,
              'detail': {'failed': [], 'vectors_compared': 12, 'times_compared': 31}},
         ],
     }
     v = rv.comparison_verdict(matched)
     assert v.kind == 'match' and v.tone == 'ok' and '4 of 4 levels' in v.badge
-    level_text = '\n'.join(line.text for line in v.levels)
-    assert 'day 0.0 vs 0.0' in level_text and 'time-zero runs of both decks' in level_text
-    assert '12 vectors across 31 times' in level_text
+    level_lines = [line.text for line in v.levels]
+    assert 'init — ✓ match (day 0.0 vs 0.0; time-zero runs of both decks)' in level_lines
+    assert 'dynamic — ✓ match (12 vectors across 31 times)' in level_lines
+    assert 'init — ✓ match (day 0.0 vs 0.0; time-zero runs of both decks)' in [
+        line.text for line in rv.overview_lines(matched)
+    ]
+    assert 'init — ✓ match (day 0.0 vs 0.0; time-zero runs of both decks)' in [
+        line.text for line in rv.details(matched, rv.graph(matched), 'compare')
+    ]
 
     # 2. Core #393 not_recorded for an older record
     old = _with_comparison(base, detail={})
@@ -598,3 +607,30 @@ def test_core_393_top_level_comparison_block_is_read():
     v_inc = rv.comparison_verdict(inc)
     assert v_inc.kind == 'partial' and v_inc.tone == 'warn'
     assert '2 matched, 1 unavailable, 1 skipped' in v_inc.badge
+
+
+def test_init_record_days_preserves_zero_legacy_day_and_missing_times():
+    """#83: plural `days` (including 0/0.0) and legacy `day` both render; missing/None times are never invented."""
+    base = json.loads((FIXTURES / 'remaster-status-spe1.json').read_text().replace('{root}', '/ws/SPE1'))
+
+    def _init_line(records: dict) -> str:
+        rec = _with_comparison(base, detail={})
+        rec['comparison'] = {
+            'verdict': 'match',
+            'checks': [{'check': 'init', 'status': 'done', 'passed': True,
+                        'detail': {'failed': [], 'records': records}}],
+        }
+        return rv.comparison_verdict(rec).levels[0].text
+
+    # Core's canonical plural `days` with integer 0 and direct runs provenance
+    assert _init_line({'original': {'step': 0, 'days': 0}, 'rebuilt': {'step': 0, 'days': 0},
+                       'from': 'the runs'}) == 'init — ✓ match (day 0 vs 0)'
+    # Legacy singular `day` with 0.0
+    assert _init_line({'original': {'step': 0, 'day': 0.0}, 'rebuilt': {'step': 0, 'day': 0.0},
+                       'from': 'time-zero runs of both decks'}) == \
+        'init — ✓ match (day 0.0 vs 0.0; time-zero runs of both decks)'
+    # Missing or None days: never invent a time, still preserve provenance
+    assert _init_line({'original': {'step': 0, 'days': None}, 'rebuilt': {'step': 0, 'days': 0.0},
+                       'from': 'time-zero runs of both decks'}) == \
+        'init — ✓ match (time-zero runs of both decks)'
+    assert _init_line({'original': {'step': 0}, 'rebuilt': {'step': 0}, 'from': 'the runs'}) == 'init — ✓ match'
