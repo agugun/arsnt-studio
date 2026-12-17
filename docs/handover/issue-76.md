@@ -1,6 +1,6 @@
 # #76: read ARSNT database schema 25
 
-Client: Claude Code. Studio branch `fix/76-schema-25` from `main` `e2b0f9b`; Core `main` `543ef82` (agugun/arsnt#382
+Client: Claude Code. Studio branch `fix/76-schema-25` from `main` `c16ebe5`; Core `main` `543ef82` (agugun/arsnt#382
 merged: schema 25, contract 1). Studio test environment: a fresh venv with `pip install -e '.[dev]'`; PySide6 6.12.1,
 pytest 9.2.0, pytest-qt 4.5.0.
 
