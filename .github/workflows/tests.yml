@@ -58,7 +58,9 @@ jobs:
           python -m build --wheel -o dist .
           (cd core && python -m build --wheel -o ../core-dist .)
           core/tools/deb/build_deb.sh core-dist/arsnt-*.whl debs
-          core/tools/deb/build_studio_deb.sh dist/arsnt_studio-*.whl debs
+          # development builds: Studio depends on the arsnt package built here (agugun/arsnt#402)
+          ARSNT_VERSION="$(dpkg-deb -f debs/arsnt_*_amd64.deb Version)" \
+            core/tools/deb/build_studio_deb.sh dist/arsnt_studio-*.whl debs
           ls -la debs
       - uses: actions/upload-artifact@v4
         with:
