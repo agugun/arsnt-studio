@@ -45,3 +45,12 @@ Coordinate the install section with #88 and Core #402. Recheck the signed reposi
 the desktop entry on the published pair. Add the domain videos when published.
 The full release suite, authenticated clients and native desktop installation were not rerun for this documentation change.
 An independent client should review the PR before maintainer approval.
+
+## After #88
+
+Updated the draft on top of Studio 0da694d. The independent Studio apt source and keyring
+instructions now match #87. The published Core v1.1.1 installer predates the optional Studio path.
+Use the contract check for compatibility regardless of the package version.
+
+With the two disposable configurations above, `python -m pytest -q tests/test_version_flag.py tests/test_package_readiness.py tests/test_spe1_integration.py`
+passed 18 tests. Checked Markdown links and Bash syntax again. No signed packages were installed or published.

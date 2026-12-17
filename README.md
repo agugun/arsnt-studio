@@ -15,19 +15,29 @@ Select a task to inspect its dependencies, review model evidence and open the co
 | What you have | What to do |
 | --- | --- |
 | Published Core v1.1.1 or earlier | Keep using the [Core CLI](https://github.com/agugun/arsnt#try-spe1) for that workspace. It lacks the contract required by this Studio preview. |
-| A paired development build | Use Python 3.11+ and a local Linux workspace. Check for contract **1**, database schema **25** and workspace state **current**. |
+| A compatible development build | Use Python 3.11+ and a local Linux workspace. Check for contract **1**, database schema **25** and workspace state **current**. |
 | A newer or older database | Follow Core's recovery message. Studio does not migrate the database. |
 
 ### Ubuntu packages
 
-The [paired apt packages](https://github.com/agugun/arsnt/issues/402) are planned for 1.2.0.
-**Wait for both packages to be published** before using this route. Check the
-[Core releases](https://github.com/agugun/arsnt/releases) and [Studio releases](https://github.com/agugun/arsnt-studio/releases).
+Studio is optional and has [its own releases](https://github.com/agugun/arsnt-studio/releases)
+and [signed apt repository](docs/releasing.md). The package depends on `arsnt` without a version pin.
+Check the contract even if apt reports a successful installation.
 
-Once you have added Core's signed Ubuntu repository and it contains the paired version, run
-`sudo apt update && sudo apt install arsnt-studio`. For a new Ubuntu 24.04+ installation,
-download and inspect the matching [Core installer](https://github.com/agugun/arsnt#install-core)
-before running `WITH_STUDIO=1 bash get.sh`. Use the ARSNT Studio desktop entry or `arsnt-studio`.
+**Use these steps after Studio publishes its signed apt assets.** On Ubuntu 24.04+ with Core installed
+from apt, confirm that `/usr/share/keyrings/arsnt-archive-keyring.gpg` exists, then add Studio’s source.
+
+```bash
+printf 'Types: deb\nURIs: https://github.com/agugun/arsnt-studio/releases/latest/download/\nSuites: ./\nSigned-By: /usr/share/keyrings/arsnt-archive-keyring.gpg\n' \
+  | sudo tee /etc/apt/sources.list.d/arsnt-studio.sources
+sudo apt update && sudo apt install arsnt-studio
+```
+
+The package installs Studio and its own Python in `/opt/arsnt-studio` and adds a desktop entry.
+Check `arsnt-studio --version`. Use `sudo apt upgrade` for upgrades or `sudo apt remove arsnt-studio` to remove Studio alone.
+
+For a new installation, check [Core installer support](https://github.com/agugun/arsnt/issues/402)
+before using `WITH_STUDIO=1 bash get.sh` with an inspected installer. Older installers do not offer Studio.
 
 ### Development preview
 

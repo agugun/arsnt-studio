@@ -1,0 +1,57 @@
+# ARSNT Studio's own release, for every vX.Y.Z tag (#87): independent of ARSNT Core's (Studio is optional, like OPM
+# Flow). Checks the tag against pyproject.toml, runs the tests, builds the wheel, the sdist and the apt package
+# (tools/build-deb.sh: Studio with its own Python in /opt/arsnt-studio), and attaches them to the GitHub release
+# with a flat apt repository signed with ARSNT's key, the ARSNT_APT_KEY secret (tools/make-apt-repo.sh). ARSNT's
+# get.sh (WITH_STUDIO=1) reads it from releases/latest/download/. A failed test, a package that doesn't build or a
+# missing key refuses the release before anything is published.
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: The tag is pyproject.toml's version
+        run: |
+          v="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME, but pyproject.toml says $v"; exit 1; }
+
+      - name: The tests
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 tmux apt-utils
+          python -m pip install -q -e '.[dev]' build uv
+          python -m pytest -q
+
+      - name: The wheel, the sdist, the apt package and its repository (refused without the key)
+        env:
+          ARSNT_APT_KEY: ${{ secrets.ARSNT_APT_KEY }}
+        run: |
+          [ -n "$ARSNT_APT_KEY" ] || { echo "::error::the ARSNT_APT_KEY secret (ARSNT's apt signing key) isn't set"; exit 1; }
+          python -m build -o dist .
+          tools/build-deb.sh "dist/arsnt_studio-${GITHUB_REF_NAME#v}-py3-none-any.whl" apt
+          tools/make-apt-repo.sh apt
+          ls -la dist apt
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          # the CHANGELOG's section for this version, if it has one; else GitHub's notes
+          awk -v h="## $v" '$0 == h {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          if [ -s notes.md ]; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
+          gh release create "$GITHUB_REF_NAME" dist/* apt/* --title "ARSNT Studio $v" "${notes[@]}"

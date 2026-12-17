@@ -3404,8 +3404,14 @@ def start_detached(program: str, args: list[str], working_dir: str) -> bool:
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        studio_version = version('arsnt-studio')
+    except PackageNotFoundError:        # run from a source tree that isn't installed
+        studio_version = 'unknown'
+    parser = argparse.ArgumentParser(prog='arsnt-studio')
     parser.add_argument('--config')
+    parser.add_argument('--version', action='version', version=f'arsnt-studio {studio_version}')   # arsnt doctor (#87)
     args = parser.parse_args()
     config = args.config or os.environ.get('ARSNT_CONFIG')
     if not config:
