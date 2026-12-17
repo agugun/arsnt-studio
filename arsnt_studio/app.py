@@ -28,6 +28,7 @@ from .collaboration import continuation_prompt, task_handover_prompt
 from . import evidence as ev
 from .theme import apply_theme, make_icon, status_colors
 from . import overview as ov
+from . import remaster_view as rv
 from .graph_view import WorkflowGraphPage
 from . import review_decision as rd
 from .workbench import NativeQCWorkbench, nothing_recorded, run_interactive_decision
@@ -182,6 +183,10 @@ class Studio(QMainWindow):
         self.reader = None
         self.current = None
         self.board_fresh = False
+        self.remaster = None            # the Remaster shown (Core's record), when a Remaster is selected (#75)
+        self.remaster_fresh = False
+        self.remaster_names = {}        # selector key -> Remaster name
+        self.listed_remasters = []      # Core's last list, kept when it fails to answer
         self.folder = None
         self.process = None
         self.viewer_process = None
@@ -776,7 +781,10 @@ class Studio(QMainWindow):
     _listed_keys: set = set()
 
     def _add_evidence(self, item):
-        if self.current is None or item.study_id != self.current['study']['id']:
+        if item.kind == 'remaster':                  # #75: a Remaster is its own project
+            if not self.remaster_fresh or self.remaster is None or item.study_id != self.remaster['id']:
+                return
+        elif self.current is None or item.study_id != self.current['study']['id']:
             return
         if any(i.key == item.key for i in self.evidence_items):
             self.statusBar().showMessage('That evidence is already attached.')
@@ -838,10 +846,23 @@ class Studio(QMainWindow):
 
     def _evidence_after_refresh(self):
         """Mark what the new board contradicts: another study, or a record that moved on."""
+        if self.evidence_items and self.current is None and self.remaster is not None:      # #75
+            for item in self.evidence_items:
+                why = rv.recheck(item, self.remaster) if item.kind == 'remaster' else \
+                    f'it belongs to study {item.study}, not Remaster {self.remaster["name"]}'
+                if why:
+                    self.evidence_stale[item.key] = why
+            self._show_evidence_list()
+            self.update_evidence_controls(observe=True)
+            return
         if not self.evidence_items or self.current is None:
             self.update_evidence_controls(observe=True)
             return
         for item in self.evidence_items:
+            if item.kind == 'remaster':
+                self.evidence_stale[item.key] = f'it belongs to Remaster {item.study}, not study ' \
+                                                f'{self.current["study"]["name"]}'
+                continue
             if item.study_id != self.current['study']['id']:
                 self.evidence_stale[item.key] = f'it belongs to study {item.study}, not {self.current["study"]["name"]}'
                 continue
@@ -871,7 +892,7 @@ class Studio(QMainWindow):
         client = self.selected_ai_client()
         if self.connection is None:
             return 'Connect a workspace first.'
-        if not self.board_fresh:
+        if not (self.board_fresh or self.remaster_fresh):
             return 'The board is stale: refresh it first.'
         if client is None:
             return 'No local AI client is available.'
@@ -926,6 +947,24 @@ class Studio(QMainWindow):
         """Read the study again and compare each item with it: nothing goes out that the database no longer says.
         Warns and returns False when something changed."""
         study_id = items[0].study_id
+        if items[0].kind == 'remaster':               # #75: read the Remaster again through Core
+            try:
+                fresh = self.reader.remaster(items[0].study, fresh=True)
+            except Exception as exc:
+                QMessageBox.warning(self, 'Not sent', f'Could not read the Remaster again: {exc}')
+                return False
+            if self.remaster is None or self.remaster['id'] != study_id:
+                QMessageBox.warning(self, 'Not sent', 'The selected project changed. Nothing was sent.')
+                return False
+            problems = {item.key: why for item in items if (why := rv.recheck(item, fresh))}
+            if problems:
+                self.evidence_stale.update(problems)
+                self._show_evidence_list()
+                self.update_evidence_controls()
+                QMessageBox.warning(self, 'Not sent', 'Nothing was sent: some evidence is no longer current.\n\n'
+                                    + '\n'.join(f'• {why}' for why in problems.values()))
+                return False
+            return True
         try:
             fresh = self.reader.snapshot(study_id, include_artifacts=True, include_reviews=True)
         except Exception as exc:
@@ -1250,6 +1289,8 @@ class Studio(QMainWindow):
             tasks = []
             pending_count = None
             root_label = 'No study selected' if self.reader else 'No workspace connected'
+            if self.remaster is not None:
+                root_label = f"{self.remaster['name']} · Remaster ({self.remaster['status']})"
 
         root = QTreeWidgetItem(self.project_tree, [root_label])
         root.setIcon(0, make_icon('grid'))
@@ -1363,6 +1404,16 @@ class Studio(QMainWindow):
                 ('Open feedback', str(len(self.current.get('open_feedback', [])))),
                 ('Requirement', st.get('requirement') or '—'),
             ])
+        elif self.remaster is not None:
+            r = self.remaster
+            add_group('Remaster', [
+                ('Name', r['name']),
+                ('Project ID', r['id']),
+                ('Status', r['status']),
+                ('Source', (r.get('source') or {}).get('name') or '—'),
+                ('Updated', r.get('updated') or '—'),
+                ('Folder', r['root']),
+            ])
         else:
             add_group('Study', [
                 ('State', 'No study selected' if self.reader else 'Disconnected'),
@@ -1370,7 +1421,8 @@ class Studio(QMainWindow):
 
         add_group('Workspace', [
             ('Mode', 'Read-only'),
-            ('Board state', 'Fresh' if self.board_fresh else ('Stale' if self.reader else 'Disconnected')),
+            ('Board state', 'Fresh' if self.board_fresh or self.remaster_fresh else
+             ('Stale' if self.reader else 'Disconnected')),
             ('Config', str(self.connection.config) if self.connection else '—'),
             ('Folder', str(self.folder) if self.folder else '—'),
         ])
@@ -1877,8 +1929,9 @@ class Studio(QMainWindow):
         self.reset_observations()
         self.clear_collaboration()
         self.display_artifacts([])
+        self.remaster, self.remaster_fresh, self.listed_remasters = None, False, []
         self._log_info(f'Connected to workspace: {conn.config} ({len(studies)} studies)')
-        self.populate(studies)
+        self.populate(self._with_remasters(studies))
 
     # ------------------------------------------------------------ Study overview (#31)
     def _build_overview(self) -> QFrame:
@@ -1935,9 +1988,114 @@ class Studio(QMainWindow):
                     item.setForeground(colors[1])
             self.overview_list.addItem(item)
 
+    # ------------------------------------------------------------ a Remaster (#75)
+    def _leave_remaster(self):
+        self.remaster, self.remaster_fresh = None, False
+        self.overview_study = None
+
+    def _leave_study(self):
+        """Nothing of the study shown stays when a Remaster is selected: its board, observations and selections."""
+        self.current = None
+        self.board_fresh = False
+        self.folder = None
+        self.workbench_page.stop_workbench()
+        self.reset_observations()
+        for t in (self.workflow, self.events):
+            fill_table(t, [], theme=self.theme_name)
+        self.clear_collaboration()
+        self.display_artifacts([])
+        self.review_origin = None
+        self._show_review_origin()
+
+    def show_remaster(self, key):
+        """Read the selected Remaster through Core and show it in the overview, the graph and the summary. Study
+        actions stay off (board_fresh stays False). An answer for a Remaster no longer selected is discarded."""
+        if self.current is not None:
+            self._leave_study()
+        if self.remaster is not None and f"remaster:{self.remaster['id']}" != key:
+            self._leave_remaster()
+        if self.remaster is None:
+            self.graph_page.show_message('Loading the selected Remaster…')
+            self.tree.setVisible(False)
+        name = self.remaster_names.get(key)
+        try:
+            record = self.reader.remaster(name)
+        except Exception as exc:
+            if self.selector.currentData() == key:
+                self.mark_stale(f'Remaster {name} not read: {exc}')
+            return
+        if self.selector.currentData() != key:           # switched while Core answered: not this one's
+            return
+        if f"remaster:{record['id']}" != key:
+            self.mark_stale(f'Remaster {name} was removed and made again: refresh the list')
+            return
+        self.remaster, self.remaster_fresh = record, True
+        self.last_refresh_at = QTime.currentTime().toString(Qt.ISODate)
+        self.summary.setText(rv.summary(record))
+        self.show_overview()
+        self.graph_page.set_remaster(record, key)
+        self._evidence_after_refresh()
+        prompt = rv.continuation_prompt(record)
+        if self.handover.toPlainText() != prompt:
+            self.handover.setPlainText(prompt)
+        root = Path(record['root'])
+        if root.is_dir():
+            if self.tree.isHidden() or self.model.rootPath() != str(root):
+                self.tree.setRootIndex(self.model.setRootPath(str(root)))
+            self.tree.setVisible(True)
+        self.statusBar().showMessage(f'Remaster {name} read through Core — read-only')
+        self._set_connection_badge('Connected', 'ok')
+        self._rebuild_project_tree()
+        self._update_property_editor()
+        self.set_actions(False)
+
+    def open_remaster_target(self, target, key):
+        """A Remaster link: a stage in the graph, its recovered data folder, its report, a recorded evidence file,
+        or attaching it as AI evidence. A missing output says so; nothing outside the Remaster's folder opens."""
+        r = self.remaster
+        if not self.remaster_fresh or r is None or f"remaster:{r['id']}" != key or self.selector.currentData() != key:
+            return
+        kind, root = target[0], Path(r['root'])
+        if kind == 'stage':
+            self.tabs.setCurrentWidget(self.graph_page)
+            self.graph_page.select(target[1])
+            return
+        if kind == 'remaster-evidence':
+            self._add_evidence(rv.evidence(r, target[1] if len(target) > 1 else None))
+            return
+        out = r.get('outputs') or {}
+        path = {'remaster-folder': out.get('raw'), 'remaster-report': out.get('report')}.get(kind)
+        if kind == 'remaster-file':
+            path = str(root / target[1])
+        what = {'remaster-folder': 'The recovered data folder', 'remaster-report': 'The report'}.get(kind, 'The file')
+        try:
+            inside = path is not None and Path(path).resolve().is_relative_to(root.resolve())
+        except (OSError, ValueError):
+            inside = False
+        if not inside or not Path(path).exists():
+            self._overview_target_gone(f'{what} of Remaster {r["name"]} is missing ({path or "none recorded"})')
+            return
+        local = f'{Path(path).as_posix()}/' if Path(path).is_dir() else str(path)
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(local)):
+            QMessageBox.warning(self, 'Open failed', f'Could not open {local}.')
+
     def show_overview(self):
         """Fill the overview from the board just read, or with guidance when there is no board."""
         self.overview_list.setEnabled(True)
+        if self.connection is not None and self.current is None and self.remaster is not None:
+            r = self.remaster
+            self.overview_study = f"remaster:{r['id']}"
+            done = sum(1 for st in r['stages'] if st['status'] == 'done')
+            self.overview_progress.setText(f"{r['name']} · Remaster · {r['status']} · {done} of "
+                                           f"{len(r['stages'])} stages done")
+            self.overview_bar.setVisible(True)
+            self.overview_bar.setRange(0, max(len(r['stages']), 1))
+            self.overview_bar.setValue(done)
+            self.overview_definition.setText('A Remaster recovers data from an existing deck, outside every Study. '
+                                             'Copying any of it into a Study is your decision, made outside Studio.')
+            self.overview_fresh.setText(f'Read through Core {self.last_refresh_at}')
+            self._show_overview_lines(rv.overview_lines(r))
+            return
         if self.connection is None:
             self.overview_study = None
             self.overview_progress.setText('')
@@ -1984,6 +2142,10 @@ class Studio(QMainWindow):
         if target and target[0] == 'copy':          # a command to run in a terminal: no board needed
             QApplication.clipboard().setText(target[1])
             self.statusBar().showMessage('Command copied: paste it in a terminal.')
+            return
+        if isinstance(study_id, str) and study_id.startswith('remaster:'):     # #75
+            if target:
+                self.open_remaster_target(target, study_id)
             return
         if not target or not self.board_fresh or self.current is None or self.current['study']['id'] != study_id:
             return
@@ -2049,24 +2211,55 @@ class Studio(QMainWindow):
         self.statusBar().showMessage(f'{what}: the board has moved on. Nothing is selected.')
         self._log_info(f'{what}; nothing selected.')
 
-    def populate(self, studies):
-        old = self.selector.currentData() if self.current is not None else None
+    def populate(self, projects):
+        """Studies, then Remasters (#75). A Study's item data is its id, as before; a Remaster's is 'remaster:<id>',
+        never equal to a Study's, so a Study and a Remaster of the same name stay apart."""
+        old = self.selector.currentData() if (self.current is not None or self.remaster is not None) else None
         self.selector.blockSignals(True)
         self.selector.clear()
-        for s in studies:
-            self.selector.addItem(s['name'], s['id'])
+        self.remaster_names = {}
+        for s in projects:
+            if s.get('type') == 'remaster':
+                key = f"remaster:{s['id']}"
+                self.remaster_names[key] = s['name']
+                self.selector.addItem(f"{s['name']} · Remaster", key)
+                self.selector.setItemData(self.selector.count() - 1,
+                                          f"Remaster {s['name']} ({s['status']}): {s['root']}", Qt.ToolTipRole)
+            else:
+                self.selector.addItem(s['name'], s['id'])
         idx = self.selector.findData(old)
-        self.selector.setCurrentIndex(idx if idx >= 0 else (0 if studies else -1))
+        self.selector.setCurrentIndex(idx if idx >= 0 else (0 if projects else -1))
         self.selector.blockSignals(False)
         self.refresh()
+        if getattr(self, '_remaster_list_failed', None):
+            self.mark_stale(f'Remasters not listed: {self._remaster_list_failed}')
+
+    def _with_remasters(self, studies, reader=None):
+        """The studies, then the Remasters Core lists. Core failing keeps the Remasters it listed last and marks the
+        board stale (populate); an older Core, or no `arsnt` on PATH, lists none, as before."""
+        reader = reader or self.reader
+        self._remaster_list_failed = None
+        try:
+            self.listed_remasters = reader.remasters()
+        except ValueError as exc:
+            self._remaster_list_failed = str(exc)
+        support = getattr(reader, 'remaster_support', '')
+        if support in ('older-core', 'no-core') and getattr(self, '_told_remasters', None) != support:
+            self._told_remasters = support
+            self._log_info('Remasters are not listed: ' + ('this ARSNT has none (its contract declares no `projects`).'
+                                                           if support == 'older-core' else
+                                                           'Studio reads them through the ARSNT CLI, not on PATH.'))
+        return [dict(s, type='study') for s in studies] + self.listed_remasters
 
     def reload(self):
         if not self.reader:
             return
         try:
-            self.populate(self.reader.list_studies())
+            studies = self.reader.list_studies()
         except Exception as exc:
             self.mark_stale(f'list refresh failed: {exc}')
+            return
+        self.populate(self._with_remasters(studies))
 
     def reset_observations(self):
         self.pending_observation = None
@@ -2075,6 +2268,7 @@ class Studio(QMainWindow):
 
     def mark_stale(self, reason):
         self.board_fresh = False
+        self.remaster_fresh = False
         self.stale_reason = reason
         self.statusBar().showMessage(f'STALE — {reason}')
         self._set_connection_badge('STALE', 'stale')
@@ -2095,6 +2289,12 @@ class Studio(QMainWindow):
         if not self.reader:
             return
         study_id = self.selector.currentData()
+        if isinstance(study_id, str) and study_id.startswith('remaster:'):
+            self.show_remaster(study_id)
+            return
+        if self.remaster is not None:          # back from a Remaster: none of it stays (#75)
+            self._leave_remaster()
+            self.graph_page.show_message('Loading the selected study…')
         if study_id is None:
             try:
                 self.reader.list_studies()      # read something: "refreshed" must mean the database answered

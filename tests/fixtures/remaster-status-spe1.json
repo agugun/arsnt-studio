@@ -1,0 +1,234 @@
+{
+  "ok": true,
+  "type": "remaster",
+  "id": "rm-e4a6765237e2",
+  "name": "SPE1",
+  "root": "{root}",
+  "created": "2026-12-17T03:21:46+00:00",
+  "updated": "2026-12-17T03:21:46+00:00",
+  "arsnt": "1.1.1",
+  "status": "done",
+  "rebuild": false,
+  "source": {
+    "path": "{opm_tests}/spe1/SPE1CASE1.DATA",
+    "name": "SPE1CASE1.DATA",
+    "sha256": "c2fbc2d9e29af0c9abcc5d27ec1fcdf9543fc23fb945d481639a0eddd950266f",
+    "files": [
+      {
+        "file": "SPE1CASE1.DATA",
+        "sha256": "c2fbc2d9e29af0c9abcc5d27ec1fcdf9543fc23fb945d481639a0eddd950266f",
+        "size_bytes": 11855,
+        "outside_deck_folder": false
+      }
+    ],
+    "missing": [],
+    "relocated": []
+  },
+  "stages": [
+    {
+      "name": "inspect",
+      "status": "done",
+      "depends_on": [],
+      "reason": null,
+      "evidence": [
+        "remaster.json"
+      ],
+      "started": "2026-12-17T03:21:43+00:00",
+      "finished": "2026-12-17T03:21:43+00:00",
+      "detail": {
+        "files": 1,
+        "missing": []
+      },
+      "seconds": 0.2
+    },
+    {
+      "name": "extract",
+      "status": "done",
+      "depends_on": [
+        "inspect"
+      ],
+      "reason": null,
+      "evidence": [
+        "reports/report.json"
+      ],
+      "started": "2026-12-17T03:21:43+00:00",
+      "finished": "2026-12-17T03:21:43+00:00",
+      "detail": {
+        "tables": {
+          "fluid": {
+            "pvto": 11,
+            "pvdg": 10,
+            "pvtw": 1,
+            "density": 1,
+            "rsvd": 2
+          },
+          "geo": {},
+          "res": {
+            "rock": 1,
+            "swof": 15,
+            "sgof": 15,
+            "contacts": 1
+          },
+          "well": {
+            "well_groups": 1,
+            "wells": 2,
+            "well_completions": 2,
+            "well_events": 2
+          }
+        },
+        "coverage": {
+          "regenerated": 11,
+          "mapped": 30,
+          "passthrough": 24,
+          "applied": 2
+        },
+        "period": [
+          "2015-01-01",
+          "2024-12-29"
+        ],
+        "all_ready": true
+      },
+      "seconds": 0.5
+    },
+    {
+      "name": "package",
+      "status": "done",
+      "depends_on": [
+        "extract"
+      ],
+      "reason": null,
+      "evidence": [
+        "raw/SPE1.deck-extract"
+      ],
+      "started": "2026-12-17T03:21:43+00:00",
+      "finished": "2026-12-17T03:21:46+00:00",
+      "detail": {
+        "package": "raw/SPE1.deck-extract",
+        "rows": 64,
+        "files": 18,
+        "datasets": {
+          "grid": true,
+          "wells": true,
+          "controls": true,
+          "history": false,
+          "pvt": false,
+          "scal": false,
+          "completions": false
+        }
+      },
+      "seconds": 2.6
+    },
+    {
+      "name": "rebuild",
+      "status": "skipped",
+      "depends_on": [
+        "package"
+      ],
+      "reason": "not asked for: run with --rebuild",
+      "evidence": [],
+      "started": "2026-12-17T03:21:46+00:00",
+      "finished": "2026-12-17T03:21:46+00:00",
+      "detail": {},
+      "seconds": 0.0
+    },
+    {
+      "name": "compare",
+      "status": "skipped",
+      "depends_on": [
+        "rebuild"
+      ],
+      "reason": "rebuild did not finish",
+      "evidence": [],
+      "started": null,
+      "finished": null,
+      "detail": {}
+    },
+    {
+      "name": "report",
+      "status": "done",
+      "depends_on": [],
+      "reason": null,
+      "evidence": [
+        "reports/report.json",
+        "reports/report.md"
+      ],
+      "started": "2026-12-17T03:21:46+00:00",
+      "finished": "2026-12-17T03:21:46+00:00",
+      "detail": {}
+    }
+  ],
+  "outputs": {
+    "raw": "{root}/raw",
+    "package": "{root}/raw/SPE1.deck-extract",
+    "datasets": [
+      {
+        "kind": "grid",
+        "path": "{root}/raw/datasets/grid",
+        "depends_on": [],
+        "copyable": true,
+        "files": [
+          "PROVENANCE.json",
+          "SPE1CASE1.EGRID",
+          "SPE1CASE1_PROPS.GRDECL"
+        ]
+      },
+      {
+        "kind": "wells",
+        "path": "{root}/raw/datasets/wells",
+        "depends_on": [],
+        "copyable": true,
+        "files": [
+          "PROVENANCE.json",
+          "wells.csv"
+        ]
+      },
+      {
+        "kind": "controls",
+        "path": "{root}/raw/datasets/controls",
+        "depends_on": [
+          "wells"
+        ],
+        "copyable": true,
+        "files": [
+          "PROVENANCE.json",
+          "controls_gas.csv",
+          "controls_liquid.csv"
+        ]
+      },
+      {
+        "kind": "history",
+        "path": null,
+        "depends_on": [],
+        "copyable": false,
+        "reason": "the deck has no history (WCONHIST, WCONINJH)"
+      },
+      {
+        "kind": "pvt",
+        "path": null,
+        "copyable": false,
+        "depends_on": [],
+        "reason": "PVT tables have no inbox form but a lab report, which they aren't: whole package only"
+      },
+      {
+        "kind": "scal",
+        "path": null,
+        "copyable": false,
+        "depends_on": [],
+        "reason": "saturation tables have no inbox form but SCAL measurements, which they aren't: whole package only"
+      },
+      {
+        "kind": "completions",
+        "path": null,
+        "copyable": false,
+        "depends_on": [],
+        "reason": "completions by grid cell have no inbox form (the inbox takes perforations by measured depth, with surveys): whole package only"
+      }
+    ],
+    "report": "{root}/reports/report.md"
+  },
+  "viewers": [
+    "folder",
+    "report"
+  ],
+  "spoken_summary": "Remaster SPE1 of SPE1CASE1.DATA: done. inspect: done; extract: done; package: done; rebuild: skipped (not asked for: run with --rebuild); compare: skipped (rebuild did not finish); report: done. Copyable package: {root}/raw/SPE1.deck-extract. Report: {root}/reports/report.md."
+}

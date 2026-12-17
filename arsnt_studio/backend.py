@@ -27,6 +27,10 @@ CONTRACT_TIMEOUT = 10
 REVIEW_LIST_TIMEOUT = 30
 WAITING_TTL = 60.0      # Core is asked again at least this often (s), and whenever what it checks may have changed
 WAITING_RETRY = 15.0    # after Core failed to answer, the board stays stale this long before Core is asked again (s)
+PROJECTS_TTL = 60.0     # Core is asked for the Remasters again at least this often (s), and when one's record changes
+REMASTER_TIMEOUT = 30
+REMASTER_STAGES = ('inspect', 'extract', 'package', 'rebuild', 'compare', 'report')
+REMASTER_STATUSES = ('done', 'failed', 'skipped', 'unavailable')
 WAITING_SCAN = 5000     # folders and entries looked at for the fingerprint; past it, WAITING_TTL decides
 
 
@@ -224,6 +228,26 @@ class Connection:
             return [*base, 'study', 'task', study, task, 'reopen']
         raise ValueError(f'Unsupported workflow action {action!r} for task {task!r}.')
 
+def check_remaster(data: dict, name: str, home: Path) -> None:
+    """Core's Remaster record in the form docs/studio-contract.md gives (agugun/arsnt#386, #388), or ValueError."""
+    if data.get('type') != 'remaster' or data.get('name') != name or not isinstance(data.get('id'), str):
+        raise ValueError(f'Core answered for another project than Remaster {name}')
+    if data.get('status') not in ('done', 'failed') or not _inside(data.get('root'), home):
+        raise ValueError(f'Remaster {name}: its status or folder is out of form')
+    stages = data.get('stages')
+    if not isinstance(stages, list) or not all(
+            isinstance(s, dict) and isinstance(s.get('name'), str) and s.get('status') in REMASTER_STATUSES
+            and isinstance(s.get('depends_on', []), list) and isinstance(s.get('evidence', []), list)
+            for s in stages):
+        raise ValueError(f'Remaster {name}: its stages are out of form')
+    outputs = data.get('outputs')
+    if not isinstance(outputs, dict) or not isinstance(outputs.get('datasets', []), list):
+        raise ValueError(f'Remaster {name}: its outputs are out of form')
+    for key in ('raw', 'package', 'report'):
+        if outputs.get(key) is not None and not _inside(outputs[key], Path(data['root'])):
+            raise ValueError(f'Remaster {name}: its {key} is outside its folder')
+
+
 @contextmanager
 def readonly(path: Path):
     con = sqlite3.connect(path.resolve(strict=True).as_uri() + '?mode=ro', uri=True, timeout=0.4)
@@ -249,11 +273,126 @@ class StudyReader:
         self.contract: dict | None = None     # Core's last `arsnt contract --json`, from _verified_cli
         self._waiting: tuple | None = None    # (fingerprint, when, decks): Core's last `review list --json` (#73)
         self._waiting_failed: tuple | None = None   # (when, why): Core's last failure to answer it
+        self._projects: tuple | None = None   # (fingerprint, when, remasters): Core's last `projects --json` (#75)
+        self._projects_failed: tuple | None = None
+        self._remasters: dict = {}            # name -> (fingerprint, when, status): `remaster status --json`
+        self.remaster_support = ''            # 'yes', 'older-core' (not declared) or 'no-core' (no arsnt on PATH)
 
     def list_studies(self):
         with readonly(self.connection.database) as con:
             check_schema(con)
             return rows(con, 'SELECT id, name, status, folder FROM studies ORDER BY id DESC')
+
+    # ------------------------------------------------------------ Remasters (#75, agugun/arsnt#355)
+    def _remaster_home(self) -> Path:
+        return self.connection.file_store / 'remaster'
+
+    def _remaster_mtime(self, name: str) -> int | None:
+        try:
+            return (self._remaster_home() / name / 'remaster.json').stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def _remaster_fingerprint(self) -> tuple:
+        """When to ask Core again: each Remaster folder's record time, read cheaply. Which Remasters there are, and
+        what they hold, is Core's answer."""
+        try:
+            names = sorted(p.name for p in self._remaster_home().iterdir())[:WAITING_SCAN]
+        except OSError:
+            return ()
+        return tuple((n, self._remaster_mtime(n)) for n in names)
+
+    def _core_json(self, args: list[str], what: str, ok_codes=(0,)) -> dict:
+        executable = shutil.which('arsnt')
+        result = subprocess.run([executable, '--config', str(self.connection.config), *args],
+                                cwd=self.connection.working_dir, capture_output=True, text=True,
+                                timeout=REMASTER_TIMEOUT)
+        data = None
+        if result.returncode in ok_codes and result.stdout.strip():
+            try:
+                data = json.loads(result.stdout)
+            except ValueError:
+                data = None
+        if not isinstance(data, dict):
+            raise ValueError(f'Core could not {what}: '
+                             f'{(result.stderr or result.stdout).strip()[-300:] or "exit " + str(result.returncode)}')
+        self._same_workspace()                       # the config repointed while Core ran
+        return data
+
+    def list_projects(self, *, fresh: bool = False) -> list[dict]:
+        """The workspace's Studies (the board) and Remasters (Core's answer), each {type, id, name, status, root}."""
+        studies = [{'type': 'study', 'id': s['id'], 'name': s['name'], 'status': s['status'], 'root': s['folder']}
+                   for s in self.list_studies()]
+        return studies + self.remasters(fresh=fresh)
+
+    def remasters(self, *, fresh: bool = False) -> list[dict]:
+        """The Remasters Core lists (`arsnt projects --json`), asked as `review list` is (#73): the contract read again
+        each time Core is asked, only once it declares the command; again when a Remaster's record changes or
+        PROJECTS_TTL passes. No `arsnt` on PATH, or a Core without Remasters: none, Studies only, as before. Core
+        failing, answering out of form or naming a folder outside the Remasters' home: ValueError (the board is
+        marked stale, keeping what it showed)."""
+        now = time.monotonic()
+        if not fresh and self._projects_failed and now - self._projects_failed[0] < WAITING_RETRY:
+            raise ValueError(self._projects_failed[1])
+        key = self._remaster_fingerprint()
+        cached = self._projects
+        if not fresh and cached and cached[0] == key and now - cached[1] < PROJECTS_TTL:
+            return cached[2]
+        if shutil.which('arsnt') is None:
+            self.remaster_support = 'no-core'
+            return []
+        try:
+            self._verified_cli()
+            if not declared(self.contract, 'projects', '--json'):
+                self.remaster_support = 'older-core'
+                self._projects, self._projects_failed = (key, now, []), None
+                return []
+            listed = self._core_json(['projects', '--json'], 'list the projects').get('projects')
+            if not isinstance(listed, list) or not all(isinstance(p, dict) for p in listed):
+                raise ValueError('Core could not list the projects: its answer has no list of projects')
+            found = []
+            for p in listed:
+                if p.get('type') != 'remaster':
+                    continue
+                if not (isinstance(p.get('id'), str) and isinstance(p.get('name'), str)
+                        and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', p['name'])
+                        and isinstance(p.get('status'), str)):
+                    raise ValueError('Core could not list the projects: a Remaster without an id, name or status')
+                if not _inside(p.get('root'), self._remaster_home()):
+                    raise ValueError(f"Core named Remaster {p['name']}'s folder outside {self._remaster_home()}")
+                found.append({k: p[k] for k in ('type', 'id', 'name', 'status', 'root')})
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as exc:
+            why = f'no answer in {REMASTER_TIMEOUT} s' if isinstance(exc, subprocess.TimeoutExpired) else exc
+            self._projects_failed = (time.monotonic(), str(why))
+            raise ValueError(str(why)) from exc
+        self.remaster_support = 'yes'
+        self._projects, self._projects_failed = (key, now, found), None
+        return found
+
+    def remaster(self, name: str, *, fresh: bool = False) -> dict:
+        """A Remaster's record as Core gives it (`arsnt remaster status <name> --json`), asked again when its record
+        changes or PROJECTS_TTL passes, and always when fresh. Exit 2 with its record is a run with a failed stage, a
+        valid answer. A refusal (no such Remaster), an answer out of form, or a folder outside the Remasters' home:
+        ValueError."""
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', name or ''):
+            raise ValueError(f'Unsupported Remaster name: {name!r}')
+        now, key = time.monotonic(), self._remaster_mtime(name)
+        cached = self._remasters.get(name)
+        if not fresh and cached and cached[0] == key and now - cached[1] < PROJECTS_TTL:
+            return cached[2]
+        if shutil.which('arsnt') is None:
+            raise ValueError('ARSNT CLI was not found on PATH: Studio reads a Remaster through Core.')
+        try:
+            self._verified_cli()
+            if not declared(self.contract, 'remaster status', '--json'):
+                raise ValueError('this ARSNT has no Remasters (its contract declares no `remaster status`)')
+            data = self._core_json(['remaster', 'status', name, '--json'], f'read Remaster {name}', ok_codes=(0, 2))
+            check_remaster(data, name, self._remaster_home())
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as exc:
+            why = f'no answer in {REMASTER_TIMEOUT} s' if isinstance(exc, subprocess.TimeoutExpired) else exc
+            raise ValueError(str(why)) from exc
+        self._remasters[name] = (key, now, data)
+        return data
 
     def _fingerprint(self, con, decided: list[dict]) -> tuple:
         """What Core's answer on decided decks depends on, read cheaply: how many decisions each has, its main file,

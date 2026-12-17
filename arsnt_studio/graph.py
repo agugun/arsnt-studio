@@ -27,6 +27,7 @@ STATES = {
     'waiting': ('…', 'waiting', 'waiting'),
     'blocked': ('■', 'blocked', 'blocked'),
     'failed': ('✕', 'failed', 'failed'),
+    'unavailable': ('∅', 'unavailable', 'unknown'),     # a Remaster stage that couldn't run here (#75)
     'missing': ('?', 'not recorded', 'missing'),
     'unknown': ('?', 'unknown state', 'unknown'),
 }
@@ -151,6 +152,13 @@ def build(snapshot) -> Graph:
         deps = [d.strip() for d in (task.get('depends_on') or '').split(',') if d.strip()]
         nodes[task['task']] = Node(task['task'], node_state(task, snapshot), task['status'], deps,
                                    task.get('note') or '', review_waiting=_review_waits(task['task'], snapshot))
+    return layout(nodes)
+
+
+def layout(nodes: dict, order=_order) -> Graph:
+    """Place nodes in columns by the dependencies they record (a study's tasks, or a Remaster's stages, #75); order
+    only places nodes within a column."""
+    _order = order
     missing = sorted({d for n in list(nodes.values()) for d in n.deps if d not in nodes}, key=_order)
     for name in missing:
         nodes[name] = Node(name, 'missing', '')

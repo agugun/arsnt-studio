@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import graph as gm
+from . import remaster_view as rv
 from .theme import status_colors
 
 NODE_W, NODE_H, GAP_X, GAP_Y = 124, 46, 44, 30
@@ -142,6 +143,7 @@ class WorkflowGraphPage(QWidget):
         self.snapshot = None
         self.graph: gm.Graph | None = None
         self.study_id = None
+        self.remaster = None            # Core's record of the Remaster drawn, instead of a board (#75)
         self.stale = False
         self._items: dict[str, NodeItem] = {}
         self.edge_paths: dict = {}
@@ -196,7 +198,7 @@ class WorkflowGraphPage(QWidget):
 
     # ------------------------------------------------------------ board
     def show_message(self, text: str):
-        self.snapshot, self.graph, self.study_id = None, None, None
+        self.snapshot, self.graph, self.study_id, self.remaster = None, None, None, None
         self.scene.clear()
         self._items = {}
         self.node_list.clear()
@@ -210,7 +212,7 @@ class WorkflowGraphPage(QWidget):
         keep = self.selected() if same else None
         transform, center = (self.view.transform(), self.view.mapToScene(self.view.viewport().rect().center())) \
             if same and self._items else (None, None)
-        self.snapshot, self.study_id, self.stale = snapshot, snapshot['study']['id'], False
+        self.snapshot, self.study_id, self.stale, self.remaster = snapshot, snapshot['study']['id'], False, None
         self.graph = gm.build(snapshot)
         self._draw()
         notes = []
@@ -227,6 +229,26 @@ class WorkflowGraphPage(QWidget):
         else:
             self.view.fit()
         self.select(keep if keep in (self.graph.nodes if self.graph else {}) else None, reveal=transform is None)
+
+    def set_remaster(self, record: dict, key: str):
+        """Draw a Remaster's stages with the dependencies Core recorded (#75). The same Remaster keeps its selection
+        and viewport; another starts afresh."""
+        same = self.study_id == key and self.remaster is not None
+        keep = self.selected() if same else None
+        transform, center = (self.view.transform(), self.view.mapToScene(self.view.viewport().rect().center())) \
+            if same and self._items else (None, None)
+        self.snapshot, self.study_id, self.stale, self.remaster = None, key, False, record
+        self.graph = rv.graph(record)
+        self._draw()
+        self.status.setText(f"Remaster {record['name']}: {len(record['stages'])} stages, dependencies as Core "
+                            f"recorded them. The report is written whatever the other stages did.")
+        self.details.setEnabled(True)
+        if transform is not None:
+            self.view.setTransform(transform)
+            self.view.centerOn(center)
+        else:
+            self.view.fit()
+        self.select(keep if keep in self.graph.nodes else None, reveal=transform is None)
 
     def set_stale(self, reason: str):
         self.stale = True
@@ -347,7 +369,10 @@ class WorkflowGraphPage(QWidget):
             self.details.addItem(QListWidgetItem('Select a task in the graph or the list.'))
             return
         theme = self._theme()
-        for line in gm.details(self.snapshot, self.graph, name):
+        lines = rv.details(self.remaster, self.graph, name) + \
+            [rv.Line('Ask AI', heading=True), rv.Line('Attach this stage as AI evidence', ('remaster-evidence', name))] \
+            if self.remaster is not None else gm.details(self.snapshot, self.graph, name)
+        for line in lines:
             item = QListWidgetItem(line.text if line.heading else '    ' + line.text)
             if line.heading:
                 font = item.font()
@@ -360,5 +385,7 @@ class WorkflowGraphPage(QWidget):
             self.details.addItem(item)
 
     def _open(self, target):
+        if self.remaster is not None and target and target[0] == 'task':     # a stage opens nothing more
+            return
         if target and not self.stale:
             self._open_target(target)
