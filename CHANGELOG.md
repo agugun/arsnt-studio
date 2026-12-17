@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 (2026-12-17)
 
 - The apt package (`tools/build-deb.sh`) now bundles `/usr/share/doc/arsnt-studio/copyright` (covering ARSNT Studio GPL-3.0-or-later, bundled CPython PSF-2.0, and bundled Qt 6 / PySide6-Essentials / Shiboken6 LGPL-3.0/GPL with corresponding-source pointers and dynamic-relinking notice) and full license texts under `/opt/arsnt-studio/licenses/` (`GPL-3.0.txt`, `LGPL-3.0.txt`, `PYTHON-LICENSE.txt`), verified by `tools/check-apt.sh` (#90).
 - Studio installs with apt on Ubuntu 24.04 or newer, from its own signed repository. It is optional, like OPM Flow beside ARSNT Core, and released on its own. Core's `get.sh` installs it with `WITH_STUDIO=1` (agugun/arsnt#402), or `sudo apt install arsnt-studio` once its source is added. A `vX.Y.Z` tag publishes the wheel, the sdist, the package and the repository, signed with ARSNT's key. `arsnt-studio --version` gives the version that `arsnt doctor` reports. Studio now depends on PySide6-Essentials, the QtCore, QtGui and QtWidgets it uses, rather than the whole of PySide6, which cuts the package from 201 MB to 77 MB. CI installs the package from a signed repository in a clean Ubuntu 24.04, where Qt's libraries must resolve and Studio must start (#87).
