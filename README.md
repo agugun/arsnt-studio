@@ -16,6 +16,18 @@ The database reader opens SQLite in `mode=ro`, applies `query_only`, and takes a
 
 The database adapter has been exercised with ARSNT 1.1.0 on disposable SPE1 and SPE9 workspaces, and the contract check with an ARSNT 1.2.0 development checkout on SPE1. Studio's Core commands need ARSNT 1.2.0 or later. See the [compatibility and distribution review](docs/COMPATIBILITY.md) for tested versions and release scope.
 
+## Install
+
+On Ubuntu 24.04 or newer, Studio comes from ARSNT's own signed apt repository, beside ARSNT Core (agugun/arsnt#402). Core's installer adds that repository; `WITH_STUDIO=1` installs Studio with it:
+
+```bash
+curl -fsSL https://github.com/agugun/arsnt/releases/latest/download/get.sh | WITH_STUDIO=1 bash
+```
+
+With Core already installed from apt: `sudo apt update && sudo apt install arsnt-studio`. The package holds Studio and its own Python in `/opt/arsnt-studio`, plus a desktop entry (ARSNT Studio). It depends on ARSNT of the same release and the Qt libraries it needs from Ubuntu. `sudo apt upgrade` upgrades it with Core. `sudo apt remove arsnt-studio` removes Studio alone, leaving Core and the workspaces.
+
+For development, install from a clone with pip, as below.
+
 ## First run on Ubuntu / WSL2
 
 Use the same Linux environment in which ARSNT is installed. On Windows, use WSLg for the first desktop test, rather than native Windows access to the Linux database. Do not edit a live SQLite database over a cross-OS network path.
