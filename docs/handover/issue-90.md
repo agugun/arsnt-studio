@@ -15,7 +15,7 @@ Follow-up to #6 and #87/#88.
 - **`tools/build-deb.sh`:**
   - Captures exact bundled versions of CPython, `PySide6-Essentials`, and `shiboken6`.
   - Bundles `/usr/share/doc/arsnt-studio/copyright` (Debian copyright-format 1.0) covering ARSNT Studio (`GPL-3.0-or-later`), bundled standalone CPython (`PSF-2.0`), bundled Qt 6 / PySide6-Essentials / Shiboken6 (`LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only`, with corresponding-source URLs and LGPL-3.0 dynamic-relinking note), and bundled `pip` / vendored libraries.
-  - Bundles full license texts under `/usr/share/doc/arsnt-studio/licenses/`: `GPL-3.0.txt` (from repo `LICENSE`), `LGPL-3.0.txt` (from `tools/licenses/LGPL-3.0.txt`), and `PYTHON-LICENSE.txt` (from bundled CPython's `LICENSE.txt`).
+  - Bundles full license texts under `/opt/arsnt-studio/licenses/` (outside `/usr/share/doc/*`, which minimized Ubuntu containers exclude via `dpkg.cfg.d/excludes`): `GPL-3.0.txt` (from repo `LICENSE`), `LGPL-3.0.txt` (from `tools/licenses/LGPL-3.0.txt`), and `PYTHON-LICENSE.txt` (from bundled CPython's `LICENSE.txt`).
   - Fails the `.deb` build if any required license/copyright file is missing or empty.
 - **`tools/check-apt.sh`:** Verifies `/usr/share/doc/arsnt-studio/copyright` and all three bundled license texts exist and are non-empty after `apt-get install arsnt-studio`.
 - **`docs/COMPATIBILITY.md` & `CHANGELOG.md`:** Documented the bundled apt copyright/license files and added the `## Unreleased` entry `(#90)`.

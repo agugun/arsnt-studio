@@ -35,9 +35,9 @@ done
 ok "Qt's libraries and the xcb, Wayland and offscreen platforms resolve"
 
 for lic in /usr/share/doc/arsnt-studio/copyright \
-           /usr/share/doc/arsnt-studio/licenses/GPL-3.0.txt \
-           /usr/share/doc/arsnt-studio/licenses/LGPL-3.0.txt \
-           /usr/share/doc/arsnt-studio/licenses/PYTHON-LICENSE.txt; do
+           /opt/arsnt-studio/licenses/GPL-3.0.txt \
+           /opt/arsnt-studio/licenses/LGPL-3.0.txt \
+           /opt/arsnt-studio/licenses/PYTHON-LICENSE.txt; do
   [ -s "$lic" ] || die "missing or empty $lic in the package"
 done
 ok "copyright and bundled GPL-3.0 / LGPL-3.0 / PSF license texts present"

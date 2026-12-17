@@ -75,10 +75,11 @@ Terminal=false
 Categories=Science;Education;Qt;
 DESKTOP
 
-# Debian copyright and bundled license texts (#90)
+# Debian copyright (/usr/share/doc/arsnt-studio/copyright is kept even on minimized Ubuntu images)
+# and bundled full license texts under /opt/arsnt-studio/licenses/ (#90)
 DOC_DIR="$ROOT/usr/share/doc/arsnt-studio"
-LIC_DIR="$DOC_DIR/licenses"
-mkdir -p "$LIC_DIR"
+LIC_DIR="$STAGE/licenses"
+mkdir -p "$DOC_DIR" "$LIC_DIR"
 [ -s "$REPO_ROOT/LICENSE" ] || die "missing repository LICENSE"
 [ -s "$REPO_ROOT/tools/licenses/LGPL-3.0.txt" ] || die "missing tools/licenses/LGPL-3.0.txt"
 PY_LIC="$(ls "$STAGE"/python/cpython-"$PYTHON_VERSION"*/lib/python"$PYTHON_VERSION"/LICENSE.txt 2>/dev/null | head -1)"
@@ -95,13 +96,13 @@ Files: /opt/arsnt-studio/lib/python${PYTHON_VERSION}/site-packages/arsnt_studio/
 License: GPL-3.0-or-later
  ARSNT Studio is licensed under the GNU General Public License, version 3 or
  (at your option) any later version.
- Full license text: /usr/share/doc/arsnt-studio/licenses/GPL-3.0.txt
+ Full license text: /opt/arsnt-studio/licenses/GPL-3.0.txt
  Corresponding source: https://github.com/agugun/arsnt-studio
 
 Files: /opt/arsnt-studio/python/*
 License: PSF-2.0
  This package bundles standalone CPython ${CPY_VER} (python-build-standalone).
- Full license text: /usr/share/doc/arsnt-studio/licenses/PYTHON-LICENSE.txt
+ Full license text: /opt/arsnt-studio/licenses/PYTHON-LICENSE.txt
  Upstream source: https://www.python.org/downloads/source/
  Build scripts: https://github.com/astral-sh/python-build-standalone
 
@@ -112,8 +113,8 @@ License: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
  (including Qt 6 shared libraries and platform/format plugins under PySide6/Qt/).
  Qt shared libraries and plugins are dynamically linked and may be replaced or
  relinked by the user in accordance with LGPL-3.0.
- Full LGPL-3.0 text: /usr/share/doc/arsnt-studio/licenses/LGPL-3.0.txt
- Full GPL-3.0 text:  /usr/share/doc/arsnt-studio/licenses/GPL-3.0.txt
+ Full LGPL-3.0 text: /opt/arsnt-studio/licenses/LGPL-3.0.txt
+ Full GPL-3.0 text:  /opt/arsnt-studio/licenses/GPL-3.0.txt
  Corresponding Qt for Python source:
    https://download.qt.io/official_releases/QtForPython/pyside6/
  Corresponding Qt source:
