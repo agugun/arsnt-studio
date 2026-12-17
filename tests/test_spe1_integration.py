@@ -17,6 +17,7 @@ def spe1_workspace():
     return Connection.load(Path(config))
 
 
+@pytest.mark.real_core          # its installed CLI answers (#85)
 def test_real_spe1_adapter_matches_cli(spe1_workspace):
     connection = spe1_workspace
     reader = StudyReader(connection)
@@ -71,6 +72,7 @@ def test_real_spe1_adapter_matches_cli(spe1_workspace):
     assert engineering_records() == before
 
 
+@pytest.mark.real_core          # its installed CLI answers (#85)
 def test_real_spe1_raw_inbox_stays_separate(spe1_workspace):
     connection = spe1_workspace
     reader = StudyReader(connection)

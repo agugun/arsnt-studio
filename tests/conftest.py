@@ -16,10 +16,18 @@ def own_home(tmp_path_factory, monkeypatch):
 
 
 
+def pytest_configure(config):
+    config.addinivalue_line('markers', 'real_core: an opt-in integration test against the configured, installed ARSNT '
+                                       'CLI (S02, S04): its `arsnt` on PATH is used (#85)')
+
+
 @pytest.fixture(autouse=True)
-def no_installed_core(monkeypatch):
+def no_installed_core(monkeypatch, request):
     """The developer's installed `arsnt` never answers a test: a refresh asks Core what waits for review (#73), so a
-    test that wants Core gives its own stand-in (it patches shutil.which after this)."""
+    test that wants Core gives its own stand-in (it patches shutil.which after this). Only a test marked real_core,
+    an opt-in integration test that skips without its workspace's config, finds the installed CLI (#85)."""
+    if request.node.get_closest_marker('real_core'):
+        return
     import shutil
     which = shutil.which
     monkeypatch.setattr(shutil, 'which', lambda name, *a, **k: None if name == 'arsnt' else which(name, *a, **k))
