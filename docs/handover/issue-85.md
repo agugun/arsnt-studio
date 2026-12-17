@@ -39,4 +39,9 @@ The issue's command, `QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_s
 | this branch, both configs, Core on PATH | **17 passed** |
 | this branch, no configs | 9 passed, 8 skipped |
 
-The full default suite: see the pull request.
+- **The full default suite:** 327 passed, 8 skipped. It gave the same result with Core `e1cf37b` on PATH and no configs, so it stays isolated from an installed Core.
+- **`tools/check-sdist.sh` at `0e8568b`:**
+  - the wheel installed in a clean environment;
+  - `arsnt-studio --help` started;
+  - the suite from the unpacked source archive gave 327 passed, 8 skipped.
+- **Not run here:** the eight live cases from the installed wheel's environment against these workspaces. The archive check runs the default suite only.
