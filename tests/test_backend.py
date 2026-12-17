@@ -45,7 +45,7 @@ def test_study_missing(workspace):
     with pytest.raises(ValueError): StudyReader(workspace).snapshot(100)
 
 
-@pytest.mark.parametrize('version', [0, 23, 25])
+@pytest.mark.parametrize('version', [0, 24, 26])
 def test_unsupported_schema_is_unchanged(workspace, version):
     with sqlite3.connect(workspace.database) as con:
         con.execute(f'PRAGMA user_version = {version}')
@@ -61,8 +61,9 @@ def test_unsupported_schema_is_unchanged(workspace, version):
 FIXTURES = Path(__file__).parent / 'fixtures'
 
 
-def core_contract(ws, name='contract-1-current.json', **changes):
-    """A real `arsnt contract --json` (captured from Core, agugun/arsnt#325), pointed at this workspace."""
+def core_contract(ws, name='contract-1-schema-25.json', **changes):
+    """A real `arsnt contract --json` (captured from Core, agugun/arsnt#325; the default at schema 25, #76), pointed
+    at this workspace."""
     text = (FIXTURES / name).read_text().replace('{workspace}/opm.db', str(ws.database))
     data = json.loads(text.replace('{workspace}/arsnt.toml', str(ws.config)))
     for key, value in changes.items():
@@ -73,6 +74,12 @@ def core_contract(ws, name='contract-1-current.json', **changes):
         else:
             data[key] = value
     return data
+
+
+def older_core(ws, name, **changes):
+    """A recording from a Core before schema 25, read as if at Studio's schema: for a test of what that Core lacks
+    (a command or an option), which a real one would never reach, being refused for its schema first (#76)."""
+    return core_contract(ws, name, schema=backend.SCHEMA_VERSION, **changes)
 
 
 def fake_core(monkeypatch, payload=None, returncode=0, stderr=''):
@@ -123,7 +130,7 @@ def test_core_without_contract_command(workspace, monkeypatch):
 @pytest.mark.parametrize('changes, message', [
     ({'contract': 2}, 'has contract 2; this Studio supports contract 1'),
     ({'contract': '1'}, 'has contract 1; this Studio supports'),
-    ({'schema': 25}, 'uses database schema 25; this Studio reads schema 24'),
+    ({'schema': 26}, 'uses database schema 26; this Studio reads schema 25'),
     ({'no_workspace': True}, 'did not report this workspace'),
     ({'ws_database': '/elsewhere/opm.db'}, 'read a different database'),
 ])
@@ -137,7 +144,7 @@ def test_unsupported_contract_is_refused(workspace, monkeypatch, changes, messag
 
 def test_pending_upgrade_shows_cores_recovery(workspace, monkeypatch):
     """The real answer of Core for a database with a pending migration (exit 2): Studio stops with its message."""
-    payload = core_contract(workspace, 'contract-1-upgrade.json')
+    payload = core_contract(workspace, 'contract-1-upgrade-schema-25.json')
     fake_core(monkeypatch, payload, 2)
     before = workspace.database.read_bytes()
     with pytest.raises(ValueError, match='backing it up first. To do it now: `arsnt --config'):
@@ -236,9 +243,9 @@ def test_review_cli_argument_validation(workspace):
 # ---------------------------------------------------------------- #71: what the engineer was shown, when declared
 
 def test_the_options_are_used_only_once_core_declares_them(workspace, monkeypatch):
-    """Core's real contract before and after agugun/arsnt#339: the same revision, the options declared only after."""
+    """Core's real contract before agugun/arsnt#339 and now: the options declared only after."""
     from arsnt_studio.backend import declared
-    old, new = core_contract(workspace), core_contract(workspace, 'contract-1-decision-shown.json')
+    old, new = older_core(workspace, 'contract-1-current.json'), core_contract(workspace)
     assert old['contract'] == new['contract'] == 1
     for command, option in (('review approve', '--qc-report'), ('review reject', '--submitted'),
                             ('review accept-init', '--view-sha256'), ('review reject-init', '--view-sha256')):
@@ -266,10 +273,10 @@ def test_the_options_are_used_only_once_core_declares_them(workspace, monkeypatc
 def test_copying_reads_the_contract_again(workspace, monkeypatch):
     """Core upgraded while Studio runs: the copied command carries the options Core now declares (#71 review)."""
     shown = {'qc_report': 23, 'submitted': '2026-12-15 10:00:00.123456'}
-    fake_core(monkeypatch, core_contract(workspace))                       # before agugun/arsnt#339
+    fake_core(monkeypatch, older_core(workspace, 'contract-1-current.json'))   # before agugun/arsnt#339
     reader = StudyReader(workspace)
     reader.review_decision_command('Model QC', 'fluid', 3, 'approve')      # the contract read once
-    fake_core(monkeypatch, core_contract(workspace, 'contract-1-decision-shown.json'))     # Core upgraded
+    fake_core(monkeypatch, core_contract(workspace))                       # Core upgraded
     assert '--qc-report' not in reader.review_decision_shell_command('Model QC', 'fluid', 3, 'approve', shown=shown)
     assert '--qc-report 23' in reader.review_decision_shell_command('Model QC', 'fluid', 3, 'approve', shown=shown,
                                                                     fresh=True)

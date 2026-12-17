@@ -848,15 +848,16 @@ def test_a_refusal_is_told_from_an_unknown_outcome(window, monkeypatch, script, 
 REMADE = 'its initialisation view was made again, with other results'      # Core's reason (init_review.REMADE)
 
 
-def core_answers(window, monkeypatch, decks, *, contract='contract-1-review-list.json', returncode=0, answer=None):
-    """Core's `arsnt contract --json` (captured, agugun/arsnt#347) and its `review list --json`, as a fake."""
+def core_answers(window, monkeypatch, decks, *, contract='contract-1-schema-25.json', returncode=0, answer=None):
+    """Core's `arsnt contract --json` (captured; with `review list`, agugun/arsnt#347) and its `review list --json`,
+    as a fake. A contract from before schema 25 stands for an older Core, read as if at Studio's schema (#76)."""
     import subprocess
 
     from arsnt_studio import backend
-    from tests.test_backend import core_contract
+    from tests.test_backend import core_contract, older_core
     state = {'decks': decks, 'returncode': returncode, 'answer': answer, 'calls': [], 'contract_fails': False,
              'during': None}
-    contract_answer = core_contract(window.ws, contract)
+    contract_answer = (core_contract if 'schema-25' in contract else older_core)(window.ws, contract)
     monkeypatch.setattr(backend.shutil, 'which', lambda _: '/test/arsnt')
 
     def run(command, **kwargs):
