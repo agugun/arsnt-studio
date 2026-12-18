@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Link the nine captioned ARSNT 1.2.0 video previews from the README, including the SPE1 Remaster handoff. (#27)
+- Add a thumbnail gallery and browser player for all nine ARSNT 1.2.0 previews, including the SPE1 Remaster handoff. (#27)
 
 ## 1.2.0 (2026-12-17)
 
