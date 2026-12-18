@@ -1,14 +1,25 @@
 # ARSNT Studio
 
-**See what is ready, what is blocked and what needs your decision in a reservoir simulation study.**
-Studio is a native desktop workbench for [ARSNT Core](https://github.com/agugun/arsnt).
-Select a task to inspect its dependencies, review model evidence and open the corresponding grid or run in ResInsight.
+**ARSNT Studio is the desktop workbench for [ARSNT Core](https://github.com/agugun/arsnt).**
+
+Follow a reservoir simulation study from inputs to results. Core coordinates the tools and enforces review rules.
+OPM Flow runs simulations, NeqSim supports fluid calculations and ResInsight displays grids and results.
+You can ask an AI agent to investigate findings or work directly with Core. Engineering decisions stay with you.
 
 [Video previews](#video-previews) · [Install](#install) · [Try SPE1](#try-spe1) · [Review a model](#review-a-model) · [Use AI](#use-ai) · [Open ResInsight](#open-resinsight) · [Remaster](#remaster)
 
 [![Project Tree and Workflow Graph for MyFirstStudy. Data is complete and the fluid model awaits review.](docs/screens/graph.png)](docs/screens/graph.png)
 
 *The Project Tree selects a view. In Workflow Graph, select a task to see its prerequisites, blockers and available actions. Click any screenshot for full size.*
+
+| In Studio | What to check |
+| --- | --- |
+| Workflow Graph | Which task is ready and what blocks the next one? |
+| Data Readiness | Which files are in the inbox and which inputs has Core loaded? |
+| Reviews | Which model version and QC findings need a decision? |
+| AI Handover | Which evidence will the selected client receive? |
+| Open in ResInsight | Are you inspecting the grid, initial state or simulation run? |
+| Remaster | Which comparison levels matched and what can you copy into a Study? |
 
 ## Video previews
 
@@ -27,19 +38,34 @@ Episodes 01–07 use [SPE1 Case 1](https://github.com/OPM/opm-tests/tree/master/
 
 ## Install
 
-| What you have | What to do |
-| --- | --- |
-| Published Core v1.1.1 or earlier | Keep using the [Core CLI](https://github.com/agugun/arsnt#try-spe1) for that workspace. It lacks the contract required by this Studio preview. |
-| A compatible development build | Use Python 3.11+ and a local Linux workspace. Check for contract **1**, database schema **25** and workspace state **current**. |
-| A newer or older database | Follow Core's recovery message. Studio does not migrate the database. |
+### Core and Studio on Ubuntu 24.04 or newer
 
-### Ubuntu packages
+For a new workspace, download and inspect the Core 1.2.0 installer. Press `q` to leave the viewer.
+Installation may request elevated privileges.
+
+```bash
+curl -fL https://github.com/agugun/arsnt/releases/download/v1.2.0/get.sh -o get.sh
+less get.sh
+WITH_STUDIO=1 bash get.sh
+arsnt --version
+arsnt-studio --version
+```
+
+| Component | Compatible setup for this walkthrough |
+| --- | --- |
+| Released pair | [Core 1.2.0](https://github.com/agugun/arsnt/releases/tag/v1.2.0) and [Studio 1.2.0](https://github.com/agugun/arsnt-studio/releases/tag/v1.2.0) |
+| Core workspace | Contract **1**, schema **25**, workspace state **current** |
+| Optional AI clients verified with Core | Claude Code, Codex CLI and Antigravity CLI |
+
+Core 1.1.1 and earlier lack `arsnt contract`. Back up the workspace and [upgrade Core](https://github.com/agugun/arsnt#upgrading) before connecting Studio. Studio does not migrate databases.
+
+### Add Studio to an existing Core apt installation
 
 Studio is optional and has [its own releases](https://github.com/agugun/arsnt-studio/releases)
 and [signed apt repository](docs/releasing.md). The package depends on `arsnt` without a version pin.
 Check the contract even if apt reports a successful installation.
 
-**Use these steps after Studio publishes its signed apt assets.** On Ubuntu 24.04+ with Core installed
+On Ubuntu 24.04+ with Core installed
 from apt, confirm that `/usr/share/keyrings/arsnt-archive-keyring.gpg` exists, then add Studio’s source.
 
 ```bash
@@ -51,10 +77,7 @@ sudo apt update && sudo apt install arsnt-studio
 The package installs Studio and its own Python in `/opt/arsnt-studio` and adds a desktop entry.
 Check `arsnt-studio --version`. Use `sudo apt upgrade` for upgrades or `sudo apt remove arsnt-studio` to remove Studio alone.
 
-For a new installation, check [Core installer support](https://github.com/agugun/arsnt/issues/402)
-before using `WITH_STUDIO=1 bash get.sh` with an inspected installer. Older installers do not offer Studio.
-
-### Development preview
+### Install from source
 
 Use a fresh folder and a disposable workspace. Keep Core and Studio in the same Linux environment.
 On Windows, use a Linux desktop session such as WSLg with the database on the Linux filesystem.
@@ -64,7 +87,7 @@ If you already have a compatible Core on PATH, skip the Core installation block.
 For a source installation, start with Git, Python 3.11+ with venv support, Java 17 and OPM Flow.
 
 ```bash
-git clone https://github.com/agugun/arsnt.git
+git clone --branch v1.2.0 https://github.com/agugun/arsnt.git
 python3 -m venv core-venv
 core-venv/bin/python -m pip install './arsnt[geo,opm]'
 export PATH="$PWD/core-venv/bin:$PATH"
@@ -73,7 +96,7 @@ export PATH="$PWD/core-venv/bin:$PATH"
 Install Studio separately in the same shell. Keep the Core executable on PATH, including when you return in a new shell.
 
 ```bash
-git clone https://github.com/agugun/arsnt-studio.git
+git clone --branch v1.2.0 https://github.com/agugun/arsnt-studio.git
 python3 -m venv studio-venv
 studio-venv/bin/python -m pip install ./arsnt-studio
 export PATH="$PWD/studio-venv/bin:$PATH"
@@ -89,7 +112,7 @@ release number. Verify the [workspace contract](docs/COMPATIBILITY.md) as well.
 ## Try SPE1
 
 Choose a new folder for the sample. If you already have a compatible workspace, skip creation
-and use its absolute `arsnt.toml` path when opening Studio.
+and change into that workspace before running `arsnt contract --json`. If you already built the SPE1 fluid model in the Core walkthrough, skip directly to `arsnt-studio --config "$PWD/arsnt.toml"`.
 
 ```bash
 arsnt workspace create ~/arsnt-demo --no-default --no-arsws --no-approve-servers
