@@ -25,8 +25,6 @@ Select a thumbnail to open the player at that episode. Agent conversations are r
 
 Episodes 01–07 use [SPE1 Case 1](https://github.com/OPM/opm-tests/tree/master/spe1) (© 2015 Statoil, [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)). Episode 07 shows a separate Flow run of the original deck. Episode 08 uses archived Norne results.
 
-[Watch the earlier Troll West demo with Claude (1:33)](https://github.com/user-attachments/assets/16085eb3-0f7b-47c6-ab9e-38834cb6dfb2)
-
 ## Install
 
 | What you have | What to do |
