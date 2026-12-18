@@ -4,11 +4,33 @@
 Studio is a native desktop workbench for [ARSNT Core](https://github.com/agugun/arsnt).
 Select a task to inspect its dependencies, review model evidence and open the corresponding grid or run in ResInsight.
 
-[Install](#install) · [Try SPE1](#try-spe1) · [Review a model](#review-a-model) · [Use AI](#use-ai) · [Open ResInsight](#open-resinsight) · [Remaster](#remaster)
+[Video previews](#video-previews) · [Install](#install) · [Try SPE1](#try-spe1) · [Review a model](#review-a-model) · [Use AI](#use-ai) · [Open ResInsight](#open-resinsight) · [Remaster](#remaster)
 
 [![Project Tree and Workflow Graph for MyFirstStudy. Data is complete and the fluid model awaits review.](docs/screens/graph.png)](docs/screens/graph.png)
 
 *The Project Tree selects a view. In Workflow Graph, select a task to see its prerequisites, blockers and available actions. Click any screenshot for full size.*
+
+## Video previews
+
+Start with 01 to connect Studio to a workspace. Choose 02B to see where Remaster keeps recovered data and how to move it into a Study.
+
+**ARSNT 1.2.0** · 9 MP4 downloads · 16:11 total · English captions, no narration. Agent conversations are reconstructed.
+
+| Episode | Preview | Time |
+| --- | --- | ---: |
+| 01 | [Install Core, connect Codex and start a Study](https://github.com/agugun/arsnt/raw/29d3e9d1b9f1142b17b1caea6eda46d5acb65151/docs/videos/1.2.0/01.mp4) | 3:11 |
+| 02 | [Check the inbox and load the SPE1 deck](https://github.com/agugun/arsnt/raw/29d3e9d1b9f1142b17b1caea6eda46d5acb65151/docs/videos/1.2.0/02.mp4) | 1:48 |
+| 02B | [Remaster SPE1 and copy the recovered package into a new Study](https://github.com/agugun/arsnt/raw/29d3e9d1b9f1142b17b1caea6eda46d5acb65151/docs/videos/1.2.0/02b.mp4) | 2:34 |
+| 03 | [Review the fluid model and gas viscosity](https://github.com/agugun/arsnt/raw/29d3e9d1b9f1142b17b1caea6eda46d5acb65151/docs/videos/1.2.0/03.mp4) | 1:39 |
+| 04 | [Compare permeability across the three grid layers](https://github.com/agugun/arsnt/raw/29d3e9d1b9f1142b17b1caea6eda46d5acb65151/docs/videos/1.2.0/04.mp4) | 1:27 |
+| 05 | [Read relative permeability curves and contact depths](https://github.com/agugun/arsnt/raw/29d3e9d1b9f1142b17b1caea6eda46d5acb65151/docs/videos/1.2.0/05.mp4) | 1:11 |
+| 06 | [Locate the injector and producer completions](https://github.com/agugun/arsnt/raw/29d3e9d1b9f1142b17b1caea6eda46d5acb65151/docs/videos/1.2.0/06.mp4) | 1:12 |
+| 07 | [Compare gas saturation, oil rate and pressure in OPM Flow](https://github.com/agugun/arsnt/raw/29d3e9d1b9f1142b17b1caea6eda46d5acb65151/docs/videos/1.2.0/07.mp4) | 1:53 |
+| 08 | [Compare base and infill forecasts for Norne](https://github.com/agugun/arsnt/raw/29d3e9d1b9f1142b17b1caea6eda46d5acb65151/docs/videos/1.2.0/08.mp4) | 1:16 |
+
+Episodes 01–07 use [SPE1 Case 1](https://github.com/OPM/opm-tests/tree/master/spe1) (© 2015 Statoil, [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)). Episode 07 shows a separate Flow run of the original deck. Episode 08 uses archived Norne results.
+
+[Watch the earlier Troll West demo with Claude (1:33)](https://github.com/user-attachments/assets/16085eb3-0f7b-47c6-ab9e-38834cb6dfb2)
 
 ## Install
 

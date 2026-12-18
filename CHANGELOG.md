@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Link the nine captioned ARSNT 1.2.0 video previews from the README, including the SPE1 Remaster handoff. (#27)
+
 ## 1.2.0 (2026-12-17)
 
 - The apt package (`tools/build-deb.sh`) now bundles `/usr/share/doc/arsnt-studio/copyright` (covering ARSNT Studio GPL-3.0-or-later, bundled CPython PSF-2.0, and bundled Qt 6 / PySide6-Essentials / Shiboken6 LGPL-3.0/GPL with corresponding-source pointers and dynamic-relinking notice) and full license texts under `/opt/arsnt-studio/licenses/` (`GPL-3.0.txt`, `LGPL-3.0.txt`, `PYTHON-LICENSE.txt`), verified by `tools/check-apt.sh` (#90).
