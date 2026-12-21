@@ -110,6 +110,11 @@ class Connection:
             raise ValueError('Unsupported study name for CLI invocation.')
         return ['--config', str(self.config), 'data', 'check' if raw_inbox else 'show', study, '--json']
 
+    def fluid_qc_data_args(self, version_id: int) -> list[str]:
+        if type(version_id) is not int or version_id <= 0:
+            raise ValueError('Fluid version ID must be a positive integer.')
+        return ['--config', str(self.config), 'fluid', 'qc-data', str(version_id), '--json']
+
     def review_comment_args(self, kind: str, version_id: int, text: str, *,
                             item: str | None = None, severity: str = 'change') -> list[str]:
         if kind not in MODEL_KINDS:
@@ -607,6 +612,26 @@ class StudyReader:
         with readonly(self.connection.database) as con:
             check_schema(con)
         return executable
+
+    def read_fluid_qc_data(self, version_id: int) -> dict:
+        """Read one declared dataset. Run on a worker with its own StudyReader."""
+        from .fluid_data import check_declaration, parse_dataset
+
+        args = self.connection.fluid_qc_data_args(version_id)
+        executable = self._verified_cli()
+        check_declaration(self.contract)
+        if Connection.load(self.connection.config) != self.connection:
+            raise ValueError('Workspace storage paths changed. Reopen the configuration.')
+        try:
+            result = subprocess.run([executable, *args], cwd=self.connection.working_dir,
+                                    capture_output=True, text=True, encoding='utf-8', timeout=60)
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError('Stored fluid QA/QC timed out. Refresh the selected revision to retry.') from exc
+        except (OSError, UnicodeError) as exc:
+            raise ValueError('Unable to read stored fluid QA/QC from ARSNT Core.') from exc
+        if Connection.load(self.connection.config) != self.connection:
+            raise ValueError('Workspace storage paths changed during the read. Reopen the configuration.')
+        return parse_dataset(result.stdout, result.returncode, version_id, result.stderr)
 
     def inventory_command(self, study: str, *, raw_inbox: bool = False) -> tuple[str, list[str]]:
         executable = self._verified_cli()
