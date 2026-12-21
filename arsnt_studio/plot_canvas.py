@@ -276,7 +276,7 @@ class NativePlotCanvas(QWidget):
             x_rev = x_cfg.get('autorange') == 'reversed'
             y_rev = y_cfg.get('autorange') == 'reversed'
 
-            x_cats: list[str] = []
+            x_cats: list[str] = list(x_cfg.get("category_labels") or [])
             y_cats: list[str] = []
             xs_all: list[float] = []
             ys_all: list[float] = []
@@ -513,8 +513,24 @@ class NativePlotCanvas(QWidget):
         for sp in self._subplots:
             painter.fillRect(sp.rect, plot_bg)
 
+            # Render optional range shading underneath grid and observations.
+            painter.save()
+            painter.setClipRect(sp.rect)
+            for sh in shapes:
+                if isinstance(sh, dict) and sh.get('type') == 'rect':
+                    coords = [_to_float(sh.get(k)) for k in ('x0', 'y0', 'x1', 'y1')]
+                    if all(v is not None for v in coords):
+                        x0,y0,x1,y1 = coords
+                        a,b = self._data_to_px(sp,x0,y0),self._data_to_px(sp,x1,y1)
+                        shade = _parse_color(sh.get('fillcolor'), '#C6E2D5')
+                        shade.setAlpha(70)
+                        painter.fillRect(QRectF(a,b).normalized(), shade)
+            painter.restore()
+
             # Gridlines & ticks
-            xticks = _nice_ticks(sp.x_min, sp.x_max, 5)
+            xticks = (_nice_ticks(sp.x_min, sp.x_max, 5) if not (layout.get(sp.x_key) or {}).get('category_labels')
+                      else [float(i) for i in range(len(sp.x_categories))
+                            if sp.x_min <= i <= sp.x_max][::max(1, math.ceil((sp.x_max-sp.x_min)/8))])
             yticks = _nice_ticks(sp.y_min, sp.y_max, 5)
             painter.setPen(QPen(grid_color, 1, Qt.SolidLine))
             for xv in xticks:

@@ -116,3 +116,34 @@ contract/projection, Engineering Methods and References experiment basis,
 Test Cases and Troubleshooting impacts; no protected Google Docs edits.
 Independent client review, passing issue/backend-tests CI and maintainer
 merge approval are pending.
+
+## Synchronization with main after #116 (2026-12-21)
+
+The original #113 evidence above remains tied to its original revision. The
+maintainer requested updating PR #114, which was two commits behind main.
+Merged the verified latest Studio main `188e391b700c23338299565c2773b6193dfd16ed`
+(tree `690a9441d679a00e3acf729541cae5cc8c4936fe`, #116) into the existing
+PR head `3a1cceadfa6c4128e8758fc927b2197f48658caa` (tree
+`af20e01d2a87b4af3052ee30b4c186e3d094588f`). Clean three-way merge across the
+shared stored view, changelog, compatibility docs and baseline tests; no
+history rewrite. This retains the separate native lab tab and the merged
+RSVD/PBVD, water and surface density views, exact reference navigation and
+legacy review control. #118 remains a separate unmerged PR.
+
+Core remains pinned to merged #468 as above; editable Studio 1.2.0, PySide6
+Essentials 6.12.1, Python 3.12.16, pytest 9.2.0. No engineering behavior
+changed specifically for this sync. Combined verification on the merged
+source:
+- `PYTHONPATH=. QT_QPA_PLATFORM=offscreen pytest -q tests/test_fluid_lab.py
+  tests/test_fluid_special.py tests/test_fluid_qc.py` — **76 passed**, one
+  existing AnyIO warning (1.50 s).
+- Actual Core integration, `PYTHONPATH=<Core checkout>
+  QT_QPA_PLATFORM=offscreen python tests/fixtures/generate-fluid-lab-fixture.py
+  --studio-smoke` — verified/refused worker loads passed (0.348/0.258 s
+  synthetic spot checks). `tests/fixtures/generate-fluid-special-fixture.py
+  --studio-smoke` with the same environment passed (0.334 s). DB/store
+  unchanged; fixtures reproduced byte-for-byte. No engineering UAT.
+- `python -m compileall -q arsnt_studio` passed. Further affected-area
+  verification is recorded in the PR sync comment; final CI on the updated
+  head and independent review are required. No merge to protected main
+  or field/production acceptance was authorized.

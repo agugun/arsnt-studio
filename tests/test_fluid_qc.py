@@ -180,9 +180,9 @@ def test_native_combo_source_table_point_and_row_selection(qtbot):
     assert fd.row_key(view._figure['data'][-1]['customdata'][0]) == fd.row_key(view.rows_model.rows[2]['ref'])
     view._point_clicked('stored_fluid_row', {'curveNumber':0})  # background click
     assert view.source_table.selectionModel().selectedRows()[0].row() == 2
-    view.table_combo.setCurrentIndex(4)  # PVTW: table-only, not a faux chart
-    assert view._figure is None and view.rows_model.rowCount() == 1
-    assert 'Table-only' in view.canvas._empty_text
+    view.table_combo.setCurrentIndex(4)  # PVTW: actual reference rows only
+    assert view._figure is not None and view.rows_model.rowCount() == 2
+    assert view._figure['layout']['xaxis']['category_labels'] == ['1','2']
     view.outcomes.selectRow(0)
     assert 'rule_id' in view.outcome_detail.toPlainText()
 
