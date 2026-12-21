@@ -118,3 +118,17 @@ exact diagnostic and tied PVTO/source row anchors. Unknown, malformed or
 unavailable optional annotation evidence is explicit; valid stored
 observations remain. No pressure-dependent water curve, calculated density,
 engineering eligibility or approval changes. See [#115 handover](handover/issue-115.md).
+
+## Stored pressure and keyword readiness evidence (#117)
+
+The same Core #468 dataset v1 supplies the **Readiness evidence** tab from
+the selected fluid revision. The pressure inventory displays original
+stored pressure coordinates by PVTNUM and PVTO Rs branch, PVTG pressure
+levels, and distinct PVTW reference-pressure markers with row-level
+provenance and observed finite extrema. It never infers a continuous
+pressure domain. Keyword and stored-region findings show Core-reported
+presence, mapped region comparisons and applicability. Expected
+simulation pressure, extrapolation, active-cell PVTNUM assignments
+and export/run eligibility are explicitly not evaluated. Captured
+experiment coverage is a separate METRIC basis and not compared here.
+See [#117 handover](handover/issue-117.md).

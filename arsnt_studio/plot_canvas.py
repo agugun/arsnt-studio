@@ -277,7 +277,7 @@ class NativePlotCanvas(QWidget):
             y_rev = y_cfg.get('autorange') == 'reversed'
 
             x_cats: list[str] = list(x_cfg.get("category_labels") or [])
-            y_cats: list[str] = []
+            y_cats: list[str] = list(y_cfg.get("category_labels") or [])
             xs_all: list[float] = []
             ys_all: list[float] = []
 
@@ -531,7 +531,8 @@ class NativePlotCanvas(QWidget):
             xticks = (_nice_ticks(sp.x_min, sp.x_max, 5) if not (layout.get(sp.x_key) or {}).get('category_labels')
                       else [float(i) for i in range(len(sp.x_categories))
                             if sp.x_min <= i <= sp.x_max][::max(1, math.ceil((sp.x_max-sp.x_min)/8))])
-            yticks = _nice_ticks(sp.y_min, sp.y_max, 5)
+            yticks = (_nice_ticks(sp.y_min, sp.y_max, 5) if not (layout.get(sp.y_key) or {}).get('category_labels')
+                      else [float(i) for i in range(len(sp.y_categories)) if sp.y_min <= i <= sp.y_max])
             painter.setPen(QPen(grid_color, 1, Qt.SolidLine))
             for xv in xticks:
                 pt = self._data_to_px(sp, xv, sp.y_min)

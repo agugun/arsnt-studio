@@ -8,6 +8,8 @@
 
 - Add native RSVD/PBVD depth profiles and regional PVTW/DENSITY reference-property plots, with Core-reported limit/range guides, violation markers and exact linked evidence (#115)
 
+- Add native fluid readiness evidence: stored pressure observations and extents by region/branch, mapped keyword and stored-region findings with linked source navigation and explicit unsupported simulation checks (#117)
+
 - Document the Studio 1.2.0 installation and review workflow in the README. (#95)
 
 - Add a thumbnail gallery and browser player for all nine ARSNT 1.2.0 previews, including the SPE1 Remaster handoff. (#27)
