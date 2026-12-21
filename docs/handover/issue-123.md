@@ -50,3 +50,45 @@ tests incl. stale/unavailable data. Remove the fixture override after
 verified results; run relevant regression tests, then open draft PR
 Closes #123. Parent #100 remains open. No CI, independent review,
 workbench integration, full engineering UAT or release approval yet.
+
+## Integration after #122 merged
+
+ChatGPT, same feature branch; normal merge from Studio main
+`b7dcfcf9066bc60c8fe28b88013b5da457bf3226` after #122, with
+prototype head `52ce6759c6b6f2102d160e0ae1eb38ba3df4be14`.
+Core pin remains #476 (above). Installed versions unchanged.
+The **Endpoints and regions** tab now consumes the same workbench
+snapshot as Stored SCAL / ROCK. Original row links select the exact
+stored source; zoom, theme and invalidation are wired to the live
+workbench. Explicit Core notebook mobile-oil and Cr guides appear only
+for consistent applicable bounds, never as approval criteria. Array
+populations cover every geo-grid cell, not Flow active cells; no
+ROCKNUM-to-ROCK correspondence is inferred.
+
+Actual integrated Qt screenshots (synthetic FIELD fixture):
+
+![Mobile oil window and source evidence](../screens/rock-endpoints-synthetic.png)
+![SATNUM and ROCKNUM evidence](../screens/rock-regional-coverage-synthetic.png)
+![Reference compressibility and diagnostic guides](../screens/rock-regional-cr-synthetic.png)
+
+`PYTHONPATH=<absolute Core checkout> QT_QPA_PLATFORM=offscreen python
+tests/fixtures/generate-rock-regional-fixture.py --studio-smoke` passed
+actual Core CLI -> Qt workbench background read; exact SATNUM 2 and
+ROCK 2 navigation, revision invalidation, no engineering writes,
+database and registered bytes unchanged. The independent
+`generate-rock-qc-fixture.py --studio-smoke` command passed all four
+actual Core fixtures (SWOF METRIC, SWFN FIELD, mixed FIELD and empty
+METRIC).
+
+`PYTHONPATH=. QT_QPA_PLATFORM=offscreen pytest -q tests/test_rock_regional.py
+tests/test_rock_qc.py tests/test_fluid_qc.py tests/test_fluid_lab.py
+tests/test_fluid_readiness.py tests/test_fluid_lab_pressure.py
+tests/test_fluid_special.py` — 119 passed, one existing AnyIO warning;
+final regional rerun 16 passed after table-label adjustment. Compileall
+and diff check passed. Full suite and affected regression suite started;
+record final outcomes on the PR. No field study, SCAL laboratory or
+advanced keyword verification, expected pressure-domain multipliers,
+active-grid assignment, engineering acceptance or independent review.
+Next: CI, different-client review of exact PR head, and engineering
+UAT; parent #100 remains open. Docs impact: Studio User Guide QA/QC
+workbench; guide changes require maintainer approval.

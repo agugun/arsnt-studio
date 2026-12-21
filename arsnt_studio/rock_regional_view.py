@@ -74,7 +74,7 @@ class RegionalRockView(QWidget):
 
         endpoints=QWidget();el=QVBoxLayout(endpoints)
         el.addWidget(_label('Core-derived notebook endpoints, not stored table rows or acceptance criteria. '
-                            'Missing observations are not filled. Pink: selected SATNUM; coincident points remain in the table.'))
+                            'Missing observations are not filled. Dashed guide: Core notebook diagnostic, not acceptance. Pink: selected SATNUM.'))
         self.group=QComboBox();self.group.addItems(rd.GROUPS)
         el.addWidget(self.group)
         self.endpoint_canvas=NativePlotCanvas(self)
@@ -163,7 +163,7 @@ class RegionalRockView(QWidget):
             [(r['keyword'],r['source'],r['array']['state'],r['array']['reason'],
               ', '.join(f"{v['value']['value']}: {v['cells']}" for v in r['distinct_values'])
               if r['distinct_values'] is not None else 'Not supplied') for r in p['regions']])
-        self.cover_model.replace(['Keyword family','Predicate','State','Reason','Core expected max SATNUM','Stored tables','Missing tables','Above max'],
+        self.cover_model.replace(['Keyword family','Predicate','State','Reason','Max SATNUM (Core)','Stored tables','Missing tables','Above max'],
             [(o['scope']['table'],o['rule_id'].split('.')[-2],rd.state(o),o['reason'],
               o['evidence'].get('max_satnum'),o['evidence'].get('tables'),o['evidence'].get('missing_tables'),
               o['evidence'].get('tables_above_max_satnum')) for o in p['coverage']])
@@ -186,13 +186,14 @@ class RegionalRockView(QWidget):
         self._updating=True
         self.ep_refs.clear();self.ep_refs.setEnabled(False);self.ep_inspect.setEnabled(False);self.ep_detail.clear()
         self.ep_model.replace(['SATNUM','Derived basis',*[f'{rd.LABELS[k]} ({rd.unit(group,p["system"])})' for k in keys],
-                               'Mobile oil state','Reason'],
+                               'Mobile oil state','Core guide','Reason'],
             [(r['satnum'],r['record']['basis'] if r['record'] else 'No derived record',
               *[(r['record'] or {}).get('values',{}).get(k) for k in keys],
-              rd.state(next((o for o in r['diagnostics'] if o['rule_id']=='rock.notebook.scal.mobile_oil_window'),None)),
-              next((o['reason'] for o in r['diagnostics'] if o['rule_id']=='rock.notebook.scal.mobile_oil_window'),'No recorded diagnostic'))
+              rd.state(rd.mobile_outcome(r)),rd.mobile_guide(r),
+              (rd.mobile_outcome(r) or {}).get('reason','No recorded diagnostic'))
              for r in p['endpoints']])
-        for i,width in enumerate((80,260,125,125,125,115,130)):
+        widths=(80,230,*([125]*len(keys)),115,100,130)
+        for i,width in enumerate(widths):
             self.ep_table.setColumnWidth(i,width)
         self._updating=False
         self._draw_endpoint()
@@ -208,7 +209,7 @@ class RegionalRockView(QWidget):
         self.ep_refs.clear();i=selected_index(self.ep_table)
         row=self._projection['endpoints'][i] if i is not None else None
         show_json(self.ep_detail,row)
-        for ref in (row['record']['source_rows'] if row and row['record'] else []):
+        for ref in (row['source_rows'] if row else []):
             self.ep_refs.addItem(ref['table'].upper()+' · '+', '.join(f"{k['column']}={k['value']}" for k in ref['key']),ref)
         self.ep_refs.setEnabled(bool(self.ep_refs.count()));self.ep_inspect.setEnabled(bool(self.ep_refs.count()))
         self._draw_endpoint(True)
@@ -224,7 +225,7 @@ class RegionalRockView(QWidget):
     def _point_ref(figure,point):
         c,p=point.get('curveNumber'),point.get('pointNumber')
         if type(c) is not int or type(p) is not int or not 0<=c<len(figure['data']):return None
-        refs=figure['data'][c]['customdata']
+        refs=figure['data'][c].get('customdata',[])
         return refs[p] if 0<=p<len(refs) else None
 
     def _region_selected(self,*_):

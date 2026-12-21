@@ -151,3 +151,39 @@ unit conversion, inferred PVTNUM correspondence, or approval gate.
 Refused, unavailable, mismatched and malformed lab evidence clears only
 lab views; the stored snapshot remains available. See
 [#119 handover](handover/issue-119.md).
+
+
+## Native stored rock QA/QC (#121)
+
+When a res revision is selected in the existing QC workbench, **Load rock
+QA/QC** checks Core's declared `res qc-data` command and
+`arsnt.rock_qc_dataset` v1 (Core #476) on a background worker. Unsupported
+Core or refusal is shown explicitly; **Load QC & Visualization** retains
+its existing review path. SWOF, SGOF, SWFN, SGFN and SOF3 are plotted as
+stored populations, by SATNUM, without switching families or calculating
+interpolated tables. Pcow = Po − Pw; Pcog = Pg − Po; pressure differences
+are labelled bar or psi, not psia. Negative finite Pc remains visible.
+ROCK reference pressure/compressibility is a source table only. Invalid
+coordinates/identities stay inspectable but are not plotted. Core
+predicate outcomes (including null table/model and region scopes), exact
+source refs, region array state/reason and scope gaps remain separate
+from engineering acceptance. No schema change, new report requirement
+or Studio engineering write. See [#121 handover](handover/issue-121.md).
+
+## SCAL endpoint and regional evidence (#123)
+
+The same loaded and validated rock dataset v1 supplies **Endpoints and
+regions**. Core-derived endpoint markers are grouped by SATNUM, family
+and property units; missing data stay missing. Mobile-oil and ROCK
+compressibility guides appear only when original Core diagnostics provide
+consistent applicable limits. They are notebook diagnostic evidence,
+not new policy or acceptance thresholds. SATNUM / ROCKNUM array
+populations describe every geo-grid cell, not simulator active cells.
+Stored ROCK reference pressure and compressibility are under their
+original ROCK region identifiers; no rule tying them to ROCKNUM is
+inferred. Original source references navigate to the stored row.
+Invalid regional evidence clears the regional view without replacing
+the stored tables; project/revision changes invalidate both. No
+calculated pressure multipliers, laboratory SCAL, active-cell coverage,
+new command, schema change or engineering write. See
+[#123 handover](handover/issue-123.md).

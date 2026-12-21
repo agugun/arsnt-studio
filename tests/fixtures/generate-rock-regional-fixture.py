@@ -3,6 +3,8 @@ from contextlib import closing
 import gzip
 import hashlib
 import json
+import os
+import time
 from pathlib import Path
 import subprocess
 import sys
@@ -42,6 +44,36 @@ def main():
         payload=json.dumps(json.loads(result.stdout),ensure_ascii=True,separators=(',',':'),allow_nan=False)
         assert str(p) not in payload
         (Path(__file__).parent/'rock-regional-v1-field.json.gz').write_bytes(gzip.compress(payload.encode(),mtime=0))
+        if '--studio-smoke' in sys.argv:
+            from PySide6.QtWidgets import QApplication
+            from arsnt_studio.backend import Connection
+            from arsnt_studio.workbench import NativeQCWorkbench
+            app=QApplication.instance() or QApplication([])
+            launcher=p/'arsnt'
+            launcher.write_text(f'#!{sys.executable}\nfrom arsnt.cli import main\nmain()\n')
+            launcher.chmod(0o755)
+            old=os.environ['PATH'];os.environ['PATH']=str(p)+os.pathsep+old
+            try:
+                w=NativeQCWorkbench()
+                w.set_model_versions([{'kind':'res','model_name':'Synthetic endpoints','version_id':vid,'version':1,'status':'draft'}])
+                w.set_active(True);w.open_stored_rock(Connection.load(config),vid)
+                v=w.stored_rock;start=time.monotonic()
+                while v.loading and time.monotonic()-start<30:
+                    app.processEvents();time.sleep(.01)
+                assert not v.loading and v._dataset is not None, v.message.text()
+                r=v.regional_view
+                assert r._projection is not None, r.context.text()
+                v.tabs.setCurrentWidget(r);r.ep_table.selectRow(1);r.ep_inspect.click()
+                idx=v.source_table.selectionModel().selectedRows()[0].row()
+                assert v.rows_model.rows[idx]['values']['satnum']['number']==2
+                v.tabs.setCurrentWidget(r);r.pages.setCurrentIndex(2);r.rock_table.selectRow(1);r.rock_inspect.click()
+                idx=v.source_table.selectionModel().selectedRows()[0].row()
+                assert v.rows_model.rows[idx]['values']['region']['number']==2
+                assert not w.approve_btn.isEnabled() and not w.server.is_running
+                w.stop_workbench();w.close()
+                assert r._projection is None
+                print('Actual Core→Studio workbench regional navigation and invalidation verified')
+            finally:os.environ['PATH']=old
         assert before==digest()
         print('Core CLI synthetic two-SATNUM, ROCKNUM verified, ROCK diagnostic fixture; DB/files unchanged')
 

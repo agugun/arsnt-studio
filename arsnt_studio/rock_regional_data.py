@@ -3,6 +3,7 @@ from . import fluid_data as fd
 
 GROUPS = {
     'Oil-water endpoints': ('swc','sorw','mobile_oil'),
+    'Mobile oil window': ('mobile_oil',),
     'Gas endpoints': ('sgc','sg_max','sorg'),
     'Endpoint relative permeability': ('krw_at_sorw','kro_swof','kro_sgof'),
     'Capillary pressure endpoints': ('pc_max','pc_at_max_sw'),
@@ -44,6 +45,33 @@ def state(outcome):
     return outcome['result'].replace('_',' ')
 
 
+def source_refs(value):
+    stack=[value]
+    while stack:
+        v=stack.pop()
+        if isinstance(v,dict):
+            if isinstance(v.get('table'),str) and v['table'] in SAT and isinstance(v.get('key'),list):
+                yield v
+            else:
+                stack.extend(reversed(list(v.values())))
+        elif isinstance(v,list):
+            stack.extend(reversed(v))
+
+
+def mobile_outcome(row):
+    return next((o for o in row['diagnostics'] if o['rule_id']=='rock.notebook.scal.mobile_oil_window'),None)
+
+
+def mobile_guide(row):
+    value=(mobile_outcome(row) or {}).get('evidence',{}).get('constant')
+    return value if fd._finite(value) else None
+
+
+def guide(name,value,count,color='#8993A1'):
+    return {'type':'scatter','mode':'lines','name':name,
+            'x':[-.5,count-.5],'y':[value,value],'line':{'color':color,'dash':'dash'}}
+
+
 def projection(data):
     """Validate optional evidence; parent source plots survive a refusal."""
     try:
@@ -76,8 +104,20 @@ def projection(data):
                         and typed_id(anchors[key]['values']['satnum'])==n,'endpoint source identity')
                 seen.add(key)
             records[n]=ep
-        endpoint_rows=[{'satnum':n,'record':records.get(n),'diagnostics':scoped.get(n,[])}
-                       for n in sorted(identities)]
+        endpoint_rows=[]
+        for n in sorted(identities):
+            ep=records.get(n)
+            diagnostics=scoped.get(n,[])
+            refs={}
+            for ref in (ep['source_rows'] if ep else []):
+                refs[fd.row_key(ref)]=ref
+            for o in diagnostics:
+                for ref in source_refs(o['evidence']):
+                    key=fd.row_key(ref)
+                    require(key in anchors and typed_id(anchors[key]['values']['satnum'])==n,
+                            'endpoint diagnostic source identity')
+                    refs.setdefault(key,ref)
+            endpoint_rows.append({'satnum':n,'record':ep,'diagnostics':diagnostics,'source_rows':list(refs.values())})
         region_rows=[]
         for src in data['region_sources']:
             require(src['keyword'] in ('SATNUM','ROCKNUM') and src['source'] in ('absent','file','constant'),'region source')
@@ -139,6 +179,11 @@ def endpoint_figure(rows, group, system, selected=None):
                            'x':[x for x,y in points],'y':[y for x,y in points],
                            'customdata':[selected]*len(points),'meta':{'role':'rock_endpoint'},
                            'marker':{'color':'#E33C8D','size':12,'symbol':'diamond'},'showlegend':False})
+    if group=='Mobile oil window':
+        finite_rows=[r for r in rows if r['record'] and r['record']['values']['mobile_oil'] is not None]
+        guides={mobile_guide(r) for r in finite_rows}
+        if len(guides)==1 and None not in guides:
+            traces.append(guide('Core notebook mobile-oil guide',next(iter(guides)),len(rows)))
     return {'data':traces,'layout':{'title':{'text':'Core-derived '+group.lower()},
             'xaxis':{'title':{'text':'SATNUM'},'category_labels':[str(r['satnum']) for r in rows],
                      'range':[-.5,len(rows)-.5]},
@@ -162,6 +207,15 @@ def rock_figure(rows, property_name, system, selected=None):
             traces.append({'type':'scatter','mode':'markers','name':'Selected row','x':[i],'y':[v],
                            'customdata':[i],'meta':{'role':'rock_reference'},
                            'marker':{'color':'#E33C8D','size':12,'symbol':'diamond'},'showlegend':False})
+    if key=='cr':
+        bounds=set()
+        for i,_ in points:
+            evidence=(rows[i]['outcome'] or {}).get('evidence',{})
+            lo,hi=evidence.get('low'),evidence.get('high')
+            bounds.add((lo,hi) if fd._finite(lo) and fd._finite(hi) and evidence.get('unit')==u else None)
+        if len(bounds)==1 and None not in bounds:
+            lo,hi=next(iter(bounds))
+            traces.extend([guide('Core notebook low guide',lo,len(rows)),guide('Core notebook high guide',hi,len(rows),'#D97706')])
     return {'data':traces,'layout':{'title':{'text':f'{name} ({u}) by stored ROCK region'},
             'xaxis':{'title':{'text':'ROCK region (not verified assignment)'},'category_labels':
                      [fd.cell_text(r['source']['values']['region']) for r in rows],'range':[-.5,len(rows)-.5]},

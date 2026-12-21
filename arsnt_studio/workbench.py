@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from .plot_canvas import NativePlotCanvas
 from .fluid_view import FluidStoredView
+from .rock_view import RockStoredView
 from .backend import Connection
 from .review_client import ReviewClient, ReviewClientError
 from .theme import make_icon, status_colors
@@ -315,6 +316,7 @@ class NativeQCWorkbench(QWidget):
     """Fully native desktop QC visualization, review, and human approval panel."""
 
     open_requested = Signal(str, int, str)   # kind, version_id, label
+    stored_rock_requested = Signal(int)
     stored_fluid_requested = Signal(int)     # exact selected fluid revision, read only
     resinsight_requested = Signal(str, int)  # kind, version_id
     status_message = Signal(str)
@@ -395,9 +397,12 @@ class NativeQCWorkbench(QWidget):
         self.stored_fluid_btn.setToolTip('Read native stored PVT and captured lab evidence without starting a review session')
         self.stored_fluid_btn.clicked.connect(self._emit_stored_fluid)
         top.addWidget(self.stored_fluid_btn)
+        self.stored_rock_btn = QPushButton("Load rock QA/QC")
+        self.stored_rock_btn.clicked.connect(self._emit_stored_rock)
+        top.addWidget(self.stored_rock_btn)
         self.reset_zoom_btn = QPushButton('Reset zoom')
         self.reset_zoom_btn.clicked.connect(
-            lambda: self.stored_fluid.reset_zoom() if self._stored_visible else self.canvas.reset_view())
+            lambda: self._active_stored().reset_zoom() if self._stored_visible else self.canvas.reset_view())
         top.addWidget(self.reset_zoom_btn)
 
         self.stop_btn = QPushButton('Disconnect')
@@ -644,6 +649,9 @@ class NativeQCWorkbench(QWidget):
         self.stored_fluid = FluidStoredView(self)
         self.stored_fluid.changed.connect(self._update_buttons)
         self.session_stack.addWidget(self.stored_fluid)
+        self.stored_rock = RockStoredView(self)
+        self.stored_rock.changed.connect(self._update_buttons)
+        self.session_stack.addWidget(self.stored_rock)
         root.addWidget(self.session_stack, 1)
         self.review_scroll.setWidget(content)
         outer.addWidget(self.review_scroll, 1)
@@ -657,6 +665,7 @@ class NativeQCWorkbench(QWidget):
         self._theme = 'dark' if theme == 'dark' else 'light'
         self.canvas.set_theme(self._theme)
         self.stored_fluid.set_theme(self._theme)
+        self.stored_rock.set_theme(self._theme)
         if self._meta is not None:
             self._render_findings(self._meta.get('findings') or [])
 
@@ -671,7 +680,7 @@ class NativeQCWorkbench(QWidget):
         """Study, model, version, status, QC and comment counts of the version under review (#32)."""
         if self._stored_visible:
             self.context_label.setText((f'Study {self._study} · ' if self._study else '') +
-                                       'Stored fluid QA/QC · read-only inspection')
+                                       ('Stored rock QA/QC' if self._active_stored() is self.stored_rock else 'Stored fluid QA/QC') + ' · read-only inspection')
             return
         meta = self._meta
         if meta is None:
@@ -711,8 +720,8 @@ class NativeQCWorkbench(QWidget):
 
     def set_active(self, active: bool):
         self._active = active
-        if not active and self._stored_visible and self.stored_fluid.target is not None:
-            self.stored_fluid.invalidate('Workspace is not current. Refresh the study, then load fluid QA/QC.')
+        if not active and self._stored_visible and self._active_stored().target is not None:
+            self._active_stored().invalidate('Workspace is not current. Refresh the study, then load QA/QC.')
         self._update_buttons()
         self._update_decision_buttons()
 
@@ -749,11 +758,13 @@ class NativeQCWorkbench(QWidget):
     def _on_model_selected(self, *_):
         row = self.selected_model_version()
         if self._stored_visible:
-            target = self.stored_fluid.target
-            if row is None or row['kind'] != 'fluid':
+            view = self._active_stored()
+            target = view.target
+            kind = 'res' if view is self.stored_rock else 'fluid'
+            if row is None or row['kind'] != kind:
                 self._leave_stored_view()
             elif target is not None and target[1] != row['version_id']:
-                self.stored_fluid.invalidate('Selection changed. Load fluid QA/QC for the selected revision.')
+                view.invalidate('Selection changed. Load QA/QC for the selected revision.')
         self._update_buttons()
 
     def _emit_stored_fluid(self):
@@ -761,20 +772,39 @@ class NativeQCWorkbench(QWidget):
         if self._active and row is not None and row['kind'] == 'fluid':
             self.stored_fluid_requested.emit(row['version_id'])
 
+    def _active_stored(self):
+        return self.session_stack.currentWidget()
+
+    def _emit_stored_rock(self):
+        row = self.selected_model_version()
+        if self._active and row is not None and row['kind'] == 'res':
+            self.stored_rock_requested.emit(row['version_id'])
+
+    def open_stored_rock(self, connection: Connection, version_id: int):
+        row = self.selected_model_version()
+        if not self._active or row is None or row['kind'] != 'res' or row['version_id'] != version_id:
+            return
+        self._open_stored(self.stored_rock, connection, version_id)
+
     def open_stored_fluid(self, connection: Connection, version_id: int):
         row = self.selected_model_version()
         if not self._active or row is None or row['kind'] != 'fluid' or row['version_id'] != version_id:
             return
+        self._open_stored(self.stored_fluid, connection, version_id)
+
+    def _open_stored(self, view, connection, version_id):
+        if self._stored_visible:
+            self._leave_stored_view()
         # This is a separate read-only inspection: never keep another revision's
         # review session or decision controls visible alongside it.
         self.server.stop()
         self._reset_session_view()
         self._stored_visible = True
-        self.session_stack.setCurrentWidget(self.stored_fluid)
+        self.session_stack.setCurrentWidget(view)
         self.decision_bar.hide()
         self.status_label.hide()
         self._show_context()
-        self.stored_fluid.load(connection, version_id)
+        view.load(connection, version_id)
         self._update_buttons()
         self._update_decision_buttons()
 
@@ -782,18 +812,18 @@ class NativeQCWorkbench(QWidget):
         if not self._stored_visible:
             return
         self._stored_visible = False
-        self.stored_fluid.invalidate()
+        self._active_stored().invalidate()
         self.session_stack.setCurrentIndex(0)
         self.decision_bar.show()
         self.status_label.show()
         self.status_label.setText('Select a model version and click "Load QC & Visualization" for review, '
-                                  'or "Load stored PVT" for fluid source plots and tables.')
+                                  'or load native fluid or rock QA/QC.')
         self._show_context()
 
     def _refresh_visible(self):
         if self._stored_visible:
             if self._active:
-                self.stored_fluid.refresh()
+                self._active_stored().refresh()
         else:
             self.reload_session()
 
@@ -1455,12 +1485,16 @@ class NativeQCWorkbench(QWidget):
         self.open_btn.setEnabled(self._active and has_model)
         self.stored_fluid_btn.setEnabled(self._active and has_model and row['kind'] == 'fluid'
                                          and not (self._stored_visible and self.stored_fluid.loading))
+        self.stored_rock_btn.setEnabled(self._active and has_model and row['kind'] == 'res'
+                                        and not (self._stored_visible and self.stored_rock.loading))
+        self.stored_fluid_btn.setVisible(not has_model or row['kind'] != 'res')
+        self.stored_rock_btn.setVisible(has_model and row['kind'] == 'res')
         self.resinsight_btn.setEnabled(self._active and self._resinsight_target() is not None)
         self.ask_ai_btn.setEnabled(self._active and connected)
         if self._stored_visible:
-            self.refresh_btn.setEnabled(self._active and self.stored_fluid.target is not None and
-                                        not self.stored_fluid.loading)
-            self.reset_zoom_btn.setEnabled(self.stored_fluid.target is not None and not self.stored_fluid.loading)
+            self.refresh_btn.setEnabled(self._active and self._active_stored().target is not None and
+                                        not self._active_stored().loading)
+            self.reset_zoom_btn.setEnabled(self._active_stored().target is not None and not self._active_stored().loading)
         else:
             self.refresh_btn.setEnabled(connected)
             self.reset_zoom_btn.setEnabled(connected and self.viz_stack.currentWidget() is self.canvas)

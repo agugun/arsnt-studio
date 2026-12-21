@@ -1,7 +1,6 @@
 """Actual Core #476 endpoint and region presentation fixtures."""
 import gzip
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -9,11 +8,10 @@ from arsnt_studio import rock_regional_data as rd, fluid_data as fd
 from arsnt_studio.rock_regional_view import RegionalRockView
 
 FIX=Path(__file__).parent/'fixtures'
-BASE=Path(os.environ.get('ARSNT_STUDIO_ROCK_FIXTURES',FIX))
 
 
 def data(name='regional'):
-    path=FIX/'rock-regional-v1-field.json.gz' if name=='regional' else BASE/f'rock-qc-v1-{name}.json.gz'
+    path=FIX/'rock-regional-v1-field.json.gz' if name=='regional' else FIX/f'rock-qc-v1-{name}.json.gz'
     with gzip.open(path,'rt') as f:return json.load(f)
 
 
@@ -92,3 +90,56 @@ def test_native_links_and_stale_clear(qtbot,monkeypatch):
     v.clear();assert v._endpoint_figure is None and v._rock_figure is None and not v.ep_inspect.isEnabled()
     malformed=data();malformed['derived_end_points'][0]['values']['swc']='bad';v.set_dataset(malformed)
     assert 'Stored source view remains available' in v.context.text()
+
+
+def test_integrated_rock_view_source_navigation_and_invalidation(qtbot, monkeypatch):
+    from arsnt_studio import rock_data
+    from arsnt_studio.rock_view import RockStoredView
+    v=RockStoredView();qtbot.addWidget(v);v.show()
+    snapshot=rock_data.parse_dataset(json.dumps(data()),0,1)
+    v._show(snapshot)
+    r=v.regional_view
+    v.tabs.setCurrentWidget(r)
+    r.ep_table.selectRow(1)
+    ref=r.ep_refs.currentData()
+    r.ep_inspect.click()
+    assert v.tabs.currentIndex()==0 and v.table_combo.currentData()==ref['table']
+    i=v.source_table.selectionModel().selectedRows()[0].row()
+    assert fd.row_key(v.rows_model.rows[i]['ref'])==fd.row_key(ref)
+    v.tabs.setCurrentWidget(r);r.pages.setCurrentIndex(2)
+    r.rock_table.selectRow(1);r.rock_inspect.click()
+    assert v.table_combo.currentData()=='rock'
+    i=v.source_table.selectionModel().selectedRows()[0].row()
+    assert v.rows_model.rows[i]['values']['region']['number']==2
+    v.tabs.setCurrentWidget(r)
+    calls=[];monkeypatch.setattr(r.rock_canvas,'reset_view',lambda:calls.append('regional'))
+    v.reset_zoom();assert calls==['regional']
+    v.set_theme('dark');assert r.rock_canvas._theme=='dark'
+    v.invalidate()
+    assert r._projection is None and v._dataset is None and not r.rock_inspect.isEnabled()
+    v._finished(v._generation-1,snapshot,'')
+    assert r._projection is None
+
+
+def test_malformed_optional_endpoint_only_clears_regional_view(qtbot):
+    from arsnt_studio.rock_view import RockStoredView
+    v=RockStoredView();qtbot.addWidget(v)
+    snapshot=data()
+    snapshot['derived_end_points'][0]['values']['swc']='invalid'
+    v._show(snapshot)
+    assert v._figure and v.rows_model.rowCount()>0
+    assert v.regional_view._projection is None
+    assert 'Stored source view remains available' in v.regional_view.context.text()
+
+
+def test_notebook_guides_are_core_evidence_and_invalid_group_has_source_links(qtbot):
+    p=rd.projection(data())
+    f=rd.endpoint_figure(p['endpoints'],'Mobile oil window','FIELD')
+    assert f['data'][-1]['name']=='Core notebook mobile-oil guide'
+    assert f['data'][-1]['y']==[.2,.2]
+    f=rd.rock_figure(p['rock'],'cr','FIELD')
+    assert f['data'][-1]['y']==[7e-5,7e-5]
+    assert all('customdata' not in trace for trace in f['data'][-2:])
+    v=RegionalRockView();qtbot.addWidget(v);v.set_dataset(data('first'))
+    v.ep_table.selectRow(1)
+    assert v.ep_inspect.isEnabled() and v.ep_refs.currentData()['key'][1]['value']=='2'
