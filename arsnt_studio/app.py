@@ -562,6 +562,7 @@ class Studio(QMainWindow):
         # 8: Native Desktop QC, Visualization & Approval Workbench
         self.workbench_page = NativeQCWorkbench(self)
         self.workbench_page.open_requested.connect(self.launch_embedded_workbench)
+        self.workbench_page.stored_fluid_requested.connect(self.launch_stored_fluid)
         self.workbench_page.resinsight_requested.connect(
             lambda _kind, vid: self.open_in_resinsight(geo_version_id=vid, label=f'geo static view (ID {vid})')
         )
@@ -2827,6 +2828,11 @@ class Studio(QMainWindow):
         label = f"{pending['kind']} {pending['name']} v{pending['version']}"
         self.workbench_page.select_model_version(pending['kind'], pending['core_id'])
         self.launch_embedded_workbench(pending['kind'], pending['core_id'], label)
+
+    def launch_stored_fluid(self, version_id: int):
+        if not self.board_fresh or self.reader is None or self.connection is None or self.process is not None:
+            return
+        self.workbench_page.open_stored_fluid(self.connection, version_id)
 
     def launch_embedded_workbench(self, kind: str, version_id: int, label: str):
         if not self.board_fresh or self.reader is None or self.connection is None:

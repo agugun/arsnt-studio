@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Load stored fluid QA/QC directly from Core’s declared versioned read-only dataset in the QC workspace: native PVT curves with region/branch filters, exact linked source rows and diagnostic references, explicit unavailable evidence, background reads and older-Core fallback; existing review and approval unchanged (#111)
+
 - Document the Studio 1.2.0 installation and review workflow in the README. (#95)
 
 - Add a thumbnail gallery and browser player for all nine ARSNT 1.2.0 previews, including the SPE1 Remaster handoff. (#27)

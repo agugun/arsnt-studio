@@ -18,6 +18,29 @@ covered Ubuntu Wayland, SPE1 and Norne viewer launches, and same-name Study and 
 These results apply to the revisions above. Follow [release verification](https://github.com/agugun/arsnt/issues/323)
 for candidate packages and authenticated clients.
 
+## Stored fluid QA/QC development slice (#111)
+
+The **Load stored PVT** action in QC & Visualization is optional. It uses the
+existing Core contract revision 1 and database schema 25; additionally, Core
+must declare `fluid qc-data <version_id> --json` and
+`dataset_schema: {"name": "arsnt.fluid_qc_dataset", "version": 1}`.
+The first supported Core implementation is
+[agugun/arsnt#468](https://github.com/agugun/arsnt/pull/468), merged at
+`144e71e6bed867c6484d24db6e46546e78a38022`.
+Studio does not require this command for any existing review view. An absent
+command or unsupported response displays a recovery message instead of an
+empty successful dataset; the existing Load QC & Visualization action remains
+available. The stored view never runs an HTML report or starts the review server.
+
+For supported data, Studio uses the exact configured workspace and selected
+revision, preserving the stored units, exact row keys and Core outcomes.
+PVTO/PVDO/PVDG pressure curves, fixed-pressure PVTG curves versus Rv and
+stored saturated markers are inspectable with a shared plot/source table.
+Other tables are visible as source rows; specialized depth, plausibility and lab
+views follow. The view is diagnostic only: no acceptance, run persistence
+or dependency freshness calculation is introduced. See
+[the #111 handover](handover/issue-111.md) for tested pairs and explicit limits.
+
 ## Distribution after Studio #88
 
 Python source distribution and pure-Python wheel, which depends on PySide6-Essentials (QtCore, QtGui and QtWidgets). On Ubuntu 24.04 or newer, also the `arsnt-studio` apt package, which Studio's own release publishes in Studio's signed apt repository, signed with ARSNT's key (`tools/build-deb.sh`, `tools/make-apt-repo.sh`, `.github/workflows/release.yml`). It holds Studio, its own Python and PySide6-Essentials in `/opt/arsnt-studio`, and depends on `arsnt` (any version: Studio's contract check decides) and on Ubuntu's Qt system libraries. Studio's releases are independent of Core's.

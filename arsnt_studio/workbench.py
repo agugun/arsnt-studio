@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
 )
 
 from .plot_canvas import NativePlotCanvas
+from .fluid_view import FluidStoredView
+from .backend import Connection
 from .review_client import ReviewClient, ReviewClientError
 from .theme import make_icon, status_colors
 
@@ -313,6 +315,7 @@ class NativeQCWorkbench(QWidget):
     """Fully native desktop QC visualization, review, and human approval panel."""
 
     open_requested = Signal(str, int, str)   # kind, version_id, label
+    stored_fluid_requested = Signal(int)     # exact selected fluid revision, read only
     resinsight_requested = Signal(str, int)  # kind, version_id
     status_message = Signal(str)
     decision_recorded = Signal()             # emitted after Core approves/rejects or posts comment
@@ -322,6 +325,7 @@ class NativeQCWorkbench(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._theme = 'light'
+        self._stored_visible = False
         self._active = False
         self._model_versions: list[dict] = []
         self._client: ReviewClient | None = None
@@ -370,7 +374,7 @@ class NativeQCWorkbench(QWidget):
         top.addWidget(QLabel('Model version:'))
         self.model_combo = QComboBox()
         self.model_combo.setMinimumWidth(150)
-        self.model_combo.currentIndexChanged.connect(self._update_buttons)
+        self.model_combo.currentIndexChanged.connect(self._on_model_selected)
         top.addWidget(self.model_combo)
 
         self.open_btn = QPushButton('Load QC && Visualization')
@@ -380,15 +384,20 @@ class NativeQCWorkbench(QWidget):
 
         self.refresh_btn = QPushButton('Refresh')
         self.refresh_btn.setIcon(make_icon('refresh'))
-        self.refresh_btn.clicked.connect(self.reload_session)
+        self.refresh_btn.clicked.connect(self._refresh_visible)
         top.addWidget(self.refresh_btn)
 
         top.addStretch()
         root.addLayout(top)
         top = QHBoxLayout()                 # a second row: the page fits a narrow window (#32)
         top.setSpacing(6)
+        self.stored_fluid_btn = QPushButton('Load stored PVT')
+        self.stored_fluid_btn.setToolTip('Read native fluid source plots and tables without starting a review session')
+        self.stored_fluid_btn.clicked.connect(self._emit_stored_fluid)
+        top.addWidget(self.stored_fluid_btn)
         self.reset_zoom_btn = QPushButton('Reset zoom')
-        self.reset_zoom_btn.clicked.connect(lambda: self.canvas.reset_view())
+        self.reset_zoom_btn.clicked.connect(
+            lambda: (self.stored_fluid.canvas if self._stored_visible else self.canvas).reset_view())
         top.addWidget(self.reset_zoom_btn)
 
         self.stop_btn = QPushButton('Disconnect')
@@ -630,7 +639,12 @@ class NativeQCWorkbench(QWidget):
         main_split.addWidget(right_pane)
         main_split.setSizes([860, 380])
         main_split.setChildrenCollapsible(False)
-        root.addWidget(main_split, 1)
+        self.session_stack = QStackedWidget()
+        self.session_stack.addWidget(main_split)
+        self.stored_fluid = FluidStoredView(self)
+        self.stored_fluid.changed.connect(self._update_buttons)
+        self.session_stack.addWidget(self.stored_fluid)
+        root.addWidget(self.session_stack, 1)
         self.review_scroll.setWidget(content)
         outer.addWidget(self.review_scroll, 1)
         outer.addWidget(approval_group)
@@ -642,15 +656,23 @@ class NativeQCWorkbench(QWidget):
     def set_theme(self, theme: str):
         self._theme = 'dark' if theme == 'dark' else 'light'
         self.canvas.set_theme(self._theme)
+        self.stored_fluid.set_theme(self._theme)
         if self._meta is not None:
             self._render_findings(self._meta.get('findings') or [])
 
     def set_study(self, name: str):
-        self._study = name or ''
+        name = name or ''
+        if self._study != name and self._stored_visible:
+            self._leave_stored_view()
+        self._study = name
         self._show_context()
 
     def _show_context(self):
         """Study, model, version, status, QC and comment counts of the version under review (#32)."""
+        if self._stored_visible:
+            self.context_label.setText((f'Study {self._study} · ' if self._study else '') +
+                                       'Stored fluid QA/QC · read-only inspection')
+            return
         meta = self._meta
         if meta is None:
             self.context_label.setText(f'Study {self._study} · no model version loaded.' if self._study
@@ -689,6 +711,8 @@ class NativeQCWorkbench(QWidget):
 
     def set_active(self, active: bool):
         self._active = active
+        if not active and self._stored_visible and self.stored_fluid.target is not None:
+            self.stored_fluid.invalidate('Workspace is not current. Refresh the study, then load stored PVT.')
         self._update_buttons()
         self._update_decision_buttons()
 
@@ -707,7 +731,7 @@ class NativeQCWorkbench(QWidget):
                     self.model_combo.setCurrentIndex(idx)
                     break
         self.model_combo.blockSignals(False)
-        self._update_buttons()
+        self._on_model_selected()
 
     def selected_model_version(self) -> dict | None:
         idx = self.model_combo.currentIndex()
@@ -721,6 +745,57 @@ class NativeQCWorkbench(QWidget):
                 self.model_combo.setCurrentIndex(idx)
                 return True
         return False
+
+    def _on_model_selected(self, *_):
+        row = self.selected_model_version()
+        if self._stored_visible:
+            target = self.stored_fluid.target
+            if row is None or row['kind'] != 'fluid':
+                self._leave_stored_view()
+            elif target is not None and target[1] != row['version_id']:
+                self.stored_fluid.invalidate('Selection changed. Load stored PVT for the selected revision.')
+        self._update_buttons()
+
+    def _emit_stored_fluid(self):
+        row = self.selected_model_version()
+        if self._active and row is not None and row['kind'] == 'fluid':
+            self.stored_fluid_requested.emit(row['version_id'])
+
+    def open_stored_fluid(self, connection: Connection, version_id: int):
+        row = self.selected_model_version()
+        if not self._active or row is None or row['kind'] != 'fluid' or row['version_id'] != version_id:
+            return
+        # This is a separate read-only inspection: never keep another revision's
+        # review session or decision controls visible alongside it.
+        self.server.stop()
+        self._reset_session_view()
+        self._stored_visible = True
+        self.session_stack.setCurrentWidget(self.stored_fluid)
+        self.decision_bar.hide()
+        self.status_label.hide()
+        self._show_context()
+        self.stored_fluid.load(connection, version_id)
+        self._update_buttons()
+        self._update_decision_buttons()
+
+    def _leave_stored_view(self):
+        if not self._stored_visible:
+            return
+        self._stored_visible = False
+        self.stored_fluid.invalidate()
+        self.session_stack.setCurrentIndex(0)
+        self.decision_bar.show()
+        self.status_label.show()
+        self.status_label.setText('Select a model version and click "Load QC & Visualization" for review, '
+                                  'or "Load stored PVT" for fluid source plots and tables.')
+        self._show_context()
+
+    def _refresh_visible(self):
+        if self._stored_visible:
+            if self._active:
+                self.stored_fluid.refresh()
+        else:
+            self.reload_session()
 
     def _emit_open_selected(self):
         row = self.selected_model_version()
@@ -744,6 +819,7 @@ class NativeQCWorkbench(QWidget):
 
     def open_model_workbench(self, program: str, args: list[str], working_dir: Path,
                              kind: str, version_id: int, label: str):
+        self._leave_stored_view()
         self._reset_session_view()
         self.status_label.setText(f'Starting ARSNT Core QC engine for {label}…')
         self.status_message.emit(f'Starting native QC & Visualization session for {label}…')
@@ -752,11 +828,13 @@ class NativeQCWorkbench(QWidget):
 
     def attach_client(self, client: ReviewClient, version_id: int):
         """Directly attach a ReviewClient (used on server ready and in unit tests)."""
+        self._leave_stored_view()
         self._client = client
         self._version_id = version_id
         self.reload_session()
 
     def stop_workbench(self):
+        self._leave_stored_view()
         self.server.stop()
         self._reset_session_view()
         self.status_label.setText(
@@ -796,6 +874,8 @@ class NativeQCWorkbench(QWidget):
 
     # ------------------------------------------------------------ server callbacks
     def _on_server_ready(self, url: str, kind: str, version_id: int):
+        if self._stored_visible:
+            return
         try:
             client, parsed_vid = ReviewClient.from_workbench_url(url)
         except Exception as exc:
@@ -808,6 +888,8 @@ class NativeQCWorkbench(QWidget):
         self.attach_client(client, parsed_vid or version_id)
 
     def _on_server_failed(self, message: str):
+        if self._stored_visible:
+            return
         self._reset_session_view()
         self.status_label.setText(f'QC workbench failed: {message}')
         self.canvas.clear(f'Could not start ARSNT Core QC session:\n\n{message}')
@@ -1371,11 +1453,18 @@ class NativeQCWorkbench(QWidget):
         has_model = row is not None
         connected = self._client is not None
         self.open_btn.setEnabled(self._active and has_model)
+        self.stored_fluid_btn.setEnabled(self._active and has_model and row['kind'] == 'fluid'
+                                         and not (self._stored_visible and self.stored_fluid.loading))
         self.resinsight_btn.setEnabled(self._active and self._resinsight_target() is not None)
         self.ask_ai_btn.setEnabled(self._active and connected)
-        self.refresh_btn.setEnabled(connected)
-        self.reset_zoom_btn.setEnabled(connected and self.viz_stack.currentWidget() is self.canvas)
-        self.stop_btn.setEnabled(connected or self.server.is_running)
+        if self._stored_visible:
+            self.refresh_btn.setEnabled(self._active and self.stored_fluid.target is not None and
+                                        not self.stored_fluid.loading)
+            self.reset_zoom_btn.setEnabled(self.stored_fluid.target is not None and not self.stored_fluid.loading)
+        else:
+            self.refresh_btn.setEnabled(connected)
+            self.reset_zoom_btn.setEnabled(connected and self.viz_stack.currentWidget() is self.canvas)
+        self.stop_btn.setEnabled(self._stored_visible or connected or self.server.is_running)
         self.post_comment_btn.setEnabled(connected and bool(self.comment_input.text().strip()))
         self.comment_input.setEnabled(connected)
         self.severity_combo.setEnabled(connected)
