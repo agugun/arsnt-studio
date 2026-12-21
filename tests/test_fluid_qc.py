@@ -100,7 +100,7 @@ def test_exact_typed_filter_and_invalid_values_keep_gaps():
 
 @pytest.mark.parametrize('problem', ['wrong_revision','wrong_schema','bool_schema','missing_table','bad_count',
                                     'duplicate_row','wrong_ref','bad_cell','missing_unit','malformed_scope',
-                                    'wrong_key','bad_stats','bad_lab','eligibility'])
+                                    'wrong_key','bad_stats','eligibility'])
 def test_malformed_response_refuses_not_partial(problem):
     d = data()
     t = source(d,'pvto')
@@ -117,7 +117,6 @@ def test_malformed_response_refuses_not_partial(problem):
     elif problem == 'malformed_scope': d['outcomes'][0]['scope'] = None
     elif problem == 'wrong_key': t['key_columns'] = ['version_id']
     elif problem == 'bad_stats': d['counts']['by_result']['pass'] += 1
-    elif problem == 'bad_lab': d['laboratory_matching']['artifact_selection'] = {}
     else: d['engineering_eligibility'] = 'accepted'
     with pytest.raises(ValueError):
         fd.parse_dataset(json.dumps(d),0,1)

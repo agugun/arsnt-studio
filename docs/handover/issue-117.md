@@ -104,3 +104,30 @@ integration require Core-owned evidence and related #99/#110.
 No engineering UAT, release benchmark, installer or release approval.
 Guide impacts: User Guide, Developer Guide, Engineering Methods and
 References, Test Cases and Troubleshooting; no protected Google Docs edits.
+
+## Synchronization after #114 merged
+
+ChatGPT synchronized the existing #118 branch (previous head
+`351f912390a5ad8c9db9c93bd4911d9d6afb283a`) with Studio main
+`e5169d024071367782bc86399268b5026f15224a` (merged #114).
+The three-way merge was clean. Core remains pinned to #468 as above;
+no Core or SCAL work changed. The shared Reset zoom action now targets
+the visible stored, readiness or laboratory plot, with a regression
+test including switching back to readiness. No engineering state or
+data contract changes.
+
+Verification on this combined code, same Qt/Python package versions
+as above:
+
+- `PYTHONPATH=. QT_QPA_PLATFORM=offscreen pytest -q tests/test_fluid_lab.py
+  tests/test_fluid_special.py tests/test_fluid_qc.py
+  tests/test_fluid_readiness.py` — 83 passed, one existing AnyIO warning.
+- Both `generate-fluid-lab-fixture.py --studio-smoke` and
+  `generate-fluid-special-fixture.py --studio-smoke` in tests/fixtures
+  with PYTHONPATH pointing to the exact pinned Core and Qt offscreen
+  exited 0. Captured/refused lab and special stored cases loaded through
+  actual Core CLI and Studio worker; database and file store unchanged.
+- Compileall and staged diff check passed.
+- Affected workbench/GUI regression results recorded in PR #118 comments.
+  Full suite not repeated locally for this sync; new-head CI and
+  independent review remain required, with no field UAT or release claim.

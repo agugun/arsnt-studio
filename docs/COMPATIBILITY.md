@@ -20,7 +20,7 @@ for candidate packages and authenticated clients.
 
 ## Stored fluid QA/QC development slice (#111)
 
-The **Load stored PVT** action in QC & Visualization is optional. It uses the
+The **Load fluid QA/QC** action (called **Load stored PVT** in #111) in QC & Visualization is optional. It uses the
 existing Core contract revision 1 and database schema 25; additionally, Core
 must declare `fluid qc-data <version_id> --json` and
 `dataset_schema: {"name": "arsnt.fluid_qc_dataset", "version": 1}`.
@@ -36,10 +36,32 @@ For supported data, Studio uses the exact configured workspace and selected
 revision, preserving the stored units, exact row keys and Core outcomes.
 PVTO/PVDO/PVDG pressure curves, fixed-pressure PVTG curves versus Rv and
 stored saturated markers are inspectable with a shared plot/source table.
-Other tables are visible as source rows; specialized depth, plausibility and lab
-views follow. The view is diagnostic only: no acceptance, run persistence
+The remaining stored tables include the native depth and plausibility views
+from #115, as described below. The view is diagnostic only: no acceptance, run persistence
 or dependency freshness calculation is introduced. See
 [the #111 handover](handover/issue-111.md) for tested pairs and explicit limits.
+
+## Captured laboratory matching (#113)
+
+The same Core #468 contract v1 response supplies the new **Laboratory matching**
+tab of **Load fluid QA/QC**. No further CLI request, notebook or HTML is needed.
+The optional lab section is separately validated against the selected revision:
+unavailable, refused or unsupported/malformed lab data blocks only its plots,
+not the valid stored PVT data. A malformed overall JSON response or mandatory
+stored-data contract still refuses the entire snapshot.
+
+Five properties are supported: CCE relative volume, DL Bo_D, DL Rs_D, DL oil
+density and reservoir-fluid oil viscosity. Captured METRIC absolute bar and
+each experiment's property basis remain separate from stored deck units, even
+for FIELD revisions; DL uses the captured `dl_lab_steps`, never dense DL or
+PVTO. Native pressure overlays show actual valid observations (including
+unpaired points); crossplots and residuals show only Core-matched pairs.
+Undefined relative residuals are excluded. Source rows, candidates, invalid
+values, pointers and Core descriptive fit/coverage are preserved. Registry
+verification establishes recorded-byte agreement, not engineering readiness,
+freshness or proof of an accepted-run binding. Review/approval stays on its
+existing path. See [#113 handover](handover/issue-113.md) for synthetic tests
+and unverified scope.
 
 ## Distribution after Studio #88
 

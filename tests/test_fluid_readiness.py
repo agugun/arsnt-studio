@@ -120,3 +120,22 @@ def test_empty_pressure_tables_have_explicit_empty_inventory(qtbot):
     assert r.pressure_model.rowCount()==0 and r._figure is None
     assert 'No finite' in r.canvas._empty_text
     assert all(fr.state(x)=='Unavailable' for x in r.check_model.rows if x['rule'].startswith('fluid.table_presence.'))
+
+
+def test_shared_reset_targets_visible_canvas(qtbot, monkeypatch):
+    v = FluidStoredView()
+    qtbot.addWidget(v)
+    calls = []
+    for canvas, name in [(v.canvas, 'stored'), (v.readiness_view.canvas, 'readiness'),
+                         (v.lab_view.canvas, 'lab')]:
+        monkeypatch.setattr(canvas, 'reset_view', lambda name=name: calls.append(name))
+    v.reset_zoom()
+    v.tabs.setCurrentWidget(v.readiness_view)
+    v.reset_zoom()
+    v.view_tabs.setCurrentWidget(v.lab_view)
+    v.reset_zoom()
+    v.view_tabs.setCurrentIndex(0)
+    v.reset_zoom()
+    v.tabs.setCurrentWidget(v.source_table)
+    v.reset_zoom()
+    assert calls == ['stored', 'readiness', 'lab', 'readiness', 'stored']
