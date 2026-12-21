@@ -81,3 +81,18 @@ The board and manual data results are observations of the selected study. Openin
 - The apt package (#87) bundles Python, PySide6-Essentials and Shiboken6 under `/opt/arsnt-studio`. The Qt libraries and plugins remain separate and dynamically loaded. Because PySide6-Essentials and Shiboken6 6.12.1 declare license choices in `METADATA` without shipping license text files under `.dist-info`, `tools/build-deb.sh` (#90) bundles `/usr/share/doc/arsnt-studio/copyright` (with corresponding-source links and dynamic-relinking notice) and full license texts under `/opt/arsnt-studio/licenses/` (`GPL-3.0.txt`, `LGPL-3.0.txt`, `PYTHON-LICENSE.txt`), verified by `tools/check-apt.sh`.
 - Track release-candidate packaging and license signoff in [#6](https://github.com/agugun/arsnt-studio/issues/6). [Python license](https://docs.python.org/3.12/license.html), [Qt for Python licensing](https://doc.qt.io/qtforpython-6/commercial/index.html), [Qt redistribution obligations](https://www.qt.io/development/open-source-lgpl-obligations)
 - The SPE1 and SPE9 decks used for verification came from OPM. Those deck headers identify ODbL 1.0 and the Database Contents License. The Studio archives contain synthetic test definitions and no SPE decks, reports, run files, or study databases. [OPM test data](https://github.com/OPM/opm-tests), [OPM data licensing](https://opm-project.org/?page_id=559)
+
+## Depth and reference-property QA/QC (#115)
+
+The same declared Core #468 dataset v1 provides RSVD/PBVD by EQLNUM with
+depth increasing downward; Core's reported global effective PVTO comparison
+limits and flagged source rows, not local saturation predictions. PVTW Bw,
+viscosity, reference pressure, compressibility and viscosibility and separate
+surface oil/water/gas DENSITY are stored-reference markers by categorical
+PVTNUM. Only the five mapped Core plausibility checks supply inclusive
+indicative legacy ranges; FIELD bounds are the recorded rounded values, not
+converted METRIC values. Double-click a Core evidence cell to inspect the
+exact diagnostic and tied PVTO/source row anchors. Unknown, malformed or
+unavailable optional annotation evidence is explicit; valid stored
+observations remain. No pressure-dependent water curve, calculated density,
+engineering eligibility or approval changes. See [#115 handover](handover/issue-115.md).

@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import math
 
+from . import fluid_special as fs
+
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit,
@@ -30,11 +32,15 @@ class SourceRows(QAbstractTableModel):
         self.rows = []
         self.columns = []
         self.indices = {}
+        self.evidence = {}
+        self.special = False
 
     def replace(self, source, rows):
         self.beginResetModel()
         self.source, self.rows = source, rows
         self.columns = list(source['columns']) if source else []
+        self.special = bool(source and source['table'] in fs.PLOTS)
+        self.evidence = {}
         self.indices = {fd.row_key(r['ref']): i for i, r in enumerate(rows)}
         self.endResetModel()
 
@@ -42,27 +48,46 @@ class SourceRows(QAbstractTableModel):
         return 0 if parent.isValid() else len(self.rows)
 
     def columnCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.columns)
+        return 0 if parent.isValid() else len(self.columns) + (len(fs.HEADERS) if self.special else 0)
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
         if role != Qt.DisplayRole:
             return None
         if orientation == Qt.Horizontal and 0 <= section < len(self.columns):
             return fd.axis_title(self.source, self.columns[section]['name'])
+        if orientation == Qt.Horizontal and self.special and len(self.columns) <= section < self.columnCount():
+            return fs.HEADERS[section-len(self.columns)]
         if orientation == Qt.Vertical:
             return str(section + 1)
         return None
 
     def data(self, index, role=Qt.DisplayRole):
-        if not index.isValid() or index.row() >= len(self.rows) or index.column() >= len(self.columns):
+        if not index.isValid() or index.row() >= len(self.rows) or index.column() >= self.columnCount():
             return None
         row = self.rows[index.row()]
+        if index.column() >= len(self.columns):
+            evidence = self.evidence.get(fd.row_key(row['ref']))
+            if not evidence:
+                return '—' if role == Qt.DisplayRole else None
+            if role == Qt.DisplayRole:
+                return evidence['values'][index.column()-len(self.columns)]
+            if role == Qt.ToolTipRole:
+                return json.dumps(evidence['payload'],indent=2,ensure_ascii=False) if evidence['payload'] else evidence['values'][-1]
+            return None
         cell = row['values'][self.columns[index.column()]['name']]
         if role == Qt.DisplayRole:
             return fd.cell_text(cell)
         if role == Qt.ToolTipRole:
             return f"{cell['kind']}: {cell['value']}\nExact row: {json.dumps(row['ref'], ensure_ascii=False)}"
         return None
+
+
+    def set_evidence(self, evidence):
+        self.evidence = evidence
+        if self.special and self.rows:
+            self.dataChanged.emit(self.index(0,len(self.columns)),
+                                  self.index(len(self.rows)-1,self.columnCount()-1),
+                                  [Qt.DisplayRole, Qt.ToolTipRole])
 
 
 class Outcomes(QAbstractTableModel):
@@ -190,6 +215,7 @@ class FluidStoredView(QWidget):
         self.rows_model = SourceRows(self)
         self.source_table = _table(self.rows_model)
         self.source_table.selectionModel().selectionChanged.connect(self._draw)
+        self.source_table.doubleClicked.connect(self._inspect_special_evidence)
         self.tabs.addTab(self.source_table, 'Source rows')
         findings = QWidget()
         fl = QVBoxLayout(findings)
@@ -335,12 +361,15 @@ class FluidStoredView(QWidget):
         source = self._source
         self._updating = True
         self.region_combo.clear()
+        if source['table'] in ('pvtw','density') and source['rows']:
+            self.region_combo.addItem('All PVTNUMs', None)
         for region in fd.options(source['rows'], fd.region_column(source)):
             self.region_combo.addItem(f"{fd.region_column(source).upper()} {fd.key_text(region)}", region)
         self.region_combo.setEnabled(self.region_combo.count() > 0)
         self.property_combo.clear()
-        for spec in fd.PLOTS.get(source['table'], ()):
-            self.property_combo.addItem(fd.plot_title(source, spec), spec)
+        special = source['table'] in fs.PLOTS
+        for spec in (fs.PLOTS if special else fd.PLOTS).get(source['table'], ()):
+            self.property_combo.addItem((fs.title if special else fd.plot_title)(source, spec), spec)
         self.property_combo.setEnabled(self.property_combo.count() > 0)
         self._updating = False
         self._select_region()
@@ -394,13 +423,21 @@ class FluidStoredView(QWidget):
                self.property_combo.currentIndex())
         ranges = self.canvas.view_ranges() if not reset and key == getattr(self, '_plot_key', None) else []
         self._plot_key = key
-        figure, omitted = fd.make_figure(self._source, rows, tuple(spec), self._selected_key())
+        if self._source['table'] in fs.PLOTS:
+            figure, omitted, evidence, note = fs.project(
+                self._source, rows, tuple(spec), self._dataset['outcomes'],
+                self._dataset['revision']['unit_system'], self._dataset['tables'], self._selected_key())
+            self.rows_model.set_evidence(evidence)
+            self.plot_note.setText(f'{len(rows)} stored rows · {omitted} unplottable · {note}'
+                                   ' Double-click a Core evidence cell for exact diagnostic references.')
+        else:
+            figure, omitted = fd.make_figure(self._source, rows, tuple(spec), self._selected_key())
+            self.plot_note.setText(f'{len(rows)} of {self._source["row_count"]} stored rows · '
+                                   f'{omitted} invalid/unavailable plot points omitted (retained in table).'
+                                   + (' · Orange diamonds: stored saturated points.' if self._source['table'] == 'pvto' else '')
+                                   + (' · PVTG curves: fixed pressure, varying Rv; saturated view is points only.'
+                                      if self._source['table'] == 'pvtg' else ''))
         self._figure = figure
-        self.plot_note.setText(f'{len(rows)} of {self._source["row_count"]} stored rows · '
-                               f'{omitted} invalid/unavailable plot points omitted (retained in table).'
-                               + (' · Orange diamonds: stored saturated points.' if self._source['table'] == 'pvto' else '')
-                               + (' · PVTG curves: fixed pressure, varying Rv; saturated view is points only.'
-                                  if self._source['table'] == 'pvtg' else ''))
         if figure is None:
             self.canvas.clear('No finite plottable points in the selected region/branch/property.')
             return
@@ -409,7 +446,7 @@ class FluidStoredView(QWidget):
         # overflow; do not silently crop, clamp, or replace engineering values.
         for coordinate in ('x', 'y'):
             values = [float(v) for t in figure['data'] for v in t[coordinate] if v is not None]
-            lo, hi = self.canvas._compute_bounds(values, None, False)
+            lo, hi = self.canvas._compute_bounds(values, figure["layout"].get(coordinate+"axis", {}).get("range"), False)
             if not (math.isfinite(lo) and math.isfinite(hi) and math.isfinite(hi-lo) and hi > lo):
                 self._figure = None
                 self.canvas.clear('Selected values exceed the representable native plot axis; inspect source rows.')
@@ -434,6 +471,25 @@ class FluidStoredView(QWidget):
             self.tabs.setCurrentWidget(self.source_table)
             self.source_table.selectRow(idx)
             self.source_table.scrollTo(self.rows_model.index(idx, 0))
+
+    def _inspect_special_evidence(self, index):
+        """Open the recorded Core diagnostic (including exact limiting references)."""
+        if not self.rows_model.special or index.column() < len(self.rows_model.columns):
+            return
+        row = self.rows_model.rows[index.row()]
+        entry = self.rows_model.evidence.get(fd.row_key(row['ref']))
+        if not entry:
+            return
+        outcome = entry['payload']
+        if isinstance(outcome, list):
+            outcome = next((o for o in outcome if isinstance(o, dict)), None)
+        if outcome is None:
+            return
+        hit = next((i for i,o in enumerate(self.outcomes_model.rows) if o is outcome), None)
+        if hit is not None:
+            self.tabs.setCurrentWidget(self.outcomes.parentWidget())
+            self.outcomes.selectRow(hit)
+            self.outcomes.scrollTo(self.outcomes_model.index(hit,0))
 
     def _hover(self, text):
         self.hover.setText(text or 'Wheel zoom · right-drag pan · click a point to inspect its source row')
