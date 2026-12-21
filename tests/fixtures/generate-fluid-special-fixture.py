@@ -69,6 +69,16 @@ def main():
             v.table_combo.setCurrentIndex(5)
             assert v.canvas._subplots[0].x_categories==['1','3','7']
             assert v._figure['layout']['shapes'][0]['y0']==600
+            readiness=v.readiness_view
+            v.tabs.setCurrentWidget(readiness)
+            assert readiness.pressure_model.rowCount()==5 and readiness.canvas._subplots[0].y_rev
+            assert any(r['rule']=='fluid.table_presence.pvdg' and r['outcome']['result']=='fail'
+                       for r in readiness.check_model.rows)
+            source=readiness._figure['data'][0]['customdata'][0]
+            readiness._point_clicked('pressure_inventory',{'curveNumber':0,'pointNumber':0})
+            assert readiness.sources.currentData()==source
+            readiness.open_source.click()
+            assert v.tabs.currentWidget() is v.source_table
             assert w.loaded_version() is None and not w.server.is_running and not w.approve_btn.isEnabled()
             print(f'Actual Core→Studio worker and native plots loaded in {time.monotonic()-start:.3f}s (synthetic)')
             w.stop_workbench()

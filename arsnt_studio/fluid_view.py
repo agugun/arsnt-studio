@@ -5,6 +5,7 @@ import json
 import math
 
 from . import fluid_special as fs
+from .fluid_readiness_view import ReadinessView
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtWidgets import (
@@ -238,6 +239,12 @@ class FluidStoredView(QWidget):
         self.outcome_detail.setPlaceholderText('Select a diagnostic to inspect its Core evidence.')
         fl.addWidget(self.outcome_detail, 1)
         self.tabs.addTab(findings, 'Core diagnostics')
+        self.readiness_view = ReadinessView(self)
+        self.tabs.addTab(self.readiness_view, 'Readiness evidence')
+        self.readiness_view.inspect_ref.connect(self._open_source_ref)
+        self.readiness_view.inspect_outcome.connect(self._open_readiness_outcome)
+        self.tabs.currentChanged.connect(self._readiness_visibility)
+        self._stored_filter_widgets = [filters.itemAt(i).widget() for i in range(filters.count())]
         bottom_layout.addWidget(self.tabs, 1)
         split.addWidget(bottom)
         split.setSizes([380, 260])
@@ -253,7 +260,14 @@ class FluidStoredView(QWidget):
         return self._loading
 
     def set_theme(self, theme):
+        self.readiness_view.canvas.set_theme(theme)
         self.canvas.set_theme(theme)
+
+    def _readiness_visibility(self, *_):
+        active = self.tabs.currentWidget() is self.readiness_view
+        for widget in [self.canvas, self.hover, self.plot_note] + self._stored_filter_widgets:
+            widget.setVisible(not active)
+        self.readiness_view.canvas.set_theme(self.canvas._theme)
 
     def _clear_data(self):
         self._updating = True
@@ -262,6 +276,8 @@ class FluidStoredView(QWidget):
             combo.clear()
             combo.setEnabled(False)
         self.rows_model.replace(None, [])
+        self.readiness_view.clear()
+        self.tabs.setCurrentIndex(0)
         self.outcomes_model.replace([])
         self.outcome_detail.clear()
         self.finding_refs.clear()
@@ -339,6 +355,7 @@ class FluidStoredView(QWidget):
         self.gaps.setText('Incomplete mapped rule coverage (hover here for scope limitations).')
         self.gaps.setToolTip('\n'.join(str(g).replace('_', ' ') for g in gaps))
         self.outcomes_model.replace(data['outcomes'])
+        self.readiness_view.set_dataset(data)
         self._updating = True
         self.table_combo.clear()
         first = 0
@@ -516,7 +533,16 @@ class FluidStoredView(QWidget):
             self.finding_refs.addItem('No direct source-row reference')
 
     def _inspect_finding_ref(self):
-        ref = self.finding_refs.currentData()
+        self._open_source_ref(self.finding_refs.currentData())
+
+    def _open_readiness_outcome(self, outcome):
+        hit = next((i for i,o in enumerate(self.outcomes_model.rows) if o is outcome),None)
+        if hit is not None:
+            self.tabs.setCurrentWidget(self.outcomes.parentWidget())
+            self.outcomes.selectRow(hit)
+            self.outcomes.scrollTo(self.outcomes_model.index(hit,0))
+
+    def _open_source_ref(self, ref):
         if ref is None or self._dataset is None:
             return
         table, key = fd.row_key(ref)
