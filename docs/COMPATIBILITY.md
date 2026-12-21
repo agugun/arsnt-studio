@@ -151,3 +151,21 @@ unit conversion, inferred PVTNUM correspondence, or approval gate.
 Refused, unavailable, mismatched and malformed lab evidence clears only
 lab views; the stored snapshot remains available. See
 [#119 handover](handover/issue-119.md).
+
+
+## Native stored rock QA/QC (#121)
+
+When a res revision is selected in the existing QC workbench, **Load rock
+QA/QC** checks Core's declared `res qc-data` command and
+`arsnt.rock_qc_dataset` v1 (Core #476) on a background worker. Unsupported
+Core or refusal is shown explicitly; **Load QC & Visualization** retains
+its existing review path. SWOF, SGOF, SWFN, SGFN and SOF3 are plotted as
+stored populations, by SATNUM, without switching families or calculating
+interpolated tables. Pcow = Po − Pw; Pcog = Pg − Po; pressure differences
+are labelled bar or psi, not psia. Negative finite Pc remains visible.
+ROCK reference pressure/compressibility is a source table only. Invalid
+coordinates/identities stay inspectable but are not plotted. Core
+predicate outcomes (including null table/model and region scopes), exact
+source refs, region array state/reason and scope gaps remain separate
+from engineering acceptance. No schema change, new report requirement
+or Studio engineering write. See [#121 handover](handover/issue-121.md).
