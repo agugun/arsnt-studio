@@ -95,11 +95,18 @@ def main():
                 assert w.loaded_version() is None and not w.server.is_running and not w.approve_btn.isEnabled()
                 if name.endswith('captured.json.gz'):
                     assert v.lab_view.series and v.lab_view.pairs.rowCount() == 5
+                    pressure = v.readiness_view.lab_pressure
+                    assert pressure.sources.rowCount() == 10
+                    assert pressure._figure['data'][1]['x'] == [200., 300., 400., 500.]
+                    pressure._point_clicked('lab_pressure_point', {'curveNumber': 1, 'pointNumber': 2})
+                    assert '/lab/cce/3' in pressure.detail.toPlainText()
                     v.lab_view.property_combo.setCurrentIndex(list(ld.PROPERTIES).index('fluid.lab_match.dl.rs'))
                     v.lab_view.mode_combo.setCurrentIndex(3)
                     assert v.lab_view._figure['data'][0]['x'] == [200., 300.]
                 else:
                     assert v.lab_view._figure is None and 'payload_size_mismatch' in v.lab_view.context.text()
+                    assert v.readiness_view.lab_pressure._figure is None
+                    assert 'payload_size_mismatch' in v.readiness_view.lab_pressure.context.text()
                 print(f'Actual Studio worker loaded {name} in {time.monotonic()-start:.3f}s (synthetic spot check)')
                 w.stop_workbench()
                 w.close()

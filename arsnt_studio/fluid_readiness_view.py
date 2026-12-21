@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeade
 
 from . import fluid_data as fd, fluid_readiness as fr
 from .plot_canvas import NativePlotCanvas
+from .fluid_lab_pressure_view import LabPressureView
 
 
 def label(text=''):
@@ -134,6 +135,7 @@ class ReadinessView(QWidget):
         split.setSizes([360,230])
         pl.addWidget(split,1)
         self.pages.addTab(pressure,'Pressure inventory')
+        self.lab_pressure = LabPressureView(self)
         checks=QWidget()
         cl=QVBoxLayout(checks)
         cl.addWidget(label('Recorded keyword presence and stored-region predicates only. Expected stored regions '
@@ -146,6 +148,7 @@ class ReadinessView(QWidget):
         self.open_check=QPushButton('Inspect Core diagnostic')
         cl.addWidget(self.open_check)
         self.pages.addTab(checks,'Keywords and stored regions')
+        self.pages.addTab(self.lab_pressure,'Captured lab pressure')
         self.family.currentIndexChanged.connect(self._filter)
         self.region.currentIndexChanged.connect(self._filter)
         self.page.currentIndexChanged.connect(self._load_page)
@@ -166,11 +169,12 @@ class ReadinessView(QWidget):
         self.open_source.setEnabled(False);self.open_check.setEnabled(False)
         self.context.setText('No readiness evidence loaded.')
         self.lab.clear()
+        self.lab_pressure.clear()
         self.canvas.clear('No pressure inventory loaded.')
         self.pages.setCurrentIndex(0)
         self._updating=False
 
-    def set_dataset(self,d):
+    def set_dataset(self,d, lab_series=None, lab_message='Captured lab evidence unavailable.'):
         self.clear()
         self._updating=True
         self._groups=fr.pressure_inventory(d)
@@ -182,12 +186,8 @@ class ReadinessView(QWidget):
                              f"DISGAS: {flag('has_disgas')} · "
                              f"VAPOIL: {flag('has_vapoil')} · engineering eligibility not evaluated.")
         lab=d.get('laboratory_matching')
-        sel=lab.get('artifact_selection') if isinstance(lab,dict) else None
-        if isinstance(sel,dict) and sel.get('state') in ('verified','refused','unavailable'):
-            self.lab.setText(f"Captured lab artifact: {sel['state']} — {sel.get('reason','unknown')}. "
-                             'Experiment pressure comparison not evaluated in this view.')
-        else:
-            self.lab.setText('Captured lab artifact evidence unavailable; experiment coverage not evaluated.')
+        self.lab.setText(lab_message + ' · Stored and captured pressure bases remain separate.')
+        self.lab_pressure.set_dataset(lab, lab_series, rev['unit_system'], lab_message)
         self.check_model.replace(fr.keyword_evidence(d))
         self.family.addItem('All',None)
         for keyword in fr.PRESSURE_TABLES:
