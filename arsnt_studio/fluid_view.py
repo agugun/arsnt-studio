@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from .backend import Connection, StudyReader
 from . import fluid_data as fd
 from .plot_canvas import NativePlotCanvas
+from .fluid_lab_view import LabMatchView
 
 
 def _label(text=''):
@@ -183,6 +184,14 @@ class FluidStoredView(QWidget):
         root.addWidget(self.lab)
         self.gaps = _label()
         root.addWidget(self.gaps)
+        self.view_tabs = QTabWidget()
+        root.addWidget(self.view_tabs, 1)
+        stored = QWidget()
+        stored_layout = QVBoxLayout(stored)
+        stored_layout.setContentsMargins(4, 4, 4, 4)
+        self.view_tabs.addTab(stored, 'Stored PVT')
+        self.lab_view = LabMatchView(self)
+        self.view_tabs.addTab(self.lab_view, 'Laboratory matching')
         filters = QHBoxLayout()
         self.table_combo = QComboBox()
         self.region_combo = QComboBox()
@@ -194,7 +203,7 @@ class FluidStoredView(QWidget):
             combo.setMinimumContentsLength(8)
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             filters.addWidget(combo, 1)
-        root.addLayout(filters)
+        stored_layout.addLayout(filters)
         self.table_combo.currentIndexChanged.connect(self._select_table)
         self.region_combo.currentIndexChanged.connect(self._select_region)
         self.branch_combo.currentIndexChanged.connect(self._filter)
@@ -241,7 +250,7 @@ class FluidStoredView(QWidget):
         bottom_layout.addWidget(self.tabs, 1)
         split.addWidget(bottom)
         split.setSizes([380, 260])
-        root.addWidget(split, 1)
+        stored_layout.addWidget(split, 1)
         self._clear_data()
 
     @property
@@ -254,6 +263,11 @@ class FluidStoredView(QWidget):
 
     def set_theme(self, theme):
         self.canvas.set_theme(theme)
+        self.lab_view.canvas.set_theme(theme)
+
+    def reset_zoom(self):
+        canvas = self.lab_view.canvas if self.view_tabs.currentWidget() is self.lab_view else self.canvas
+        canvas.reset_view()
 
     def _clear_data(self):
         self._updating = True
@@ -268,6 +282,8 @@ class FluidStoredView(QWidget):
         self.finding_refs.setEnabled(False)
         self.inspect_ref.setEnabled(False)
         self.canvas.clear('No stored plot loaded.')
+        self.lab_view.clear()
+        self.view_tabs.setCurrentIndex(0)
         self.rollup.clear()
         self.lab.clear()
         self.gaps.clear()
@@ -329,12 +345,10 @@ class FluidStoredView(QWidget):
         self.message.setToolTip(digest)
         count = data['counts']
         by, app = count['by_result'], count['by_applicability']
-        self.rollup.setText(f"Mapped predicate outcomes: {by['pass']} pass · {by['fail']} fail · "
+        self.rollup.setText(f"Stored PVT predicate outcomes: {by['pass']} pass · {by['fail']} fail · "
                             f"{by['not_evaluated']} not evaluated | applicability: "
                             f"{app['not_applicable']} N/A · {app['unknown']} unknown")
-        lab = data['laboratory_matching']['artifact_selection']
-        self.lab.setText(f"Captured laboratory artifact: {lab['state']} — {lab['reason']} "
-                         '(lab plots not in this view)')
+        self.lab.setText(self.lab_view.set_dataset(data['laboratory_matching'], rev['id'], rev['unit_system']))
         gaps = data['scope_gaps']
         self.gaps.setText('Incomplete mapped rule coverage (hover here for scope limitations).')
         self.gaps.setToolTip('\n'.join(str(g).replace('_', ' ') for g in gaps))

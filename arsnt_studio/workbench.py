@@ -391,13 +391,13 @@ class NativeQCWorkbench(QWidget):
         root.addLayout(top)
         top = QHBoxLayout()                 # a second row: the page fits a narrow window (#32)
         top.setSpacing(6)
-        self.stored_fluid_btn = QPushButton('Load stored PVT')
-        self.stored_fluid_btn.setToolTip('Read native fluid source plots and tables without starting a review session')
+        self.stored_fluid_btn = QPushButton('Load fluid QA/QC')
+        self.stored_fluid_btn.setToolTip('Read native stored PVT and captured lab evidence without starting a review session')
         self.stored_fluid_btn.clicked.connect(self._emit_stored_fluid)
         top.addWidget(self.stored_fluid_btn)
         self.reset_zoom_btn = QPushButton('Reset zoom')
         self.reset_zoom_btn.clicked.connect(
-            lambda: (self.stored_fluid.canvas if self._stored_visible else self.canvas).reset_view())
+            lambda: self.stored_fluid.reset_zoom() if self._stored_visible else self.canvas.reset_view())
         top.addWidget(self.reset_zoom_btn)
 
         self.stop_btn = QPushButton('Disconnect')
@@ -712,7 +712,7 @@ class NativeQCWorkbench(QWidget):
     def set_active(self, active: bool):
         self._active = active
         if not active and self._stored_visible and self.stored_fluid.target is not None:
-            self.stored_fluid.invalidate('Workspace is not current. Refresh the study, then load stored PVT.')
+            self.stored_fluid.invalidate('Workspace is not current. Refresh the study, then load fluid QA/QC.')
         self._update_buttons()
         self._update_decision_buttons()
 
@@ -753,7 +753,7 @@ class NativeQCWorkbench(QWidget):
             if row is None or row['kind'] != 'fluid':
                 self._leave_stored_view()
             elif target is not None and target[1] != row['version_id']:
-                self.stored_fluid.invalidate('Selection changed. Load stored PVT for the selected revision.')
+                self.stored_fluid.invalidate('Selection changed. Load fluid QA/QC for the selected revision.')
         self._update_buttons()
 
     def _emit_stored_fluid(self):

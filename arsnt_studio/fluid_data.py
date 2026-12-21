@@ -224,11 +224,7 @@ def parse_dataset(stdout, code, version, stderr=''):
             for option in options:
                 if type(actual.get(option)) is not int or actual[option] != sum(o[field] == option for o in outcomes):
                     raise ValueError('Inconsistent fluid QA/QC result counts.')
-        selection = _object(_object(data['laboratory_matching'], 'laboratory matching').get(
-                            'artifact_selection'), 'artifact selection')
-        if selection.get('state') not in ('verified', 'unavailable', 'refused') or not isinstance(
-                selection.get('reason'), str):
-            raise ValueError('Invalid fluid QA/QC artifact selection.')
+        # Optional lab evidence is validated separately by fluid_lab_data.
         _array(data['scope_gaps'], 'scope gaps')
         if data['engineering_eligibility'] != 'not_evaluated':
             raise ValueError('Unsupported engineering eligibility state; use the established review view.')
