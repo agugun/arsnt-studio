@@ -270,6 +270,7 @@ class FluidStoredView(QWidget):
 
     def set_theme(self, theme):
         self.readiness_view.canvas.set_theme(theme)
+        self.readiness_view.lab_pressure.canvas.set_theme(theme)
         self.canvas.set_theme(theme)
         self.lab_view.canvas.set_theme(theme)
 
@@ -277,7 +278,8 @@ class FluidStoredView(QWidget):
         if self.view_tabs.currentWidget() is self.lab_view:
             canvas = self.lab_view.canvas
         elif self.tabs.currentWidget() is self.readiness_view:
-            canvas = self.readiness_view.canvas
+            r = self.readiness_view
+            canvas = r.lab_pressure.canvas if r.pages.currentWidget() is r.lab_pressure else r.canvas
         else:
             canvas = self.canvas
         canvas.reset_view()
@@ -287,6 +289,7 @@ class FluidStoredView(QWidget):
         for widget in [self.canvas, self.hover, self.plot_note] + self._stored_filter_widgets:
             widget.setVisible(not active)
         self.readiness_view.canvas.set_theme(self.canvas._theme)
+        self.readiness_view.lab_pressure.canvas.set_theme(self.canvas._theme)
 
     def _clear_data(self):
         self._updating = True
@@ -374,7 +377,7 @@ class FluidStoredView(QWidget):
         self.gaps.setText('Incomplete mapped rule coverage (hover here for scope limitations).')
         self.gaps.setToolTip('\n'.join(str(g).replace('_', ' ') for g in gaps))
         self.outcomes_model.replace(data['outcomes'])
-        self.readiness_view.set_dataset(data)
+        self.readiness_view.set_dataset(data, self.lab_view.series, self.lab.text())
         self._updating = True
         self.table_combo.clear()
         first = 0

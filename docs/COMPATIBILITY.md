@@ -130,5 +130,24 @@ pressure domain. Keyword and stored-region findings show Core-reported
 presence, mapped region comparisons and applicability. Expected
 simulation pressure, extrapolation, active-cell PVTNUM assignments
 and export/run eligibility are explicitly not evaluated. Captured
-experiment coverage is a separate METRIC basis and not compared here.
+experiment coverage is a separate METRIC basis and not numerically compared
+with stored PVT; see #119 below.
 See [#117 handover](handover/issue-117.md).
+
+
+## Captured laboratory pressure inventory (#119)
+
+In **Readiness evidence → Captured lab pressure**, the existing validated
+Core #468 optional lab section supplies actual absolute-bar laboratory
+and EOS pressure markers by experiment property. Finite pressures are
+displayed even when the corresponding property is invalid or the pair
+was excluded by Core; missing pressure coordinates remain in the linked
+source table. Population counts and observed extrema are descriptive,
+property-specific summaries, not pressure-domain coverage or fit
+acceptance. DL properties may share source row pointers; no cross-property
+deduplication or pooling. The stored FIELD/METRIC inventory remains a
+separate view in declared source units. No new schema, command, write,
+unit conversion, inferred PVTNUM correspondence, or approval gate.
+Refused, unavailable, mismatched and malformed lab evidence clears only
+lab views; the stored snapshot remains available. See
+[#119 handover](handover/issue-119.md).
