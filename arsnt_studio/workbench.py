@@ -297,6 +297,9 @@ class WorkbenchServer(QObject):
             self.stopped.emit()
 
 
+SECTION_CONTROLS = ('through', 'cell_i', 'cell_j', 'well')     # turned into Core's 'cell' or 'well' (M0D.1)
+
+
 def _make_compact_table(headers: list[str]) -> QTableWidget:
     table = QTableWidget(0, len(headers))
     table.setHorizontalHeaderLabels(headers)
@@ -339,6 +342,8 @@ class NativeQCWorkbench(QWidget):
         self._comments: list[dict] = []
         self._arg_widgets: dict[str, QWidget] = {}
         self._building_controls = False
+        # the last view drawn, {kind, model_name, spec}: offered again on another revision of the same model (M0D.1)
+        self._carry: dict | None = None
         self._study = ''
         # set by the app (#32): board_check(kind, version_id) -> review_decision.Eligibility on the board as it is;
         # recheck(kind, version_id, action, before) -> why not, after reading the study again, or None
@@ -462,6 +467,31 @@ class NativeQCWorkbench(QWidget):
         ctrl_bar.addLayout(self.dynamic_controls)
         ctrl_bar.addStretch()
         left_layout.addLayout(ctrl_bar)
+        # what the axes are (Core's areal grid or grid indices), a selection notice, and the pinned Core cell with
+        # its sections (M0D.1)
+        self.basis_label = QLabel('')
+        self.basis_label.setObjectName('sectionHint')
+        self.basis_label.setWordWrap(True)
+        left_layout.addWidget(self.basis_label)
+        self.selection_notice = QLabel('')
+        self.selection_notice.setWordWrap(True)
+        self.selection_notice.setVisible(False)
+        left_layout.addWidget(self.selection_notice)
+        cell_row = QHBoxLayout()
+        cell_row.setSpacing(6)
+        self.cell_info_label = QLabel('')
+        self.cell_info_label.setWordWrap(True)
+        cell_row.addWidget(self.cell_info_label, 1)
+        self.section_i_btn = QPushButton('Section along I')
+        self.section_i_btn.setToolTip('The section along I (row J fixed) through the pinned Core cell')
+        self.section_i_btn.clicked.connect(lambda: self.open_section_through_anchor('x'))
+        cell_row.addWidget(self.section_i_btn)
+        self.section_j_btn = QPushButton('Section along J')
+        self.section_j_btn.setToolTip('The section along J (column I fixed) through the pinned Core cell')
+        self.section_j_btn.clicked.connect(lambda: self.open_section_through_anchor('y'))
+        cell_row.addWidget(self.section_j_btn)
+        left_layout.addLayout(cell_row)
+        self._show_cell_actions(None)
 
         viz_split = QSplitter(Qt.Vertical)
 
@@ -887,6 +917,8 @@ class NativeQCWorkbench(QWidget):
         self.view_combo.clear()
         self.view_combo.blockSignals(False)
         self.canvas.clear('No QC visualization session active.')
+        self.basis_label.setText('')
+        self._notice('')
         self.viz_stack.setCurrentWidget(self.canvas)
         self.spec_tree.clear()
         self.findings_table.setRowCount(0)
@@ -963,6 +995,10 @@ class NativeQCWorkbench(QWidget):
         prev_view = self.view_combo.currentText()
         prev_spec = self._build_spec() if prev_view else None        # the controls the engineer set
         prev_ranges = self.canvas.view_ranges()
+        carried = False
+        if prev_spec is None and self._carry and (self._carry['kind'], self._carry['model_name']) == (kind, mname):
+            prev_view, prev_spec, carried = self._carry['spec']['fig'], dict(self._carry['spec']), True
+            prev_spec['version_id'] = self._version_id
         self._show_context()
         self._building_controls = True
         self.view_combo.blockSignals(True)
@@ -978,9 +1014,10 @@ class NativeQCWorkbench(QWidget):
             self._rebuild_view_controls()
             same_view = prev_spec is not None and prev_spec.get('fig') == self.view_combo.currentText()
             if same_view:
+                prev_spec = self._checked_selection(prev_spec, meta, carried)
                 self._restore_controls(prev_spec)
             self._fetch_and_render_view()
-            if same_view and self._build_spec() == prev_spec:
+            if same_view and not carried and self._build_spec() == prev_spec:
                 self.canvas.restore_ranges(prev_ranges)                 # the zoom and pan, kept (#32)
         else:
             self._clear_dynamic_controls()
@@ -992,8 +1029,18 @@ class NativeQCWorkbench(QWidget):
 
     def _restore_controls(self, spec: dict):
         self._building_controls = True
+        through = self._arg_widgets.get('through')
+        section = isinstance(through, QComboBox)
+        if section:
+            mode = 'cell' if spec.get('cell') else 'well' if spec.get('well') else None
+            if mode is not None and through.findData(mode) >= 0:
+                through.setCurrentIndex(through.findData(mode))
+            if spec.get('cell'):
+                self._arg_widgets['cell_i'].setValue(int(spec['cell'][0]))
+                self._arg_widgets['cell_j'].setValue(int(spec['cell'][1]))
+            self._sync_section_mode()
         for name, widget in self._arg_widgets.items():
-            if name not in spec:
+            if name not in spec or (section and name in SECTION_CONTROLS):
                 continue
             value = spec[name]
             if isinstance(widget, QComboBox):
@@ -1038,6 +1085,7 @@ class NativeQCWorkbench(QWidget):
             item = self.dynamic_controls.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()                    # gone now, not when the deferred delete runs
                 w.deleteLater()
 
     def _rebuild_view_controls(self):
@@ -1089,19 +1137,7 @@ class NativeQCWorkbench(QWidget):
                 self.dynamic_controls.addWidget(spin)
                 self._arg_widgets['layer'] = spin
             if fig == 'section':
-                self.dynamic_controls.addWidget(QLabel('Along:'))
-                along = QComboBox()
-                along.addItems(['x', 'y'])
-                along.currentIndexChanged.connect(self._on_control_changed)
-                self.dynamic_controls.addWidget(along)
-                self._arg_widgets['along'] = along
-                if wells:
-                    self.dynamic_controls.addWidget(QLabel('Well:'))
-                    w_box = QComboBox()
-                    w_box.addItems([str(w) for w in wells])
-                    w_box.currentIndexChanged.connect(self._on_control_changed)
-                    self.dynamic_controls.addWidget(w_box)
-                    self._arg_widgets['well'] = w_box
+                self._add_section_controls(grid, wells)
             if fig == 'well' and wells:
                 self.dynamic_controls.addWidget(QLabel('Well:'))
                 w_box = QComboBox()
@@ -1128,7 +1164,10 @@ class NativeQCWorkbench(QWidget):
 
     def _build_spec(self) -> dict:
         spec: dict = {'fig': self.view_combo.currentText(), 'version_id': self._version_id}
+        section = isinstance(self._arg_widgets.get('through'), QComboBox)
         for name, widget in self._arg_widgets.items():
+            if section and name in SECTION_CONTROLS:
+                continue
             if isinstance(widget, QComboBox):
                 data = widget.currentData()
                 spec[name] = data if data is not None else widget.currentText()
@@ -1136,7 +1175,160 @@ class NativeQCWorkbench(QWidget):
                 spec[name] = widget.value()
             elif isinstance(widget, QCheckBox):
                 spec[name] = widget.isChecked()
+        through = self._arg_widgets.get('through')
+        if isinstance(through, QComboBox):          # a section through a cell, or through a well's column
+            spec.pop('well', None)
+            if through.currentData() == 'cell':
+                spec['cell'] = [self._arg_widgets['cell_i'].value(), self._arg_widgets['cell_j'].value()]
+            else:
+                spec['well'] = self._arg_widgets['well'].currentText()
         return spec
+
+    # ------------------------------------------------------------ geo sections (M0D.1)
+    def _add_section_controls(self, grid: list, wells: list):
+        """A section through a cell (1-based I and J, Core's grid) or a well's column, along I or along J."""
+        nx, ny = (max(1, int(grid[0])), max(1, int(grid[1]))) if len(grid) >= 2 else (1, 1)
+        self.dynamic_controls.addWidget(QLabel('Through:'))
+        through = QComboBox()
+        if wells:
+            through.addItem('Well', 'well')
+        through.addItem('Cell (I, J)', 'cell')
+        through.currentIndexChanged.connect(self._on_section_mode_changed)
+        self.dynamic_controls.addWidget(through)
+        self._arg_widgets['through'] = through
+        for name, label, top in (('cell_i', 'I:', nx), ('cell_j', 'J:', ny)):
+            self.dynamic_controls.addWidget(QLabel(label))
+            spin = QSpinBox()
+            spin.setRange(1, top)
+            spin.setValue(top // 2 + 1)         # Core's own default column (review_views._section_ij)
+            spin.setToolTip(f'1-based, 1..{top}, as in the deck')
+            spin.valueChanged.connect(self._on_control_changed)
+            self.dynamic_controls.addWidget(spin)
+            self._arg_widgets[name] = spin
+        self.dynamic_controls.addWidget(QLabel('Along:'))
+        along = QComboBox()
+        along.addItem('I (row J fixed)', 'x')
+        along.addItem('J (column I fixed)', 'y')
+        along.currentIndexChanged.connect(self._on_control_changed)
+        self.dynamic_controls.addWidget(along)
+        self._arg_widgets['along'] = along
+        if wells:
+            self.dynamic_controls.addWidget(QLabel('Well:'))
+            w_box = QComboBox()
+            w_box.addItems([str(w) for w in wells])
+            w_box.currentIndexChanged.connect(self._on_control_changed)
+            self.dynamic_controls.addWidget(w_box)
+            self._arg_widgets['well'] = w_box
+        self._sync_section_mode()
+
+    def _sync_section_mode(self):
+        through = self._arg_widgets.get('through')
+        if not isinstance(through, QComboBox):
+            return
+        cell = through.currentData() == 'cell'
+        for name in ('cell_i', 'cell_j'):
+            self._arg_widgets[name].setEnabled(cell)
+        if 'well' in self._arg_widgets:
+            self._arg_widgets['well'].setEnabled(not cell)
+
+    def _on_section_mode_changed(self):
+        self._sync_section_mode()
+        self._on_control_changed()
+
+    def _checked_selection(self, spec: dict, meta: dict, carried: bool) -> dict:
+        """The selection as this revision can show it: a property it lacks, or a cell outside its grid, is said and
+        dropped (the control's default is used), never clamped to a neighbour."""
+        spec, notes = dict(spec), []
+        where = 'this revision' if carried else 'this view'
+        keywords = [str(k) for k in meta.get('keywords') or []]
+        if 'kw' in spec and spec['kw'] not in keywords:
+            notes.append(f"{spec.pop('kw')} is not in {where} ({', '.join(keywords) or 'no cell properties'})")
+        grid = meta.get('grid') or []
+        cell = spec.get('cell')
+        if cell and len(grid) >= 2 and not (1 <= int(cell[0]) <= int(grid[0]) and 1 <= int(cell[1]) <= int(grid[1])):
+            notes.append(f'cell ({cell[0]}, {cell[1]}) is outside the grid of {where} ({grid[0]} x {grid[1]})')
+            spec.pop('cell')
+        if 'layer' in spec and len(grid) >= 3 and not 1 <= int(spec['layer']) <= int(grid[2]):
+            notes.append(f"layer {spec.pop('layer')} is outside {where} (1..{grid[2]})")
+        if spec.get('well') and spec['well'] not in [str(w) for w in meta.get('wells') or []]:
+            notes.append(f"well {spec.pop('well')} is not in {where}")
+        self._notice('Previous selection not kept: ' + '; '.join(notes) + '. Showing the default instead.'
+                     if notes else '')
+        return spec
+
+    @staticmethod
+    def _section_mismatch(asked: dict, echoed: dict) -> str | None:
+        """Core's checked spec must be the section asked for: a different cell or orientation is not drawn."""
+        if asked.get('fig') != 'section':
+            return None
+        for key in ('cell', 'along'):
+            if key not in asked:
+                continue
+            got, want = echoed.get(key), asked[key]
+            if key == 'cell':
+                got, want = list(got or []), list(want)
+            if got != want:
+                return f'Core answered a different section ({key} {got!r}, asked {want!r}); not drawn.'
+        return None
+
+    def _show_basis(self, figure: dict):
+        """Physical coordinates or grid indices, from Core's meta and the figure's own axis titles; nothing inferred."""
+        meta = self._meta or {}
+        layout = figure.get('layout') or {}
+
+        def title(axis):
+            t = (layout.get(axis) or {}).get('title')
+            return (t.get('text') if isinstance(t, dict) else t) or None
+        basis = ('Physical coordinates (Core areal grid)' if meta.get('areal')
+                 else 'Grid-index view (i, j: cell indices, not distances)')
+        axes = [f'{a}: {t}' for a, t in (('horizontal', title('xaxis')), ('vertical', title('yaxis'))) if t]
+        if self.view_combo.currentText() == 'section' and meta.get('db_only'):
+            axes.append('layers by index: no depths in this model')
+        self.basis_label.setText(' · '.join([basis, *axes]))
+
+    def _notice(self, text: str):
+        self.selection_notice.setText(text)
+        self.selection_notice.setVisible(bool(text))
+
+    def _show_cell_actions(self, anchor: dict | None, describe: dict | None = None):
+        """The pinned cell as Core identified it, and the I and J sections through it."""
+        cell = (anchor or {}).get('cell')
+        has_section = 'section' in ((self._meta or {}).get('views') or [])
+        for btn in (self.section_i_btn, self.section_j_btn):
+            btn.setVisible(bool(cell) and has_section)
+        if not cell:
+            self.cell_info_label.setText('')
+            return
+        info = (describe or {}).get('cell') or {}
+        ijk = info.get('ijk') or cell
+        parts = [f'Core cell (I {ijk[0]}, J {ijk[1]}, K {ijk[2]})']
+        if info.get('active') is False:
+            parts.append('inactive (ACTNUM 0)')
+        elif info.get('active') is True:
+            parts.append('active')
+        kw = anchor.get('kw')
+        values = info.get('values')
+        if kw and isinstance(values, dict):
+            v = values.get(kw)
+            parts.append(f'{kw} {v:.6g}' if isinstance(v, (int, float)) else f'{kw}: not in this revision')
+        self.cell_info_label.setText(' · '.join(parts))
+
+    def open_section_through_anchor(self, along: str):
+        """The section along I ('x') or J ('y') through the cell Core confirmed for the pinned anchor."""
+        cell = (self._active_anchor or {}).get('cell')
+        if self._client is None or not cell or self.view_combo.findText('section') < 0:
+            return
+        kw = self._active_anchor.get('kw')
+        log_box = self._arg_widgets.get('log')
+        log = log_box.isChecked() if isinstance(log_box, QCheckBox) else None
+        self._building_controls = True
+        self.view_combo.setCurrentText('section')
+        self._building_controls = False
+        self._rebuild_view_controls()
+        spec = {'fig': 'section', 'cell': [int(cell[0]), int(cell[1])], 'along': along,
+                **({'kw': kw} if kw else {}), **({'log': log} if log is not None else {})}
+        self._restore_controls(self._checked_selection(spec, self._meta or {}, False))
+        self._fetch_and_render_view()
 
     def _on_view_changed(self):
         if self._building_controls or self._client is None:
@@ -1158,8 +1350,19 @@ class NativeQCWorkbench(QWidget):
         except ReviewClientError as exc:
             self.canvas.clear(f'Core could not render view "{spec["fig"]}":\n{exc}')
             return
-        self._current_spec = res.get('spec') or spec
+        echoed = res.get('spec') or spec
+        mismatch = self._section_mismatch(spec, echoed)
+        if mismatch:
+            self._current_spec = None
+            self.canvas.clear(mismatch)
+            self._notice(mismatch)
+            return
+        self._current_spec = echoed
         self.canvas.set_figure(res.get('figure'))
+        self._show_basis(res.get('figure') or {})
+        meta = self._meta or {}
+        self._carry = {'kind': meta.get('kind', ''), 'model_name': meta.get('model_name', ''),
+                       'spec': {k: v for k, v in echoed.items() if k not in ('version_id', 'preview_id')}}
 
     # ------------------------------------------------------------ QC & anchoring
     def _render_findings(self, findings: list[dict]):
@@ -1212,6 +1415,7 @@ class NativeQCWorkbench(QWidget):
                             'source': 'ARSNT review workbench (Core locate)'}
             if describe and describe != label:
                 self._pinned['values'] = describe        # Core's values for the point, kept with its label (#59)
+            self._show_cell_actions(res['anchor'], describe if isinstance(describe, dict) else None)
 
     def _on_canvas_hover(self, text: str):
         if text:
@@ -1240,6 +1444,7 @@ class NativeQCWorkbench(QWidget):
         self._pinned = None
         self.anchor_label.setText('Anchor: general (click plot or finding to pin)')
         self.clear_anchor_btn.setVisible(False)
+        self._show_cell_actions(None)
 
     # ------------------------------------------------------------ native approval
     def _render_decision_panel(self, meta: dict):

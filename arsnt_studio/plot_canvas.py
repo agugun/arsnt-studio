@@ -89,6 +89,59 @@ def _to_float(val) -> float | None:
     return f if math.isfinite(f) else None
 
 
+# plotly's typed arrays (plotly 6 writes figure arrays as {"dtype", "bdata", "shape"}): its dtype -> array typecode,
+# little-endian as plotly writes them
+_TYPED = {'i1': 'b', 'u1': 'B', 'i2': 'h', 'u2': 'H', 'i4': 'i', 'u4': 'I', 'f4': 'f', 'f8': 'd'}
+
+
+class TypedArrayError(ValueError):
+    """A plotly typed array Studio cannot read: shown as such, never guessed."""
+
+
+def decode_typed_array(obj: dict) -> list:
+    """A plotly typed array as plain (nested) lists: base64 'bdata' of 'dtype' values, reshaped by 'shape'."""
+    import base64
+    import sys
+    from array import array
+    code = _TYPED.get(str(obj.get('dtype')))
+    if code is None or array(code).itemsize != int(str(obj.get('dtype'))[1:]):
+        raise TypedArrayError(f"unsupported typed array dtype {obj.get('dtype')!r}")
+    try:
+        raw = base64.b64decode(obj['bdata'], validate=True)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise TypedArrayError(f'typed array bdata is not base64: {exc}') from None
+    values = array(code)
+    if len(raw) % values.itemsize:
+        raise TypedArrayError(f"typed array of {len(raw)} bytes is not a whole number of {obj['dtype']} values")
+    values.frombytes(raw)
+    if sys.byteorder != 'little':
+        values.byteswap()
+    flat = values.tolist()
+    shape = obj.get('shape')
+    if shape is None:
+        return flat
+    try:
+        dims = [int(d) for d in (shape.split(',') if isinstance(shape, str) else shape)]
+    except (TypeError, ValueError):
+        raise TypedArrayError(f'typed array shape {shape!r} is not a list of sizes') from None
+    if math.prod(dims) != len(flat):
+        raise TypedArrayError(f'typed array shape {dims} does not hold its {len(flat)} values')
+    for d in reversed(dims[1:]):
+        flat = [flat[n:n + d] for n in range(0, len(flat), d)]
+    return flat
+
+
+def decode_figure(obj):
+    """A plotly figure with every typed array replaced by its plain values; anything else unchanged."""
+    if isinstance(obj, dict):
+        if 'bdata' in obj and 'dtype' in obj:
+            return decode_typed_array(obj)
+        return {k: decode_figure(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [decode_figure(v) for v in obj]
+    return obj
+
+
 def _parse_color(spec, fallback: str) -> QColor:
     if isinstance(spec, str) and spec.strip():
         s = spec.strip()
@@ -238,6 +291,11 @@ class NativePlotCanvas(QWidget):
     def set_figure(self, figure: dict | None):
         if not figure or not isinstance(figure, dict):
             self.clear('No figure returned by ARSNT Core.')
+            return
+        try:
+            figure = decode_figure(figure)      # Core's typed arrays (plotly 6) as plain values (M0D.1)
+        except TypedArrayError as exc:
+            self.clear(f'ARSNT Core sent a figure Studio cannot read: {exc}')
             return
         self._figure = figure
         layout = figure.get('layout') or {}
