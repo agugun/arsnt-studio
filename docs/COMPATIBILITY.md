@@ -205,3 +205,28 @@ notebook and stored evidence; the intermediate eight-endpoint contract
 is supported. Invalid optional evidence is isolated. No eligibility,
 new rule, schema migration, additional command or engineering write.
 See [#125 handover](handover/issue-125.md).
+
+## Illustrative ROCK pore-volume multiplier (#127)
+
+**Endpoints and regions → Pore-volume multiplier** consumes the optional
+Core-declared `rock_pore_volume` v1 field (Core #481, merged PR #484).
+The record table retains original ROCK keys, stored P ref and Cr, unit,
+state, reason, source row, formula and selector provenance. No automatic
+pressure interval or plot is created. Enter positive absolute pressure
+bounds in the displayed units (bar or psia), then choose **Plot selected
+range**. The native display evaluates only the audited OPM second-order
+formula, using the stored reference pressure, with 101 illustrative
+pressure samples plus the reference pressure if inside the interval.
+Zero Cr gives a flat multiplier of 1; invalid or nonrepresentable
+records are not plotted. Edit either bound or load a new revision to
+invalidate the plot. Clicking a sampled value identifies its record
+and displays the illustrative numeric sample; no stored model changes.
+
+Actual simulator phase, STORE reference pressure, deck record selector,
+ROCKTAB/ROCKCOMP compaction and transmissibility are not evaluated.
+PVTNUM is OPM's default; do not infer ROCKNUM from the ROCK record key.
+Older undeclared evidence is unavailable, malformed optional evidence
+isolated. Numeric tick labels retain existing formatting unless distinct
+ticks otherwise round to identical strings. No new engineering verdict,
+threshold, command, schema, acceptance or persistence. See
+[#127 handover](handover/issue-127.md).

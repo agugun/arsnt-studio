@@ -164,6 +164,19 @@ def _fmt_num(val: float) -> str:
     return f'{val:.3f}'.rstrip('0').rstrip('.')
 
 
+def _tick_labels(ticks: list[float]) -> list[str]:
+    """Keep existing formatting unless it rounds distinct linear ticks to the same label."""
+    labels = [_fmt_num(v) for v in ticks]
+    distinct = len(set(ticks))
+    if len(set(labels)) == distinct:
+        return labels
+    for digits in range(4, 18):
+        labels = [format(v, f'.{digits}g') for v in ticks]
+        if len(set(labels)) == distinct:
+            break
+    return labels
+
+
 @dataclass
 class _Subplot:
     x_key: str
@@ -557,23 +570,23 @@ class NativePlotCanvas(QWidget):
 
             # Tick labels
             painter.setPen(muted)
-            for xv in xticks:
+            for xv, numeric_label in zip(xticks, _tick_labels(xticks)):
                 pt = self._data_to_px(sp, xv, sp.y_min)
                 if sp.rect.left() - 2 <= pt.x() <= sp.rect.right() + 2:
                     if sp.x_categories and 0 <= round(xv) < len(sp.x_categories):
                         lbl = sp.x_categories[round(xv)]
                     else:
-                        lbl = _fmt_num(xv)
+                        lbl = numeric_label
                     w = fm.horizontalAdvance(lbl) + 6
                     painter.drawText(QRectF(pt.x() - w / 2, sp.rect.bottom() + 3, w, fm.height() + 2),
                                      Qt.AlignCenter, lbl)
-            for yv in yticks:
+            for yv, numeric_label in zip(yticks, _tick_labels(yticks)):
                 pt = self._data_to_px(sp, sp.x_min, yv)
                 if sp.rect.top() - 2 <= pt.y() <= sp.rect.bottom() + 2:
                     if sp.y_categories and 0 <= round(yv) < len(sp.y_categories):
                         lbl = sp.y_categories[round(yv)]
                     else:
-                        lbl = _fmt_num(yv)
+                        lbl = numeric_label
                     painter.drawText(QRectF(4, pt.y() - fm.height() / 2, sp.rect.left() - 10, fm.height() + 2),
                                      Qt.AlignRight | Qt.AlignVCenter, lbl)
 

@@ -654,8 +654,9 @@ class StudyReader:
         if Connection.load(self.connection.config) != self.connection:
             raise ValueError('Workspace storage paths changed during the read. Reopen the configuration.')
         data = parse_dataset(result.stdout, result.returncode, version_id, result.stderr)
-        if 'simulator_endpoints' not in self.contract['commands']['res qc-data']['json']:
-            data.pop('simulator_endpoints', None)
+        for optional in ('simulator_endpoints', 'rock_pore_volume'):
+            if optional not in self.contract['commands']['res qc-data']['json']:
+                data.pop(optional, None)
         return data
 
     def inventory_command(self, study: str, *, raw_inbox: bool = False) -> tuple[str, list[str]]:

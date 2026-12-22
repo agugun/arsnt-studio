@@ -3,9 +3,9 @@ import json
 import math
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QPlainTextEdit, QPushButton, QSplitter,
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QSplitter,
                                 QTabWidget, QVBoxLayout, QWidget)
-from . import fluid_data as fd, rock_regional_data as rd, rock_simulator_data as sd
+from . import fluid_data as fd, rock_regional_data as rd, rock_simulator_data as sd, rock_pore_volume_data as pv
 from .fluid_view import _label, _table
 from .plot_canvas import NativePlotCanvas
 
@@ -117,6 +117,9 @@ class RegionalRockView(QWidget):
         self.simulator = SimulatorEndpointView(self)
         self.pages.addTab(self.simulator, 'OPM unscaled endpoints')
         self.simulator.inspect_ref.connect(self.inspect_ref)
+        self.pore_volume = PoreVolumeView(self)
+        self.pages.addTab(self.pore_volume, 'Pore-volume multiplier')
+        self.pore_volume.inspect_ref.connect(self.inspect_ref)
         self.group.currentIndexChanged.connect(self._endpoint_group)
         self.ep_table.selectionModel().selectionChanged.connect(self._endpoint_selected)
         self.endpoint_canvas.point_clicked.connect(self._endpoint_clicked)
@@ -133,11 +136,13 @@ class RegionalRockView(QWidget):
     def set_theme(self,theme):
         self.endpoint_canvas.set_theme(theme);self.rock_canvas.set_theme(theme)
         self.simulator.canvas.set_theme(theme)
+        self.pore_volume.canvas.set_theme(theme)
 
     def reset_zoom(self):
         if self.pages.currentIndex()==0:self.endpoint_canvas.reset_view()
         elif self.pages.currentIndex()==2:self.rock_canvas.reset_view()
         elif self.pages.currentWidget() is self.simulator:self.simulator.canvas.reset_view()
+        elif self.pages.currentWidget() is self.pore_volume:self.pore_volume.canvas.reset_view()
 
     def clear(self,message='No regional rock evidence loaded.'):
         self._updating=True
@@ -151,6 +156,7 @@ class RegionalRockView(QWidget):
         self.group.setEnabled(False);self.rock_property.setEnabled(False)
         self.endpoint_canvas.clear(message);self.rock_canvas.clear(message)
         self.simulator.clear()
+        self.pore_volume.clear()
         self.pages.setCurrentIndex(0)
         self._updating=False
 
@@ -186,6 +192,7 @@ class RegionalRockView(QWidget):
         self._updating=False
         self._endpoint_group();self._draw_rock()
         self.simulator.set_dataset(data)
+        self.pore_volume.set_dataset(data)
 
     def _endpoint_group(self,*_):
         if self._updating or not self._projection:return
@@ -418,3 +425,182 @@ class SimulatorEndpointView(QWidget):
         if i is not None:
             self.table.selectRow(i)
             self.table.scrollTo(self.model.index(i, 0))
+
+
+class PoreVolumeView(QWidget):
+    inspect_ref = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._updating = False
+        root = QVBoxLayout(self)
+        self.status = _label()
+        self.context = _label()
+        root.addWidget(self.status)
+        root.addWidget(self.context)
+        root.addWidget(_label('Illustrative: M = 1 + x + x²/2, x = Cr × (P − P ref), for Cr > 0; '
+                              'otherwise M = 1. Uses stored P ref only; not a cell or simulation result.'))
+        root.addWidget(_label('Pressure phase and STORE reference pressure are not determined here. '
+                              'No ROCKTAB/ROCKCOMP compaction or transmissibility multiplier.'))
+        controls = QHBoxLayout()
+        self.low, self.high = QLineEdit(), QLineEdit()
+        self.low.setPlaceholderText('Minimum pressure')
+        self.high.setPlaceholderText('Maximum pressure')
+        self.unit_label = _label()
+        self.record = QComboBox()
+        self.plot = QPushButton('Plot selected range')
+        for widget in (self.unit_label, self.low, self.high, self.record, self.plot):
+            controls.addWidget(widget)
+        root.addLayout(controls)
+        self.canvas = NativePlotCanvas(self)
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(self.canvas)
+        panel = QWidget()
+        pl = QVBoxLayout(panel)
+        self.model = EvidenceRows(self)
+        self.table = _table(self.model)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        lower = QSplitter(Qt.Horizontal)
+        lower.addWidget(self.table)
+        lower.addWidget(self.detail)
+        lower.setSizes([800, 440])
+        pl.addWidget(lower)
+        self.inspect = QPushButton('Inspect original ROCK row')
+        pl.addWidget(self.inspect)
+        split.addWidget(panel)
+        split.setSizes([340, 260])
+        root.addWidget(split, 1)
+        self.low.textChanged.connect(self._range_changed)
+        self.high.textChanged.connect(self._range_changed)
+        self.plot.clicked.connect(self._plot)
+        self.record.currentIndexChanged.connect(self._filter)
+        self.table.selectionModel().selectionChanged.connect(self._selected)
+        self.canvas.point_clicked.connect(self._clicked)
+        self.inspect.clicked.connect(self._inspect)
+        self.clear()
+
+    def clear(self, message='No pore-volume evidence loaded.'):
+        self._updating = True
+        self.projection = self.figure = self.bounds = None
+        self.status.setText(message)
+        self.status.setToolTip('')
+        self.context.clear()
+        self.context.setToolTip('')
+        self.unit_label.clear()
+        self.model.replace([], [])
+        self.detail.clear()
+        self.low.clear()
+        self.high.clear()
+        self.record.clear()
+        for widget in (self.low, self.high, self.record, self.plot, self.inspect):
+            widget.setEnabled(False)
+        self.canvas.clear(message)
+        self._updating = False
+
+    def set_dataset(self, data):
+        self.clear()
+        try:
+            self.projection = pv.project(data)
+        except ValueError as exc:
+            self.clear(str(exc) + ' · Other rock evidence remains available.')
+            return
+        if self.projection is None:
+            self.clear('Pore-volume evidence not supplied by this Core.')
+            return
+        p = self.projection
+        self.context.setText('ROCK record selector not determined for this res revision. '
+                             'PVTNUM is the OPM default; ARSNT-built decks use PVTNUM, not necessarily ROCKNUM.')
+        self.context.setToolTip(p['selector']['opm_rule'] + '\n' + p['selector']['arsnt_built_decks'])
+        pu, cu = p['units']['p_ref'], p['units']['cr']
+        self.unit_label.setText(f'Absolute pressure ({pu})')
+        self._updating = True
+        self.model.replace(['ROCK record', f'P ref ({pu})', f'Cr ({cu})', 'Core state', 'Core reason'],
+                           [(r['label'], fd.cell_text(r['entry']['p_ref']), fd.cell_text(r['entry']['cr']),
+                             r['entry']['state'].replace('_', ' '), r['entry']['reason'])
+                            for r in p['records']])
+        for i, width in enumerate((105, 130, 130, 150, 190)):
+            self.table.setColumnWidth(i, width)
+        self.record.addItem('All ROCK records', None)
+        for i, row in enumerate(p['records']):
+            self.record.addItem('ROCK record ' + row['label'], i)
+        for widget in (self.low, self.high, self.record, self.plot):
+            widget.setEnabled(bool(p['records']))
+        self._updating = False
+        self._range_changed()
+        if not p['records']:
+            self.status.setText('No stored ROCK records supplied.')
+
+    def _range_changed(self, *_):
+        if self._updating or self.projection is None:
+            return
+        self.bounds = self.figure = None
+        self.status.setToolTip('')
+        self.status.setText('Enter an absolute pressure range and select Plot. No default range assumed.')
+        self.canvas.clear('Choose a pressure range; no illustrative values calculated.')
+
+    def _plot(self):
+        self.bounds = self.figure = None
+        try:
+            self.bounds = pv.pressure_range(self.low.text(), self.high.text())
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            self.canvas.clear(str(exc))
+            return
+        self._draw()
+
+    def _filter(self, *_):
+        if not self._updating and self.bounds is not None:
+            self._draw()
+
+    def _draw(self, preserve=False):
+        if self.bounds is None or self.projection is None:
+            return
+        lo, hi = self.bounds
+        fig, omitted = pv.figure(self.projection, lo, hi, self.record.currentData(), selected_index(self.table))
+        labels = [self.projection['records'][i]['label'] for i in omitted]
+        self.figure = draw(self.canvas, fig, preserve)
+        n = len(fig['data']) if fig else 0
+        if self.figure is None and n:
+            self.status.setText('Illustrative axis not representable. Original coefficients remain available.')
+        else:
+            self.status.setText(f'{n} illustrative curves · {len(labels)} omitted (invalid/unavailable or nonrepresentable)'
+                                + (': ' + ', '.join(labels) if labels else ''))
+        self.status.setToolTip('Omitted ROCK records: ' + ', '.join(labels) if labels else '')
+
+    def _selected(self, *_):
+        if self._updating or self.projection is None:
+            return
+        i = selected_index(self.table)
+        self.inspect.setEnabled(i is not None)
+        row = self.projection['records'][i] if i is not None else None
+        if row:
+            e = row['entry']
+            self.detail.setPlainText(f"ROCK record {row['label']} · {e['state'].replace('_', ' ')}\n"
+                f"P ref: {fd.cell_text(e['p_ref'])} {e['units']['p_ref']}\n"
+                f"Cr: {fd.cell_text(e['cr'])} {e['units']['cr']}\n"
+                f"Core reason: {e['reason']}\n\nExact coefficient, formula and selector evidence:\n"
+                + json.dumps({'record': e, 'formula': self.projection['formula'],
+                              'record_selection': self.projection['selector']}, indent=2, ensure_ascii=False))
+        else:
+            self.detail.clear()
+        self._draw(True)
+
+    def _clicked(self, role, point):
+        if role != 'pore_volume' or self.figure is None:
+            return
+        i = RegionalRockView._point_ref(self.figure, point)
+        if i is not None:
+            trace = self.figure['data'][point['curveNumber']]
+            pressure, multiplier = trace['x'][point['pointNumber']], trace['y'][point['pointNumber']]
+            self.table.selectRow(i)
+            self.table.scrollTo(self.model.index(i, 0))
+            self._selected()
+            self.detail.setPlainText(f"Illustrative sample: P = {pressure!r} "
+                                     f"{self.projection['units']['p_ref']} · M = {multiplier!r}\n\n"
+                                     + self.detail.toPlainText())
+
+    def _inspect(self):
+        i = selected_index(self.table)
+        if i is not None and self.projection:
+            self.inspect_ref.emit(self.projection['records'][i]['ref'])
