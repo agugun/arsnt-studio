@@ -60,3 +60,22 @@ not consumed here; it needs a separate Studio slice under #100. Then continue
 the Geological QA/QC roadmap (#98). No field model, actual OPM run, simulator
 deck coverage or field UAT verified. Docs impact: Studio User Guide QA/QC
 planned; master edits not authorized.
+
+## CI follow-up — PR #130
+
+On original PR head `2c0404a04bcd34a01954b184f6bfbbb70bb96710`, both
+Python 3.11 and 3.12 backend CI jobs reported **524 passed, 8 skipped,
+1 failed** in run 51031142519. The failing GUI stale-board regression
+still classified schema 26 as unsupported, which contradicts #129's
+intentional support. Reproduced locally on that head (1 failed).
+
+Updated the negative GUI regression to use schema 27 (still unsupported),
+preserving all stale-state and disabled-action assertions. Added a
+positive GUI test that applies the actual additive schema-26 column and
+index to a disposable schema-25 fixture, then checks Studio's refresh is
+fresh and read-only. No production logic or engineering rules changed.
+
+`QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_gui.py::test_unsupported_schema_after_connect_marks_snapshot_stale tests/test_gui.py::test_supported_schema_26_after_connect_refreshes_read_only tests/test_backend.py tests/test_rock_selection.py tests/test_rock_pore_volume.py`:
+**101 passed**, one existing AnyIO warning (Python 3.12.16,
+PySide6-Essentials 6.12.1, pytest 9.2.0, pytest-qt 4.5.0).
+Full fixed-head CI and independent review pending; Core untouched.
