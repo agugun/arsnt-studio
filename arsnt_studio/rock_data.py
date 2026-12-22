@@ -68,7 +68,9 @@ def parse_dataset(stdout, code, version, stderr=''):
         require(d['engineering_eligibility']=='not_evaluated' and d['saturation_family'] in
                 ('SWOF','SWFN','mixed','none'), 'family or eligibility')
         f=d['stored_source_fingerprint']
-        require(f['algorithm']=='sha256' and f['format']=='arsnt.rock_qc_source.v1' and re.fullmatch('[0-9a-f]{64}',f['sha256']), 'fingerprint')
+        require(f['algorithm']=='sha256' and f['format'] in ('arsnt.rock_qc_source.v1', 'arsnt.rock_qc_source.v2') and re.fullmatch('[0-9a-f]{64}',f['sha256']), 'fingerprint')
+        if f['format'] == 'arsnt.rock_qc_source.v2':
+            require(rev.get('rock_selector') in ('PVTNUM', 'ROCKNUM'), 'stored selector')
         tables, anchors = {}, set()
         for t in d['tables']:
             name=t['table']; keys=KEYS[name]

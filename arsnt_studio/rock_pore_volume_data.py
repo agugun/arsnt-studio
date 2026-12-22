@@ -33,7 +33,12 @@ def project(data):
                 and f['source'] == SOURCE and f['reference_pressure_source'] == REF_SOURCE,
                 'unsupported formula or provenance')
         selector = obj['record_selection']
-        require(selector['res_version_basis'] == 'not_determined'
+        require((selector['res_version_basis'] == 'not_determined' and 'stored_selector' not in selector
+                 and data['stored_source_fingerprint']['format'] == 'arsnt.rock_qc_source.v1'
+                 or selector['res_version_basis'] == 'stored_selector'
+                 and data['stored_source_fingerprint']['format'] == 'arsnt.rock_qc_source.v2'
+                 and selector['stored_selector'] == data['revision']['rock_selector']
+                 and selector['stored_selector'] in ('PVTNUM', 'ROCKNUM'))
                 and selector['stored_region_key'] == 'rock.region'
                 and selector['default_selector'] == 'PVTNUM'
                 and all(isinstance(selector[k], str) and bool(selector[k])

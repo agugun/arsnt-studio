@@ -179,12 +179,29 @@ def test_unsupported_schema_after_connect_marks_snapshot_stale(qtbot, workspace)
     window = open_studio(qtbot, workspace)
     window.loaded_data.show_result(READY_INVENTORY)
     with sqlite3.connect(workspace.database) as con:
-        con.execute('PRAGMA user_version = 26')
+        con.execute('PRAGMA user_version = 27')
     window.refresh()
     assert 'STALE' in window.summary.text()
-    assert 'Unsupported ARSNT database schema 26' in window.statusBar().currentMessage()
+    assert 'Unsupported ARSNT database schema 27' in window.statusBar().currentMessage()
     assert not window.loaded_data.check.isEnabled()
     assert window.loaded_data.readiness.rowCount() == 0
+
+
+def test_supported_schema_26_after_connect_refreshes_read_only(qtbot, workspace):
+    window = open_studio(qtbot, workspace)
+    # Simulate Core's additive schema-26 migration; Studio must not migrate.
+    with sqlite3.connect(workspace.database) as con:
+        con.execute("ALTER TABLE res_model_versions ADD COLUMN rock_selector TEXT NOT NULL "
+                    "DEFAULT 'PVTNUM' CHECK (rock_selector IN ('PVTNUM','ROCKNUM'))")
+        con.execute('CREATE INDEX res_rock_selector ON res_model_versions(rock_selector)')
+        con.execute('PRAGMA user_version = 26')
+    before = workspace.database.read_bytes()
+    window.refresh()
+    assert window.board_fresh
+    assert 'STALE' not in window.summary.text()
+    assert 'SPE1' in window.summary.text()
+    assert window.loaded_data.check.isEnabled()
+    assert workspace.database.read_bytes() == before
 
 
 def test_inventory_preflight_error_clears_previous_observation(qtbot, workspace, monkeypatch):

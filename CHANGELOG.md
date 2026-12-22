@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add native Core ROCK selector provenance, regional coverage and source-row evidence; retain older rock datasets, distinguish stored selection from actual deck behaviour, and support matching Core database schemas 25 and 26 without migrations or new engineering rules (#129)
+
 - Add native illustrative ROCK pore-volume multiplier plots over an explicitly entered absolute pressure range, using Core’s pinned OPM second-order formula and stored coefficients, with exact row provenance, no inferred deck selection or engineering acceptance, and distinct numeric tick labels (#127)
 
 - Add native OPM unscaled saturation, relative permeability and capillary pressure endpoints by SATNUM, with Core states, phase basis, interpolation metadata and exact source-row navigation, separately from notebook diagnostics and engineering acceptance (#125)
