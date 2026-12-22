@@ -1299,8 +1299,9 @@ class NativeQCWorkbench(QWidget):
         if not cell:
             self.cell_info_label.setText('')
             return
-        info = (describe or {}).get('cell') or {}
-        ijk = info.get('ijk') or cell
+        info = (describe or {}).get('cell') if isinstance(describe, dict) else None
+        info = info if isinstance(info, dict) else {}     # another describe shape: Core's anchor alone is shown
+        ijk = info.get('ijk') if isinstance(info.get('ijk'), list) and len(info['ijk']) == 3 else cell
         parts = [f'Core cell (I {ijk[0]}, J {ijk[1]}, K {ijk[2]})']
         if info.get('active') is False:
             parts.append('inactive (ACTNUM 0)')

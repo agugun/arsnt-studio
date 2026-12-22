@@ -254,6 +254,12 @@ def test_a_property_core_lists_no_value_for_is_said_not_shown_as_zero(wb, core):
     assert 'active' not in wb.cell_info_label.text()                             # v2 has no ACTNUM: not stated
 
 
+def test_a_describe_of_another_shape_shows_cores_anchor_alone(wb):
+    for describe in ({'cell': [3, 4, 2], 'PORO': 0.31}, 'cell (3,4,2)', None, {'cell': {'ijk': 'x'}}):
+        wb._show_cell_actions({'cell': [2, 1, 2], 'kw': 'PORO'}, describe)
+        assert wb.cell_info_label.text() == 'Core cell (I 2, J 1, K 2)'
+
+
 def test_a_different_section_from_core_is_not_drawn(wb):
     asked = {'fig': 'section', 'cell': [1, 2], 'along': 'x'}
     assert wb._section_mismatch(asked, {'fig': 'section', 'cell': [1, 2], 'along': 'x'}) is None
