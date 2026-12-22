@@ -5,7 +5,7 @@ import math
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QPlainTextEdit, QPushButton, QSplitter,
                                 QTabWidget, QVBoxLayout, QWidget)
-from . import fluid_data as fd, rock_regional_data as rd
+from . import fluid_data as fd, rock_regional_data as rd, rock_simulator_data as sd
 from .fluid_view import _label, _table
 from .plot_canvas import NativePlotCanvas
 
@@ -114,6 +114,9 @@ class RegionalRockView(QWidget):
         self.rock_inspect=QPushButton('Inspect original ROCK row');kpl.addWidget(self.rock_inspect)
         ks.addWidget(kp);ks.setSizes([320,260]);kl.addWidget(ks,1)
         self.pages.addTab(rock,'ROCK reference properties')
+        self.simulator = SimulatorEndpointView(self)
+        self.pages.addTab(self.simulator, 'OPM unscaled endpoints')
+        self.simulator.inspect_ref.connect(self.inspect_ref)
         self.group.currentIndexChanged.connect(self._endpoint_group)
         self.ep_table.selectionModel().selectionChanged.connect(self._endpoint_selected)
         self.endpoint_canvas.point_clicked.connect(self._endpoint_clicked)
@@ -129,10 +132,12 @@ class RegionalRockView(QWidget):
 
     def set_theme(self,theme):
         self.endpoint_canvas.set_theme(theme);self.rock_canvas.set_theme(theme)
+        self.simulator.canvas.set_theme(theme)
 
     def reset_zoom(self):
         if self.pages.currentIndex()==0:self.endpoint_canvas.reset_view()
         elif self.pages.currentIndex()==2:self.rock_canvas.reset_view()
+        elif self.pages.currentWidget() is self.simulator:self.simulator.canvas.reset_view()
 
     def clear(self,message='No regional rock evidence loaded.'):
         self._updating=True
@@ -145,6 +150,7 @@ class RegionalRockView(QWidget):
         self.region_context.clear();self.rock_context.clear()
         self.group.setEnabled(False);self.rock_property.setEnabled(False)
         self.endpoint_canvas.clear(message);self.rock_canvas.clear(message)
+        self.simulator.clear()
         self.pages.setCurrentIndex(0)
         self._updating=False
 
@@ -179,6 +185,7 @@ class RegionalRockView(QWidget):
               (r['outcome'] or {}).get('reason')) for r in p['rock']])
         self._updating=False
         self._endpoint_group();self._draw_rock()
+        self.simulator.set_dataset(data)
 
     def _endpoint_group(self,*_):
         if self._updating or not self._projection:return
@@ -262,3 +269,152 @@ class RegionalRockView(QWidget):
     def _inspect_rock(self):
         i=selected_index(self.rock_table)
         if i is not None:self.inspect_ref.emit(self._projection['rock'][i]['source']['ref'])
+
+
+class SimulatorEndpointView(QWidget):
+    """One selected Core endpoint and its original source refs per evidence row."""
+    inspect_ref = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._updating = False
+        root = QVBoxLayout(self)
+        self.status = _label()
+        root.addWidget(self.status)
+        root.addWidget(_label('Unscaled table evidence using Core-recorded OPM default TOLCRIT; deck scaling / '
+                               'deck TOLCRIT not read. Not notebook endpoints or acceptance criteria.'))
+        self.group = QComboBox()
+        self.group.addItems(sd.GROUPS)
+        root.addWidget(self.group)
+        self.canvas = NativePlotCanvas(self)
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(self.canvas)
+        panel = QWidget()
+        pl = QVBoxLayout(panel)
+        self.model = EvidenceRows(self)
+        self.table = _table(self.model)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        lower = QSplitter(Qt.Horizontal)
+        lower.addWidget(self.table)
+        lower.addWidget(self.detail)
+        lower.setSizes([800, 440])
+        pl.addWidget(lower)
+        self.refs = QComboBox()
+        self.inspect = QPushButton('Inspect original source row')
+        line = QHBoxLayout()
+        line.addWidget(self.refs, 1)
+        line.addWidget(self.inspect)
+        pl.addLayout(line)
+        split.addWidget(panel)
+        split.setSizes([330, 270])
+        root.addWidget(split, 1)
+        self.group.currentIndexChanged.connect(self._group)
+        self.table.selectionModel().selectionChanged.connect(self._selected)
+        self.canvas.point_clicked.connect(self._clicked)
+        self.inspect.clicked.connect(lambda: self.inspect_ref.emit(self.refs.currentData())
+                                     if self.refs.currentData() is not None else None)
+        self.clear()
+
+    def clear(self, message='No simulator endpoint evidence loaded.'):
+        self._updating = True
+        self.projection = self.figure = None
+        self.rows = []
+        self.status.setText(message)
+        self.model.replace([], [])
+        self.detail.clear()
+        self.refs.clear()
+        self.refs.setEnabled(False)
+        self.inspect.setEnabled(False)
+        self.group.setEnabled(False)
+        self.canvas.clear(message)
+        self._updating = False
+
+    def set_dataset(self, data):
+        self.clear()
+        try:
+            self.projection = sd.project(data)
+        except ValueError as exc:
+            self.clear(str(exc) + ' · Stored and notebook evidence remain available.')
+            return
+        if self.projection is None:
+            self.clear('Simulator endpoint evidence not supplied by this Core.')
+            return
+        if not self.projection['rows']:
+            self.clear('Core supplied no simulator endpoints for this saturation family.')
+            return
+        self.group.setEnabled(True)
+        self._group()
+
+    def _group(self, *_):
+        if self._updating or not self.projection:
+            return
+        self._updating = True
+        group = self.group.currentText()
+        self.rows = sd.group_rows(self.projection, group)
+        self.refs.clear()
+        self.refs.setEnabled(False)
+        self.inspect.setEnabled(False)
+        self.detail.clear()
+        self.model.replace(['SATNUM', 'Endpoint', 'Value', 'Unit', 'State', 'Core reason'],
+                           [(r['satnum'], r['name'], r['number'], r['entry']['unit'],
+                             r['entry']['state'].replace('_', ' '), r['entry']['reason']) for r in self.rows])
+        for i, width in enumerate((80, 90, 110, 100, 120, 210)):
+            self.table.setColumnWidth(i, width)
+        count = sum(r['number'] is not None for r in self.rows)
+        if self.rows:
+            first = self.rows[0]
+            phase = first['phase_activity']
+            phase_note = (' · '.join(f"{k}: {'active' if phase[k] else 'inactive'}"
+                                      for k in ('water', 'oil', 'gas'))
+                          if phase else 'Phase activity not supplied')
+            tolcrit = first['constants'][0]['value']
+            self.status.setText(f'{count}/{len(self.rows)} evaluated · default TOLCRIT: {tolcrit:g} · '
+                                f'{phase_note} (stored-table basis, not deck phases)')
+        else:
+            self.status.setText('This endpoint group is not supplied by this Core.')
+        self._updating = False
+        self._draw()
+
+    def _draw(self, preserve=False):
+        if self.projection is not None:
+            self.figure = draw(self.canvas, sd.figure(self.rows, self.group.currentText(),
+                               self.projection['system'], selected_index(self.table)), preserve)
+
+    def _selected(self, *_):
+        if self._updating or self.projection is None:
+            return
+        i = selected_index(self.table)
+        row = self.rows[i] if i is not None else None
+        if row:
+            entry = row['entry']
+            lines = [f"SATNUM {row['satnum']} · {row['name']} · {row['family']}",
+                     f"Value: {fd.cell_text(entry['value']) if entry['value'] is not None else 'Not supplied'} "
+                     f"{entry['unit'] or ''}",
+                     f"State: {entry['state'].replace('_', ' ')} · {entry['reason']}",
+                     f"Definition: {entry['definition']}", f"OPM function: {entry['opm_function']}"]
+            if entry.get('depends_on'):
+                lines.append('Dependencies: ' + ', '.join(entry['depends_on']))
+            if entry.get('interpolation'):
+                it = entry['interpolation']
+                lines.append(f"Core interpolation: {it['argument_column']} = {fd.cell_text(it['argument'])}; "
+                             f"weight1 = {it['weight1']!r}")
+            lines.extend(['', 'Exact Core evidence:', json.dumps(row, indent=2, ensure_ascii=False)])
+            self.detail.setPlainText('\n'.join(lines))
+        else:
+            self.detail.clear()
+        self.refs.clear()
+        for ref in row['refs'] if row else []:
+            self.refs.addItem(ref['table'].upper() + ' · ' +
+                              ', '.join(f"{k['column']}={k['value']}" for k in ref['key']), ref)
+        self.refs.setEnabled(bool(self.refs.count()))
+        self.inspect.setEnabled(bool(self.refs.count()))
+        self._draw(True)
+
+    def _clicked(self, role, point):
+        if role != 'simulator_endpoint' or self.figure is None:
+            return
+        i = RegionalRockView._point_ref(self.figure, point)
+        if i is not None:
+            self.table.selectRow(i)
+            self.table.scrollTo(self.model.index(i, 0))

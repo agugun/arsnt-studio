@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add native OPM unscaled saturation, relative permeability and capillary pressure endpoints by SATNUM, with Core states, phase basis, interpolation metadata and exact source-row navigation, separately from notebook diagnostics and engineering acceptance (#125)
+
 - Add native Core-derived SCAL endpoints by SATNUM, mobile-oil notebook guide, SATNUM/ROCKNUM population and coverage evidence, and ROCK reference pressure/compressibility with exact source-row navigation and recorded Core diagnostic bounds; keep engineering acceptance separate (#123)
 
 - Add native stored rock QA/QC from Core’s declared res dataset v1: saturation-function and capillary-pressure plots by SATNUM, exact source rows, ROCK reference properties, mapped diagnostic links and array read states, with existing review unchanged (#121)

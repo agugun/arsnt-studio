@@ -653,7 +653,10 @@ class StudyReader:
             raise ValueError('Unable to read stored rock QA/QC from ARSNT Core.') from exc
         if Connection.load(self.connection.config) != self.connection:
             raise ValueError('Workspace storage paths changed during the read. Reopen the configuration.')
-        return parse_dataset(result.stdout, result.returncode, version_id, result.stderr)
+        data = parse_dataset(result.stdout, result.returncode, version_id, result.stderr)
+        if 'simulator_endpoints' not in self.contract['commands']['res qc-data']['json']:
+            data.pop('simulator_endpoints', None)
+        return data
 
     def inventory_command(self, study: str, *, raw_inbox: bool = False) -> tuple[str, list[str]]:
         executable = self._verified_cli()
