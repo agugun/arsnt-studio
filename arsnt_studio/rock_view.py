@@ -10,6 +10,7 @@ from .backend import Connection, StudyReader
 from .fluid_view import SourceRows, Outcomes, _Signals, _label, _table
 from . import fluid_data as fd, rock_data as rd
 from .plot_canvas import NativePlotCanvas
+from .rock_regional_view import RegionalRockView
 
 
 class RockOutcomes(Outcomes):
@@ -94,6 +95,9 @@ class RockStoredView(QWidget):
         line.addWidget(self.refs_combo,1);line.addWidget(self.inspect)
         cl.addLayout(line)
         self.tabs.addTab(checks,'Core diagnostics')
+        self.regional_view=RegionalRockView(self)
+        self.tabs.addTab(self.regional_view,'Endpoints and regions')
+        self.regional_view.inspect_ref.connect(self._inspect_ref)
         self.table_combo.currentIndexChanged.connect(self._table_changed)
         self.region_combo.currentIndexChanged.connect(self._filter)
         self.property_combo.currentIndexChanged.connect(self._draw)
@@ -105,9 +109,13 @@ class RockStoredView(QWidget):
 
     def set_theme(self,theme):
         self.canvas.set_theme(theme)
+        self.regional_view.set_theme(theme)
 
     def reset_zoom(self):
-        self.canvas.reset_view()
+        if self.tabs.currentWidget() is self.regional_view:
+            self.regional_view.reset_zoom()
+        else:
+            self.canvas.reset_view()
 
     def _clear(self):
         self._updating=True
@@ -122,6 +130,7 @@ class RockStoredView(QWidget):
         self.context.setToolTip('')
         self.gaps.setToolTip('')
         self.canvas.clear('No stored rock data loaded.')
+        self.regional_view.clear()
         self.tabs.setCurrentIndex(0)
         self._updating=False
 
@@ -183,6 +192,7 @@ class RockStoredView(QWidget):
         self.outcomes_model.replace(data['outcomes'])
         self._updating=False
         self._table_changed()
+        self.regional_view.set_dataset(data)
 
     def _table_changed(self,*_):
         if self._updating or not self._dataset:return
@@ -270,9 +280,13 @@ class RockStoredView(QWidget):
         self.inspect.setEnabled(bool(self.refs_combo.count()))
 
     def _inspect(self):
-        ref=self.refs_combo.currentData()
-        if not ref:return
-        self.table_combo.setCurrentIndex(self.table_combo.findData(ref['table']))
+        self._inspect_ref(self.refs_combo.currentData())
+
+    def _inspect_ref(self,ref):
+        if not ref or self._dataset is None:return
+        table_index=self.table_combo.findData(ref['table'])
+        if table_index<0:return
+        self.table_combo.setCurrentIndex(table_index)
         self.region_combo.setCurrentIndex(0)
         i=self.rows_model.indices.get(fd.row_key(ref))
         if i is not None:

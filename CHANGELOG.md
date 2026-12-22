@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add native Core-derived SCAL endpoints by SATNUM, mobile-oil notebook guide, SATNUM/ROCKNUM population and coverage evidence, and ROCK reference pressure/compressibility with exact source-row navigation and recorded Core diagnostic bounds; keep engineering acceptance separate (#123)
+
 - Add native stored rock QA/QC from Core’s declared res dataset v1: saturation-function and capillary-pressure plots by SATNUM, exact source rows, ROCK reference properties, mapped diagnostic links and array read states, with existing review unchanged (#121)
 
 - Extend native fluid readiness with captured laboratory and EOS pressure observations by experiment property, separate stored and captured units, property-specific extrema/counts and exact linked excluded/invalid source rows (#119)
