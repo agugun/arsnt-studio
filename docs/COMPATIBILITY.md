@@ -187,3 +187,21 @@ the stored tables; project/revision changes invalidate both. No
 calculated pressure multipliers, laboratory SCAL, active-cell coverage,
 new command, schema change or engineering write. See
 [#123 handover](handover/issue-123.md).
+
+## OPM unscaled table endpoints (#125)
+
+The **Endpoints and regions → OPM unscaled endpoints** page consumes
+the optional Core-declared `simulator_endpoints` field in rock dataset
+v1 (Core #477/#479, merged PRs #478/#480). Eight saturation endpoints,
+seven Kr endpoints and PCW/PCG use original stored units and Core's
+typed results, state/reason, definition, OPM function, exact row refs,
+dependency and interpolation metadata. Markers have categorical
+horizontal offsets within each SATNUM for readability only. No endpoint
+or interpolation calculation is performed by Studio. Core's reported
+phase activity is inferred from stored tables, not deck phase flags;
+TOLCRIT is the recorded OPM default, and ENDSCALE and deck TOLCRIT
+are not evaluated. Older Core with no optional section retains existing
+notebook and stored evidence; the intermediate eight-endpoint contract
+is supported. Invalid optional evidence is isolated. No eligibility,
+new rule, schema migration, additional command or engineering write.
+See [#125 handover](handover/issue-125.md).
