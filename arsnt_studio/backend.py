@@ -657,7 +657,7 @@ class StudyReader:
         if Connection.load(self.connection.config) != self.connection:
             raise ValueError('Workspace storage paths changed during the read. Reopen the configuration.')
         data = parse_dataset(result.stdout, result.returncode, version_id, result.stderr)
-        for optional in ('simulator_endpoints', 'rock_pore_volume', 'rock_record_selection_qc'):
+        for optional in ('simulator_endpoints', 'rock_pore_volume', 'rock_record_selection_qc', 'rock_table_origin'):
             if optional not in self.contract['commands']['res qc-data']['json']:
                 data.pop(optional, None)
         return data
