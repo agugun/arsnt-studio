@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add native illustrative ROCK pore-volume multiplier plots over an explicitly entered absolute pressure range, using Core’s pinned OPM second-order formula and stored coefficients, with exact row provenance, no inferred deck selection or engineering acceptance, and distinct numeric tick labels (#127)
+
 - Add native OPM unscaled saturation, relative permeability and capillary pressure endpoints by SATNUM, with Core states, phase basis, interpolation metadata and exact source-row navigation, separately from notebook diagnostics and engineering acceptance (#125)
 
 - Add native Core-derived SCAL endpoints by SATNUM, mobile-oil notebook guide, SATNUM/ROCKNUM population and coverage evidence, and ROCK reference pressure/compressibility with exact source-row navigation and recorded Core diagnostic bounds; keep engineering acceptance separate (#123)
