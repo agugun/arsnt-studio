@@ -45,7 +45,7 @@ def test_study_missing(workspace):
     with pytest.raises(ValueError): StudyReader(workspace).snapshot(100)
 
 
-@pytest.mark.parametrize('version', [0, 24, 26])
+@pytest.mark.parametrize('version', [0, 24, 27])
 def test_unsupported_schema_is_unchanged(workspace, version):
     with sqlite3.connect(workspace.database) as con:
         con.execute(f'PRAGMA user_version = {version}')
@@ -130,7 +130,7 @@ def test_core_without_contract_command(workspace, monkeypatch):
 @pytest.mark.parametrize('changes, message', [
     ({'contract': 2}, 'has contract 2; this Studio supports contract 1'),
     ({'contract': '1'}, 'has contract 1; this Studio supports'),
-    ({'schema': 26}, 'uses database schema 26; this Studio reads schema 25'),
+    ({'schema': 27}, 'uses database schema 27; this Studio reads schemas 25 and 26'),
     ({'no_workspace': True}, 'did not report this workspace'),
     ({'ws_database': '/elsewhere/opm.db'}, 'read a different database'),
 ])

@@ -230,3 +230,21 @@ isolated. Numeric tick labels retain existing formatting unless distinct
 ticks otherwise round to identical strings. No new engineering verdict,
 threshold, command, schema, acceptance or persistence. See
 [#127 handover](handover/issue-127.md).
+
+
+## ROCK selector evidence (#129, development)
+
+Studio reads Core contract 1 with database schema 25 **or** 26. Core #486's
+`res_rock_selector` migration only adds a constrained `rock_selector` column
+and index to `res_model_versions`; existing exposed Studio read columns and
+their meanings remain unchanged. Studio checks the actual database schema
+against Core's contract on each verified CLI read. Pending migration,
+mismatched schema, and any other schema are refused; only Core migrates.
+
+Core #484 (`f3c46285`) provides rock dataset v1 with a v1 source fingerprint and
+no stored selector; Core #491 (`af85b228`) provides dataset v1 with fingerprint
+format v2 and optional declared `rock_record_selection_qc`. The new ROCK record
+selection page consumes the latter when declared. It displays Core evidence
+and navigates to exact ROCK source rows. PVTNUM coverage and actual deck
+behaviour are explicitly not determined, and no acceptance is implied.
+See [the #129 handover](handover/issue-129.md) for the tested pairs and scope.

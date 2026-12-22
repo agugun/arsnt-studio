@@ -6,6 +6,7 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QSplitter,
                                 QTabWidget, QVBoxLayout, QWidget)
 from . import fluid_data as fd, rock_regional_data as rd, rock_simulator_data as sd, rock_pore_volume_data as pv
+from . import rock_selection_data as selection
 from .fluid_view import _label, _table
 from .plot_canvas import NativePlotCanvas
 
@@ -120,6 +121,9 @@ class RegionalRockView(QWidget):
         self.pore_volume = PoreVolumeView(self)
         self.pages.addTab(self.pore_volume, 'Pore-volume multiplier')
         self.pore_volume.inspect_ref.connect(self.inspect_ref)
+        self.selector = RockSelectorView(self)
+        self.pages.addTab(self.selector, "ROCK record selection")
+        self.selector.inspect_ref.connect(self.inspect_ref)
         self.group.currentIndexChanged.connect(self._endpoint_group)
         self.ep_table.selectionModel().selectionChanged.connect(self._endpoint_selected)
         self.endpoint_canvas.point_clicked.connect(self._endpoint_clicked)
@@ -157,6 +161,7 @@ class RegionalRockView(QWidget):
         self.endpoint_canvas.clear(message);self.rock_canvas.clear(message)
         self.simulator.clear()
         self.pore_volume.clear()
+        self.selector.clear()
         self.pages.setCurrentIndex(0)
         self._updating=False
 
@@ -193,6 +198,7 @@ class RegionalRockView(QWidget):
         self._endpoint_group();self._draw_rock()
         self.simulator.set_dataset(data)
         self.pore_volume.set_dataset(data)
+        self.selector.set_dataset(data)
 
     def _endpoint_group(self,*_):
         if self._updating or not self._projection:return
@@ -509,8 +515,10 @@ class PoreVolumeView(QWidget):
             self.clear('Pore-volume evidence not supplied by this Core.')
             return
         p = self.projection
-        self.context.setText('ROCK record selector not determined for this res revision. '
-                             'PVTNUM is the OPM default; ARSNT-built decks use PVTNUM, not necessarily ROCKNUM.')
+        stored = p['selector'].get('stored_selector')
+        self.context.setText((f'Stored ROCK selector: {stored}. ' if stored else
+                              'Stored ROCK selector not supplied by this Core. PVTNUM is the OPM default. ')
+                             + 'Actual deck selection is not determined here.')
         self.context.setToolTip(p['selector']['opm_rule'] + '\n' + p['selector']['arsnt_built_decks'])
         pu, cu = p['units']['p_ref'], p['units']['cr']
         self.unit_label.setText(f'Absolute pressure ({pu})')
@@ -604,3 +612,96 @@ class PoreVolumeView(QWidget):
         i = selected_index(self.table)
         if i is not None and self.projection:
             self.inspect_ref.emit(self.projection['records'][i]['ref'])
+
+
+class RockSelectorView(QWidget):
+    """Native evidence and exact source navigation; no engineering decision."""
+    inspect_ref = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        root = QVBoxLayout(self)
+        self.status = _label()
+        self.context = _label()
+        root.addWidget(self.status)
+        root.addWidget(self.context)
+        self.details = QPlainTextEdit()
+        self.details.setReadOnly(True)
+        self.model = EvidenceRows(self)
+        self.table = _table(self.model)
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(self.details)
+        split.addWidget(self.table)
+        split.setSizes([330, 180])
+        self.inspect = QPushButton('Inspect original ROCK row')
+        root.addWidget(self.inspect)
+        root.addWidget(split, 1)
+        self.table.selectionModel().selectionChanged.connect(self._selected)
+        self.inspect.clicked.connect(self._inspect)
+        self.clear()
+
+    def clear(self, message='No ROCK selector evidence loaded.'):
+        self.projection = None
+        self.status.setText(message)
+        self.context.clear()
+        self.details.clear()
+        self.model.replace([], [])
+        self.inspect.setEnabled(False)
+
+    def set_dataset(self, data):
+        self.clear()
+        try:
+            p = selection.project(data)
+        except ValueError as exc:
+            self.clear(str(exc) + ' · Other rock evidence remains available.')
+            return
+        if p is None:
+            self.clear('ROCK selector evidence not supplied by this Core.')
+            return
+        self.projection = p
+        b = p['block']
+        c, pr, deck = b['coverage'], b['provenance'], b['deck_behaviour']
+        self.status.setText(f"Stored selector: {b['stored_selector']} · Core coverage: {c['state'].replace('_', ' ')} · Reported problems: {len(c['problems'])}")
+        self.context.setText('Actual deck selection: not determined · Evidence only, not engineering acceptance.')
+        lines = ['SELECTOR PROVENANCE', pr['basis'].replace('_', ' '), pr['reason']]
+        if pr['spec_rock_regions'] is not None:
+            lines.append('Recorded spec rock_regions: ' + pr['spec_rock_regions'])
+        lines += ['', 'REGIONAL COVERAGE', c['reason'] or 'Core evaluated the available evidence.']
+        if c['array'] is not None:
+            a = c['array']
+            lines += ['ROCK record numbering: ' + c['numbering'].replace('_', ' '),
+                      f"ROCKNUM source: {a['source']} · {a['state']} · {a['reason']}"]
+        vc = c['value_coverage']
+        if vc is not None:
+            lines.append('Region value coverage: ' + vc['state'].replace('_', ' '))
+            if vc['reason']:
+                lines.append(vc['reason'])
+            for title, key in [('Used region values', 'region_values'), ('Missing ROCK records', 'missing_records'),
+                               ('Records not referenced (information only)', 'records_not_referenced')]:
+                vals = vc[key]
+                lines.append(title + ': ' + ('Not supplied' if vals is None else
+                                             ', '.join(map(str, vals)) if vals else 'None reported'))
+        lines += ['', 'CORE REPORTED PROBLEMS']
+        lines += [v['code'] + ': ' + v['message'] for v in c['problems']] or ['None reported; not a pass verdict.']
+        lines += ['', 'DECK BEHAVIOUR — NOT DETERMINED', deck['reason'], deck['rockopts'], deck['rockcomp']]
+        checks = deck['deck_build_checks']
+        lines += [checks['source'], 'Built models: ' + checks['built_models'],
+                  'Imported models: ' + checks['imported_models'],
+                  'Applies to this version: ' + checks['applies_to_this_version'], b['note']]
+        self.details.setPlainText('\n'.join(lines))
+        self.model.replace(['ROCK record', 'Reference pressure (' +
+                            ('bar' if data['revision']['unit_system'] == 'METRIC' else 'psia') + ')',
+                            'Compressibility (' +
+                            ('1/bar' if data['revision']['unit_system'] == 'METRIC' else '1/psi') + ')'],
+                           [(fd.cell_text(r['values']['region']), fd.cell_text(r['values']['p_ref']),
+                             fd.cell_text(r['values']['cr'])) for r in p['rows']])
+        for i, width in enumerate((130, 230, 230)):
+            self.table.setColumnWidth(i, width)
+
+    def _selected(self, *_):
+        self.inspect.setEnabled(self.projection is not None and selected_index(self.table) is not None)
+
+    def _inspect(self):
+        i = selected_index(self.table)
+        if self.projection is not None and i is not None:
+            self.inspect_ref.emit(self.projection['rows'][i]['ref'])

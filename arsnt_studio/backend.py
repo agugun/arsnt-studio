@@ -22,7 +22,8 @@ REVIEW_SEVERITIES = ('change', 'question', 'note')
 # revision and database schema are checked, never the version string. arsnt_meta.schema_by is the release that last
 # migrated the schema (a release without a migration leaves it as it was), so it is shown, never compared.
 SUPPORTED_CONTRACTS = frozenset({1})
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 25  # legacy fixture/default
+SUPPORTED_SCHEMAS = frozenset({25, 26})
 CONTRACT_TIMEOUT = 10
 REVIEW_LIST_TIMEOUT = 30
 WAITING_TTL = 60.0      # Core is asked again at least this often (s), and whenever what it checks may have changed
@@ -36,9 +37,10 @@ WAITING_SCAN = 5000     # folders and entries looked at for the fingerprint; pas
 
 def check_schema(con):
     version = con.execute('PRAGMA user_version').fetchone()[0]
-    if version != SCHEMA_VERSION:
-        raise ValueError(f'Unsupported ARSNT database schema {version}. Studio supports schema {SCHEMA_VERSION}. '
+    if version not in SUPPORTED_SCHEMAS:
+        raise ValueError(f'Unsupported ARSNT database schema {version}. Studio supports schemas 25 and 26. '
                          'Run `arsnt contract` in the workspace for the recovery.')
+    return version
 
 
 # What a terminal decision is told the engineer was shown (agugun/arsnt#339), by review type: the option for each.
@@ -72,8 +74,8 @@ def parse_contract(stdout: str, returncode: int, connection: 'Connection', *, st
     if type(contract) is not int or contract not in SUPPORTED_CONTRACTS:
         raise ValueError(f'ARSNT {core} has contract {contract}; this Studio supports contract '
                          f'{", ".join(map(str, sorted(SUPPORTED_CONTRACTS)))}. Install a matching Studio or ARSNT.')
-    if schema != SCHEMA_VERSION:
-        raise ValueError(f'ARSNT {core} uses database schema {schema}; this Studio reads schema {SCHEMA_VERSION}. '
+    if type(schema) is not int or schema not in SUPPORTED_SCHEMAS:
+        raise ValueError(f'ARSNT {core} uses database schema {schema}; this Studio reads schemas 25 and 26. '
                          'Install a matching Studio or ARSNT.')
     if not isinstance(ws, dict) or not isinstance(ws.get('state'), str):
         raise ValueError('ARSNT did not report this workspace in its contract.')
@@ -610,7 +612,8 @@ class StudyReader:
             raise ValueError('Unable to check the installed ARSNT CLI.') from exc
         self.contract = parse_contract(result.stdout, result.returncode, self.connection, stderr=result.stderr)
         with readonly(self.connection.database) as con:
-            check_schema(con)
+            if check_schema(con) != self.contract['schema']:
+                raise ValueError('Core contract and workspace database schema disagree. Reopen the configuration.')
         return executable
 
     def read_fluid_qc_data(self, version_id: int) -> dict:
@@ -654,7 +657,7 @@ class StudyReader:
         if Connection.load(self.connection.config) != self.connection:
             raise ValueError('Workspace storage paths changed during the read. Reopen the configuration.')
         data = parse_dataset(result.stdout, result.returncode, version_id, result.stderr)
-        for optional in ('simulator_endpoints', 'rock_pore_volume'):
+        for optional in ('simulator_endpoints', 'rock_pore_volume', 'rock_record_selection_qc'):
             if optional not in self.contract['commands']['res qc-data']['json']:
                 data.pop(optional, None)
         return data
