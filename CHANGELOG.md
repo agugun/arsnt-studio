@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Link geological review comments and views both ways: open a comment on the view it was made on with its anchor pinned, show another revision's comment here with what this revision lacks or load its own revision, select a comment from its pin on the map or section, and say when a comment has no view to open (#135)
+
 - Add native geological I/J cross-sections through a Core-confirmed cell or a well, opening a layer-map cell's sections from its pin with Core's own IJK identity, active state and values, labelling physical-coordinate and grid-index views, carrying the selection across revisions with what each lacks reported rather than clamped, and drawing Core's plotly typed-array figures, which the native canvas previously left empty (#133)
 
 - Add native Core ROCK selector provenance, regional coverage and source-row evidence; retain older rock datasets, distinguish stored selection from actual deck behaviour, and support matching Core database schemas 25 and 26 without migrations or new engineering rules (#129)
