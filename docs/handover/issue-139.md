@@ -55,7 +55,11 @@ Environment: Linux container, Python 3.13.18, PySide6-Essentials 6.12.1, pytest 
 - Live Core: with Core's checkout and its venv's site-packages on `PYTHONPATH`, and `JUPYTER_PATH` set to Core's venv
   `share/jupyter` (the import's QC notebook needs nbconvert's templates), `-k live` over the three geo test files:
   3 passed (M0D.1's, M0D.2's and M0D.3's).
-- Regression, file by file with a 1500 s limit per file: running (filled in when it ends).
+- Regression, file by file with a 1500 s limit per file: 557 passed, 11 skipped, 0 failed, no timeouts. The
+  baseline is M0D.2's recorded run on the same code as `main` c8953cf (547 passed, 10 skipped,
+  `docs/handover/issue-135.md`; not re-run). The difference is the new file: 10 passed, 1 `real_core` skip.
+  `test_review_decision.py` gave 66 passed (986 s). The skips are the same as on `main`: 6 in `test_package_readiness`
+  and 2 in `test_spe1_integration`, which need a workspace, plus the three `real_core` tests.
 
 ## Not verified
 
