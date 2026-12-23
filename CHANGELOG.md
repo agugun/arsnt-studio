@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Locate a geological QC finding in the spatial viewer: say which cells, layers, wells or zones Core recorded it is about (or that an older report didn't record them), step through its cells to the layer map with each cell pinned and its I/J sections offered, and mark the cells at Core's own cell centres on layer maps and by-layer sections, without guessing a position Core's figure doesn't give (#139)
+
 - Link geological review comments and views both ways: open a comment on the view it was made on with its anchor pinned, show another revision's comment here with what this revision lacks or load its own revision, select a comment from its pin on the map or section, and say when a comment has no view to open (#135)
 
 - Add native geological I/J cross-sections through a Core-confirmed cell or a well, opening a layer-map cell's sections from its pin with Core's own IJK identity, active state and values, labelling physical-coordinate and grid-index views, carrying the selection across revisions with what each lacks reported rather than clamped, and drawing Core's plotly typed-array figures, which the native canvas previously left empty (#133)
