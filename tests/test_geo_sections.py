@@ -26,8 +26,8 @@ FIXTURE = Path(__file__).parent / 'fixtures' / 'geo-section-2x2x2.json.gz'
 RECORDER = Path(__file__).parents[1] / 'tools' / 'record_geo_section_fixture.py'
 
 
-def recorded():
-    with gzip.open(FIXTURE, 'rt') as f:
+def recorded(fixture: Path = FIXTURE):
+    with gzip.open(fixture, 'rt') as f:
         return json.load(f)
 
 
@@ -38,8 +38,8 @@ def _same_spec(a: dict, b: dict) -> bool:
 class Replay:
     """Core's recorded answers, served on loopback; a request it has no answer for fails the test loudly."""
 
-    def __init__(self):
-        self.calls = recorded()['calls']
+    def __init__(self, fixture: Path = FIXTURE):
+        self.calls = recorded(fixture)['calls']
         self.asked: list[tuple[str, str, dict | None]] = []
         self.posted: list[dict] = []
         replay = self
