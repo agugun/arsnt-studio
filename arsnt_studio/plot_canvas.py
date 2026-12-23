@@ -394,8 +394,13 @@ class NativePlotCanvas(QWidget):
                     if label not in x_cats:
                         x_cats.append(label)
                     xs_all.append(float(x_cats.index(label)))
+                elif ttype == 'bar' and self._bar_rects(tr) is not None:
+                    # Core's own bins (M0D.4): bars span x +- width/2, from 0 to y
+                    for x0, x1, h in self._bar_rects(tr):
+                        xs_all.extend([x0, x1])
+                        ys_all.extend([0.0, h])
                 else:
-                    # scatter / bar
+                    # scatter (and a bar trace this canvas can't draw as bars)
                     raw_x = tr.get('x') or []
                     raw_y = tr.get('y') or []
                     for v in raw_x:
@@ -469,6 +474,20 @@ class NativePlotCanvas(QWidget):
         if is_log:
             lo = max(lo, min(vals) * 0.8, 1e-12)
         return lo, hi
+
+    @staticmethod
+    def _bar_rects(tr: dict) -> list[tuple[float, float, float]] | None:
+        """A vertical bar trace with numeric x, y and width (one per bar or one for all) as (x0, x1, height); None
+        when it isn't one, and the trace is drawn as points instead. No binning: the bars are the trace's own."""
+        if str(tr.get('orientation') or 'v') != 'v':
+            return None
+        xs = [_to_float(v) for v in tr.get('x') or []]
+        ys = [_to_float(v) for v in tr.get('y') or []]
+        w = tr.get('width')
+        ws = [_to_float(v) for v in w] if isinstance(w, (list, tuple)) else [_to_float(w)] * len(xs)
+        if not xs or len(ys) != len(xs) or len(ws) != len(xs) or any(v is None for v in xs + ys + ws):
+            return None
+        return [(x - wd / 2.0, x + wd / 2.0, y) for x, y, wd in zip(xs, ys, ws)]
 
     @staticmethod
     def _histogram_bins(vals: list[float], nbins: int = 24) -> list[tuple[float, float, int]]:
@@ -688,6 +707,20 @@ class NativePlotCanvas(QWidget):
                 p1 = self._data_to_px(sp, x1, 0.0)
                 painter.drawRect(QRectF(p0, p1).normalized())
             return
+
+        if ttype == 'bar':
+            rects = self._bar_rects(tr)
+            if rects is not None:
+                fill = _parse_color((tr.get('marker') or {}).get('color'), color)
+                opacity = _to_float(tr.get('opacity'))
+                fill.setAlpha(int(255 * opacity) if opacity is not None and 0 < opacity <= 1 else 185)
+                painter.setBrush(QBrush(fill))
+                painter.setPen(QPen(fill.darker(120), 1))
+                for x0, x1, h in rects:
+                    p0 = self._data_to_px(sp, x0, h)
+                    p1 = self._data_to_px(sp, x1, 0.0)
+                    painter.drawRect(QRectF(p0, p1).normalized())
+                return
 
         if ttype == 'box':
             yvals = sorted(f for v in (tr.get('y') or []) if (f := _to_float(v)) is not None)

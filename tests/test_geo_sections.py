@@ -77,8 +77,9 @@ class Replay:
                         return self._send(c['status'], c['response'])
                     if self.path == '/api/locate' and _same_spec(c['body']['spec'], body.get('spec') or {}) \
                             and c['body']['role'] == body.get('role') \
-                            and (c['body']['point']['x'], c['body']['point']['y']) == \
-                            (round(body['point']['x']), round(body['point']['y'])):
+                            and (c['body']['point']['x'], c['body']['point']['y']) in \
+                            ((round(body['point']['x']), round(body['point']['y'])),     # a map or section cell
+                             (body['point']['x'], body['point']['y'])):                  # a crossplot point, exact
                         return self._send(c['status'], c['response'])
                 self._send(599, {'ok': False, 'message': f'not recorded: POST {self.path} {json.dumps(body)}'})
 

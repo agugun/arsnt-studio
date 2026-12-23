@@ -518,6 +518,16 @@ class NativeQCWorkbench(QWidget):
         self.viz_stack.addWidget(self.spec_tree)
         plot_layout.addWidget(self.viz_stack, 1)
 
+        # Core's numbers for a distributions or crossplot view (M0D.4, #141): shown as Core gives them
+        self.stats_table = QTreeWidget()
+        self.stats_table.setHeaderLabels(['Statistic (Core)', 'Value'])
+        self.stats_table.setRootIsDecorated(False)
+        self.stats_table.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.stats_table.header().setStretchLastSection(True)
+        self.stats_table.setMaximumHeight(190)
+        self.stats_table.setVisible(False)
+        plot_layout.addWidget(self.stats_table)
+
         self.hover_label = QLabel('Wheel: zoom · Right-drag or Shift+drag: pan · Double-click: reset · Click: pin anchor')
         self.hover_label.setObjectName('sectionHint')
         plot_layout.addWidget(self.hover_label)
@@ -971,6 +981,7 @@ class NativeQCWorkbench(QWidget):
         self.findings_table.setRowCount(0)
         self.select_finding(None, redraw=False)
         self._core_figure = None
+        self._render_stats('', None)
         self.qc_rollup.setText('')
         self.comments_table.setRowCount(0)
         self.thread_view.clear()
@@ -1191,6 +1202,9 @@ class NativeQCWorkbench(QWidget):
                 kw_box.currentIndexChanged.connect(self._on_control_changed)
                 self.dynamic_controls.addWidget(kw_box)
                 self._arg_widgets['kw'] = kw_box
+            dist = self._meta.get('distributions') if isinstance(self._meta.get('distributions'), dict) else None
+            if fig in ('distributions', 'poroperm') and dist is not None:
+                self._add_distribution_controls(fig, keywords, dist)
             if fig in ('layer_map', 'diff_map') and len(grid) >= 3:
                 self.dynamic_controls.addWidget(QLabel('Layer:'))
                 spin = QSpinBox()
@@ -1245,7 +1259,116 @@ class NativeQCWorkbench(QWidget):
                 spec['cell'] = [self._arg_widgets['cell_i'].value(), self._arg_widgets['cell_j'].value()]
             else:
                 spec['well'] = self._arg_widgets['well'].currentText()
+        if 'color_by' in spec and not spec['color_by']:          # "None": Core's uncoloured crossplot
+            spec.pop('color_by')
         return spec
+
+    # ------------------------------------------------------------ geo distributions (M0D.4, #141)
+    WEIGHT_LABELS = {'cells': 'By cell', 'pore_volume': 'Pore volume'}
+
+    def _add_distribution_controls(self, fig: str, keywords: list, dist: dict):
+        """The choices Core lists for these views (meta.distributions), nothing else: a weight or region keyword this
+        model lacks is never offered."""
+        if fig == 'distributions':
+            self.dynamic_controls.addWidget(QLabel('Property:'))
+            kw_box = QComboBox()
+            kw_box.addItems([str(k) for k in keywords])
+            if 'PORO' in keywords:
+                kw_box.setCurrentText('PORO')                 # Core's default
+            kw_box.currentIndexChanged.connect(self._on_distribution_kw_changed)
+            self.dynamic_controls.addWidget(kw_box)
+            self._arg_widgets['kw'] = kw_box
+            self.dynamic_controls.addWidget(QLabel('Weight:'))
+            weight = QComboBox()
+            for w in dist.get('weights') or ['cells']:
+                weight.addItem(self.WEIGHT_LABELS.get(str(w), str(w)), str(w))
+            weight.setToolTip('Weights Core offers for this model; pore volume needs cell geometry')
+            weight.currentIndexChanged.connect(self._on_control_changed)
+            self.dynamic_controls.addWidget(weight)
+            self._arg_widgets['weight'] = weight
+            log = QCheckBox('Log')
+            log.setChecked(kw_box.currentText() in (dist.get('log_keywords') or []))
+            log.toggled.connect(self._on_control_changed)
+            self.dynamic_controls.addWidget(log)
+            self._arg_widgets['log'] = log
+        else:
+            self.dynamic_controls.addWidget(QLabel('Colour by:'))
+            color = QComboBox()
+            color.addItem('None', '')
+            for k in dist.get('color_by') or []:
+                color.addItem(str(k), str(k))
+            color.setEnabled(bool(dist.get('color_by')))
+            color.setToolTip('Region keywords Core offers for this model' if dist.get('color_by')
+                             else 'This model has no region keyword to colour by')
+            color.currentIndexChanged.connect(self._on_control_changed)
+            self.dynamic_controls.addWidget(color)
+            self._arg_widgets['color_by'] = color
+
+    def _on_distribution_kw_changed(self):
+        """A new property takes Core's log default for it (permeabilities on a log axis)."""
+        log = self._arg_widgets.get('log')
+        dist = (self._meta or {}).get('distributions') or {}
+        if isinstance(log, QCheckBox) and not self._building_controls:
+            log.blockSignals(True)
+            log.setChecked(self._arg_widgets['kw'].currentText() in (dist.get('log_keywords') or []))
+            log.blockSignals(False)
+        self._on_control_changed()
+
+    NOT_GIVEN = 'not given by Core'
+
+    def _render_stats(self, fig: str, stats):
+        """Core's statistics for this view, row by row; a key Core didn't send says so, never a number of Studio's."""
+        self.stats_table.clear()
+        if fig not in ('distributions', 'poroperm'):
+            self.stats_table.setVisible(False)
+            return
+        self.stats_table.setVisible(True)
+        if not isinstance(stats, dict):
+            QTreeWidgetItem(self.stats_table, ['Statistics', f'{self.NOT_GIVEN} (this Core predates #500)'])
+            return
+
+        def fmt(v):
+            if v is None:
+                return self.NOT_GIVEN
+            if isinstance(v, bool):
+                return 'yes' if v else 'no'
+            if isinstance(v, int):
+                return f'{v:,}'
+            if isinstance(v, float):
+                return f'{v:.6g}'
+            return str(v)
+
+        def block(title: str, st: dict, log: bool):
+            QTreeWidgetItem(self.stats_table, [title, ''])
+            rows = [('Active cells with a value', 'count'), ('Inactive cells', 'inactive'),
+                    ('Active cells missing a value', 'missing')]
+            if log:
+                rows.append(('At or below 0, not on the log axis', 'off_log_axis'))
+            if st.get('weight') == 'pore_volume':
+                rows.append(('Without a pore volume', 'no_weight'))
+            rows += [('Min', 'min'), ('Max', 'max'), ('Mean', 'mean'), ('Std', 'std'), ('Median', 'median'),
+                     ('P10', 'P10'), ('P50', 'P50'), ('P90', 'P90')]
+            for label, key in rows:
+                QTreeWidgetItem(self.stats_table, [f'  {label}', fmt(st.get(key))])
+            QTreeWidgetItem(self.stats_table, ['  Weight', self.WEIGHT_LABELS.get(str(st.get('weight')),
+                                                                              fmt(st.get('weight')))])
+            QTreeWidgetItem(self.stats_table, ['  Percentiles', fmt(st.get('percentiles'))])
+            for lim in st.get('outside_qc_limits') or []:
+                QTreeWidgetItem(self.stats_table, [f"  Outside QC limit: {lim.get('limit', '')}", fmt(lim.get('count'))])
+
+        if fig == 'distributions':
+            st = stats.get('stats') if isinstance(stats.get('stats'), dict) else {}
+            block(str(stats.get('kw') or 'Property'), st, bool(stats.get('log')))
+        else:
+            cells = stats.get('cells') if isinstance(stats.get('cells'), dict) else {}
+            QTreeWidgetItem(self.stats_table, ['Crossplot', ''])
+            for label, key in (('Cells drawn', 'drawn'), ('Which cells', 'selection'), ('Drawing cap', 'cap'),
+                               ('Active cells with both values', 'paired'), ('Inactive cells', 'inactive'),
+                               ('Missing PORO or PERMX', 'missing'), ('PERMX at or below 0, not drawn', 'off_log_axis')):
+                QTreeWidgetItem(self.stats_table, [f'  {label}', fmt(cells.get(key))])
+            per = stats.get('stats') if isinstance(stats.get('stats'), dict) else {}
+            for kw, log in (('PORO', False), ('PERMX', True)):
+                block(kw, per.get(kw) if isinstance(per.get(kw), dict) else {}, log)
 
     # ------------------------------------------------------------ geo sections (M0D.1)
     def _add_section_controls(self, grid: list, wells: list):
@@ -1316,6 +1439,13 @@ class NativeQCWorkbench(QWidget):
             notes.append(f"layer {spec.pop('layer')} is outside {where} (1..{grid[2]})")
         if spec.get('well') and spec['well'] not in [str(w) for w in meta.get('wells') or []]:
             notes.append(f"well {spec.pop('well')} is not in {where}")
+        dist = meta.get('distributions') if isinstance(meta.get('distributions'), dict) else {}
+        if spec.get('weight') and spec['weight'] not in (dist.get('weights') or ['cells']):
+            notes.append(f"the {self.WEIGHT_LABELS.get(spec['weight'], spec['weight']).lower()} weight is not "
+                         f"available in {where}")
+            spec.pop('weight')
+        if spec.get('color_by') and spec['color_by'] not in (dist.get('color_by') or []):
+            notes.append(f"region keyword {spec.pop('color_by')} is not in {where}")
         self._notice(f'{lead}: ' + '; '.join(notes) + '. Showing the default instead.' if notes else '')
         return spec
 
@@ -1413,11 +1543,13 @@ class NativeQCWorkbench(QWidget):
             res = self._client.view(spec)
         except ReviewClientError as exc:
             self.canvas.clear(f'Core could not render view "{spec["fig"]}":\n{exc}')
+            self._render_stats('', None)
             return
         echoed = res.get('spec') or spec
         mismatch = self._section_mismatch(spec, echoed)
         if mismatch:
             self._current_spec = None
+            self._render_stats('', None)
             self.canvas.clear(mismatch)
             self._notice(mismatch)
             return
@@ -1431,6 +1563,7 @@ class NativeQCWorkbench(QWidget):
         else:
             self.canvas.set_figure(res.get('figure'))          # the canvas says what it cannot read
         self._show_basis(self._core_figure or {})
+        self._render_stats(echoed.get('fig', ''), res.get('stats'))
         meta = self._meta or {}
         self._carry = {'kind': meta.get('kind', ''), 'model_name': meta.get('model_name', ''),
                        'spec': {k: v for k, v in echoed.items() if k not in ('version_id', 'preview_id')}}
@@ -1641,7 +1774,9 @@ class NativeQCWorkbench(QWidget):
             return
         try:
             res = self._client.locate(self._current_spec, role, point)
-        except ReviewClientError:
+        except ReviewClientError as exc:
+            if role == 'cells':                        # Core refused a crossplot point (#502): say why, pin nothing
+                self._notice(f'Core did not locate that point: {exc}')
             return
         if 'comment' in res and 'anchor' not in res:          # a comment pin Core drew (M0D.2)
             if not self.select_comment(res['comment']):
