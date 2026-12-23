@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .plot_canvas import NativePlotCanvas
+from .plot_canvas import NativePlotCanvas, TypedArrayError, decode_figure
 from .fluid_view import FluidStoredView
 from .rock_view import RockStoredView
 from .backend import Connection
@@ -344,6 +344,9 @@ class NativeQCWorkbench(QWidget):
         self._building_controls = False
         # the last view drawn, {kind, model_name, spec}: offered again on another revision of the same model (M0D.1)
         self._carry: dict | None = None
+        self._finding: dict | None = None            # the selected QC finding and what Core says it is about (M0D.3)
+        self._finding_targets: list[dict] = []
+        self._core_figure: dict | None = None        # Core's figure as drawn, without Studio's overlay
         self._study = ''
         # set by the app (#32): board_check(kind, version_id) -> review_decision.Eligibility on the board as it is;
         # recheck(kind, version_id, action, before) -> why not, after reading the study again, or None
@@ -538,6 +541,31 @@ class NativeQCWorkbench(QWidget):
         self.findings_table = _make_compact_table(['Area', 'Check', 'Status', 'Detail'])
         self.findings_table.cellClicked.connect(self._on_finding_clicked)
         qc_layout.addWidget(self.findings_table, 1)
+        # what the selected finding is about, as Core recorded it (#497), and its cells to step through (M0D.3, #139)
+        self.finding_affects_label = QLabel('')
+        self.finding_affects_label.setWordWrap(True)
+        self.finding_affects_label.setVisible(False)
+        qc_layout.addWidget(self.finding_affects_label)
+        nav = QHBoxLayout()
+        self.finding_target_combo = QComboBox()
+        self.finding_target_combo.setToolTip("The cells, layers and wells Core recorded for this finding, in its order")
+        self.finding_target_combo.activated.connect(self.go_to_finding_target)
+        nav.addWidget(self.finding_target_combo, 1)
+        self.finding_prev_btn = QPushButton('Previous')
+        self.finding_prev_btn.clicked.connect(lambda: self._step_finding_target(-1))
+        nav.addWidget(self.finding_prev_btn)
+        self.finding_next_btn = QPushButton('Next')
+        self.finding_next_btn.clicked.connect(lambda: self._step_finding_target(1))
+        nav.addWidget(self.finding_next_btn)
+        self.finding_clear_btn = QPushButton('Clear')
+        self.finding_clear_btn.setToolTip("Stop marking this finding's cells")
+        self.finding_clear_btn.clicked.connect(lambda: self.select_finding(None))
+        nav.addWidget(self.finding_clear_btn)
+        self.finding_nav = QWidget()
+        self.finding_nav.setLayout(nav)
+        nav.setContentsMargins(0, 0, 0, 0)
+        self.finding_nav.setVisible(False)
+        qc_layout.addWidget(self.finding_nav)
         viz_split.addWidget(qc_box)
         viz_split.setSizes([420, 170])
         left_layout.addWidget(viz_split, 1)
@@ -941,6 +969,8 @@ class NativeQCWorkbench(QWidget):
         self.viz_stack.setCurrentWidget(self.canvas)
         self.spec_tree.clear()
         self.findings_table.setRowCount(0)
+        self.select_finding(None, redraw=False)
+        self._core_figure = None
         self.qc_rollup.setText('')
         self.comments_table.setRowCount(0)
         self.thread_view.clear()
@@ -1008,6 +1038,10 @@ class NativeQCWorkbench(QWidget):
         )
 
         self._render_findings(meta.get('findings') or [])
+        if self._finding is not None:                 # the same finding, as this report records it, or none
+            key = self._finding_key(self._finding)
+            self.select_finding(next((f for f in meta.get('findings') or [] if self._finding_key(f) == key), None),
+                                redraw=False)
         self._render_decision_panel(meta)
         self._render_comments(self._comments)
 
@@ -1388,8 +1422,15 @@ class NativeQCWorkbench(QWidget):
             self._notice(mismatch)
             return
         self._current_spec = echoed
-        self.canvas.set_figure(res.get('figure'))
-        self._show_basis(res.get('figure') or {})
+        try:
+            self._core_figure = decode_figure(res.get('figure'))
+        except TypedArrayError:
+            self._core_figure = None
+        if isinstance(self._core_figure, dict):
+            self._draw_core_figure()
+        else:
+            self.canvas.set_figure(res.get('figure'))          # the canvas says what it cannot read
+        self._show_basis(self._core_figure or {})
         meta = self._meta or {}
         self._carry = {'kind': meta.get('kind', ''), 'model_name': meta.get('model_name', ''),
                        'spec': {k: v for k, v in echoed.items() if k not in ('version_id', 'preview_id')}}
@@ -1429,6 +1470,171 @@ class NativeQCWorkbench(QWidget):
             key = f"{f.get('area', '')}: {f.get('check', '')}"
             self._set_anchor({'finding': key}, f'QC finding · {key}')
             self._pinned = {'finding': {k: f.get(k) for k in ('area', 'check', 'status', 'detail') if k in f}}
+            self.select_finding(f)
+
+    # ------------------------------------------------------------ finding -> cells (M0D.3, #139)
+    @staticmethod
+    def _finding_key(f: dict) -> str:
+        return f"{f.get('area', '')}: {f.get('check', '')}"
+
+    @staticmethod
+    def _finding_summary(f: dict) -> str:
+        """What Core recorded the finding to be about; a warn or fail without the record says it is not recorded."""
+        a = f.get('affects') if isinstance(f.get('affects'), dict) else {}
+        parts = []
+        cells = a.get('cells') if isinstance(a.get('cells'), dict) else None
+        if cells and isinstance(cells.get('count'), int):
+            listed = len(cells.get('ijk') or [])
+            parts.append(f"{cells['count']:,} cell{'s' if cells['count'] != 1 else ''}"
+                         + (f' (first {listed:,} listed)' if cells.get('truncated') else ''))
+        for key, one, many in (('layers', 'layer', 'layers'), ('wells', 'well', 'wells'), ('zones', 'zone', 'zones')):
+            vals = [str(v) for v in a.get(key) or []]
+            if vals:
+                parts.append(f"{one if len(vals) == 1 else many} {', '.join(vals)}")
+        if parts:
+            return 'About: ' + '; '.join(parts)
+        if str(f.get('status') or '').lower() in ('warn', 'fail'):
+            return 'Cells not recorded in this QC report (run QC again to record them)'
+        return ''
+
+    def _finding_targets_of(self, f: dict) -> list[dict]:
+        a = f.get('affects') if isinstance(f.get('affects'), dict) else {}
+        meta = self._meta or {}
+        out = []
+        for c in ((a.get('cells') or {}).get('ijk') or []) if isinstance(a.get('cells'), dict) else []:
+            if isinstance(c, list) and len(c) == 3 and all(isinstance(v, int) for v in c):
+                out.append({'cell': list(c), 'label': f'Cell I {c[0]}, J {c[1]}, K {c[2]}'})
+        for k in a.get('layers') or []:
+            if isinstance(k, int):
+                out.append({'layer': k, 'label': f'Layer {k}'})
+        wells = [str(w) for w in meta.get('wells') or []]
+        for w in a.get('wells') or []:
+            if str(w) in wells:                               # a well the model has a section through
+                out.append({'well': str(w), 'label': f'Well {w}'})
+        return out
+
+    def select_finding(self, f: dict | None, redraw: bool = True):
+        """Show what the finding is about and mark its cells; None clears it."""
+        self._finding = f
+        self._finding_targets = self._finding_targets_of(f) if f else []
+        self.finding_target_combo.blockSignals(True)
+        self.finding_target_combo.clear()
+        for t in self._finding_targets:
+            self.finding_target_combo.addItem(t['label'])
+        self.finding_target_combo.setCurrentIndex(-1)
+        self.finding_target_combo.blockSignals(False)
+        self.finding_nav.setVisible(bool(self._finding_targets))
+        self._update_finding_label('')
+        if redraw:
+            self._draw_core_figure()
+
+    def _update_finding_label(self, note: str):
+        text = self._finding_summary(self._finding) if self._finding else ''
+        text = ' · '.join(t for t in (text, note) if t)
+        self.finding_affects_label.setText(text)
+        self.finding_affects_label.setVisible(bool(text))
+
+    def _step_finding_target(self, step: int):
+        n = len(self._finding_targets)
+        if not n:
+            return
+        cur = self.finding_target_combo.currentIndex()
+        idx = (0 if step > 0 else n - 1) if cur < 0 else (cur + step) % n
+        self.finding_target_combo.setCurrentIndex(idx)
+        self.go_to_finding_target(idx)
+
+    def go_to_finding_target(self, idx: int):
+        """Open the layer map at a listed cell's layer (pinned), a listed layer, or the section through a well."""
+        if self._client is None or not 0 <= idx < len(self._finding_targets):
+            return
+        t = self._finding_targets[idx]
+        views = (self._meta or {}).get('views') or []
+        kw_box = self._arg_widgets.get('kw')
+        kw = kw_box.currentText() if isinstance(kw_box, QComboBox) and kw_box.currentText() else None
+        if 'well' in t:
+            if 'section' not in views:
+                return self._notice('This revision offers no section view.')
+            fig, spec = 'section', {'fig': 'section', 'well': t['well'], **({'kw': kw} if kw else {})}
+        else:
+            if 'layer_map' not in views:
+                return self._notice('This revision offers no layer map.')
+            layer = t['cell'][2] if 'cell' in t else t['layer']
+            fig, spec = 'layer_map', {'fig': 'layer_map', 'layer': layer, **({'kw': kw} if kw else {})}
+        self._building_controls = True
+        self.view_combo.setCurrentText(fig)
+        self._building_controls = False
+        self._rebuild_view_controls()
+        self._restore_controls(self._checked_selection(spec, self._meta or {}, False, "Finding's place not shown"))
+        well_box = self._arg_widgets.get('well')
+        if 'well' in t and isinstance(well_box, QComboBox):       # a section's well is not restored by mode alone
+            self._building_controls = True
+            well_box.setCurrentIndex(max(0, well_box.findText(t['well'])))
+            self._building_controls = False
+        self._fetch_and_render_view()
+        if 'cell' in t:
+            i, j, k = t['cell']
+            anchor = {'cell': [i, j, k], **({'kw': kw} if kw else {})}
+            label = f'cell {i},{j},{k}' + (f' {kw}' if kw else '')
+            self._set_anchor(anchor, label)
+            self._pinned = {'label': label, 'anchor': anchor, 'figure': fig,
+                            'source': f'ARSNT QC finding {self._finding_key(self._finding or {})} (Core)'}
+            self._show_cell_actions(anchor)                     # IJK only: the record carries no values
+
+    def _overlay_points(self, fig: dict, spec: dict) -> tuple[list, list, str]:
+        """Positions of the finding's listed cells on Core's own figure: its heatmap's cell-centre coordinates.
+        Nothing is placed where the figure gives no position per cell."""
+        cells = [t['cell'] for t in self._finding_targets if 'cell' in t]
+        if not cells or not fig or not spec:
+            return [], [], ''
+        grid = (self._meta or {}).get('grid') or []
+        if len(grid) < 3:
+            return [], [], ''
+        nx, ny, nz = (int(v) for v in grid[:3])
+        name = spec.get('fig')
+        role = {'layer_map': 'layer', 'section': 'section'}.get(name)
+        trace = next((t for t in fig.get('data') or [] if (t.get('meta') or {}).get('role') == role), None) \
+            if role else None
+        if trace is None:
+            return [], [], 'cells are marked on layer maps and by-layer sections'
+        tx, ty = list(trace.get('x') or []), list(trace.get('y') or [])
+        if name == 'layer_map':
+            if len(tx) != nx or len(ty) != ny:
+                return [], [], "Core's map gives no position per cell; cells not marked"
+            pts = [(tx[i - 1], ty[j - 1]) for i, j, k in cells if k == spec.get('layer')]
+            where = f"layer {spec.get('layer')}"
+        else:
+            if ty != list(range(1, nz + 1)) or not spec.get('cell'):
+                return [], [], 'cells are marked on by-layer sections through a cell'
+            ci, cj = spec['cell']
+            if spec.get('along') == 'x':
+                if len(tx) != nx:
+                    return [], [], "Core's section gives no position per cell; cells not marked"
+                pts = [(tx[i - 1], k) for i, j, k in cells if j == cj]
+                where = f'row J {cj}'
+            else:
+                if len(tx) != ny:
+                    return [], [], "Core's section gives no position per cell; cells not marked"
+                pts = [(tx[j - 1], k) for i, j, k in cells if i == ci]
+                where = f'column I {ci}'
+        shown = len(pts)
+        note = f'{shown} of the listed cells on {where}' if shown else f'none of the listed cells on {where}'
+        return [p[0] for p in pts], [p[1] for p in pts], note
+
+    def _draw_core_figure(self):
+        """Core's figure, with the selected finding's cells marked over it (Studio's overlay: no role, so a click
+        there still reaches Core's own trace)."""
+        if self._core_figure is None:
+            return
+        xs, ys, note = self._overlay_points(self._core_figure, self._current_spec or {})
+        fig = self._core_figure
+        if xs:
+            fig = {**fig, 'data': list(fig.get('data') or []) + [{
+                'type': 'scatter', 'mode': 'markers', 'x': xs, 'y': ys, 'showlegend': False, 'hoverinfo': 'skip',
+                'name': 'finding cells', 'marker': {'size': 14, 'color': '#ff1744'},
+                'meta': {'studio_overlay': 'finding_cells'}}]}
+        self.canvas.set_figure(fig)
+        if self._finding is not None:
+            self._update_finding_label(note)
 
     def _on_canvas_clicked(self, role: str, point: dict):
         if self._client is None or not self._current_spec:
