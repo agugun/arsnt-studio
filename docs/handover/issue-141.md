@@ -2,8 +2,8 @@
 
 Claude Code owns this slice, the fourth geology slice under #98 and #109, after M0D.1–M0D.3 (#133, #135, #139).
 Branch `feature/141-geo-distributions` from Studio `main` a589841. Core reference: agugun/arsnt `main` 103c31c
-(#500 merged in agugun/arsnt#501) plus #502 (crossplot click identity, PR agugun/arsnt#503, open when this was
-written): the fixture is from Core 5dcda25, that PR's head. No Core change in this PR; Studio computes no bins,
+(#500 merged in agugun/arsnt#501) plus #502 (crossplot click identity, merged in agugun/arsnt#503 as c2ae3b4).
+The fixture is from Core 5dcda25, that PR's head; merged `main` c2ae3b4 has no change under `arsnt/` from it. No Core change in this PR; Studio computes no bins,
 counts or statistics.
 
 Environment: Linux container, Python 3.13.18, PySide6-Essentials 6.12.1, pytest 9.2.0, pytest-qt 4.5.0,
@@ -50,7 +50,11 @@ Environment: Linux container, Python 3.13.18, PySide6-Essentials 6.12.1, pytest 
   (`real_core`).
 - Live Core (Core checkout at 5dcda25 and its venv's site-packages on `PYTHONPATH`, `JUPYTER_PATH` set to Core's
   venv `share/jupyter`): `-k live` over the four geo test files: 4 passed (M0D.1–M0D.4).
-- Regression, file by file with a 1500 s limit per file: running (filled in when it ends).
+- Regression, file by file with a 1500 s limit per file: 568 passed, 12 skipped, 0 failed, no timeouts. The
+  baseline is M0D.3's recorded run on the same code as `main` a589841 (557 passed, 11 skipped,
+  `docs/handover/issue-139.md`; not re-run). The difference is the new file: 11 passed, 1 `real_core` skip.
+  `test_review_decision.py` gave 66 passed (1082 s). The skips are the same as on `main`: 6 in
+  `test_package_readiness` and 2 in `test_spe1_integration`, which need a workspace, plus the four `real_core` tests.
 
 ## Not verified
 
@@ -58,11 +62,10 @@ Environment: Linux container, Python 3.13.18, PySide6-Essentials 6.12.1, pytest 
   edited to list one, and Core's coloured traces are covered by Core's own tests.
 - A large grid (cap and sampling are Core's, tested there).
 - The rendered look of the bars (offscreen tests check the rectangles and that the canvas paints without error).
-- Item 4 against merged Core: #502 was still in review; if its PR changes, re-record the fixture.
 
 ## Core dependencies
 
-- agugun/arsnt#502 (PR #503) for the crossplot click; without it a click pins nothing (Core answers `{}`).
+- None open for this slice: #500 and #502 are merged.
 - Still open: units in Core's answers; full-array figures; synchronous calls.
 
 ## Next step
