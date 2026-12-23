@@ -654,6 +654,23 @@ class NativeQCWorkbench(QWidget):
         self.comments_table.itemSelectionChanged.connect(self._on_comment_selected)
         t_layout.addWidget(self.comments_table, 1)
 
+        # where the selected comment was made: its view and anchor as Core stored them (M0D.2, #135)
+        nav_row = QHBoxLayout()
+        self.comment_view_label = QLabel('')
+        self.comment_view_label.setWordWrap(True)
+        nav_row.addWidget(self.comment_view_label, 1)
+        self.show_comment_btn = QPushButton('Show on view')
+        self.show_comment_btn.setToolTip("Open the view this comment was made on and pin what it is about")
+        self.show_comment_btn.clicked.connect(lambda: self.show_comment_on_view(self._selected_comment()))
+        nav_row.addWidget(self.show_comment_btn)
+        self.open_comment_rev_btn = QPushButton('Open its revision')
+        self.open_comment_rev_btn.setToolTip('Load the revision this comment was made on and show it there')
+        self.open_comment_rev_btn.clicked.connect(self.open_comment_revision)
+        nav_row.addWidget(self.open_comment_rev_btn)
+        self.show_comment_btn.setVisible(False)
+        self.open_comment_rev_btn.setVisible(False)
+        t_layout.addLayout(nav_row)
+
         self.thread_view = QPlainTextEdit()
         self.thread_view.setReadOnly(True)
         self.thread_view.setMaximumHeight(96)
@@ -877,6 +894,8 @@ class NativeQCWorkbench(QWidget):
         if self._active and target is not None:
             self.resinsight_requested.emit('geo', target)
 
+    _pending_comment: tuple | None = None       # (kind, version_id, comment id) to show once that revision loads
+
     def open_model_workbench(self, program: str, args: list[str], working_dir: Path,
                              kind: str, version_id: int, label: str):
         self._leave_stored_view()
@@ -925,6 +944,7 @@ class NativeQCWorkbench(QWidget):
         self.qc_rollup.setText('')
         self.comments_table.setRowCount(0)
         self.thread_view.clear()
+        self._describe_comment_view(None)
         self.decision_header.setText('No model loaded.')
         self._shown_decision = None
         self._shown_submission = (None, None)
@@ -1023,6 +1043,15 @@ class NativeQCWorkbench(QWidget):
             self._clear_dynamic_controls()
             self._render_spec_tree(meta)
             self.viz_stack.setCurrentWidget(self.spec_tree)
+
+        pending, self._pending_comment = self._pending_comment, None
+        if pending is not None and pending[:2] == (kind, self._version_id):
+            c = self._comment_by_id(pending[2])
+            if c is not None:
+                self.select_comment(c['id'])
+                self.show_comment_on_view(c)
+            else:
+                self._notice(f'Comment #{pending[2]} is not listed for this revision.')
 
         self._update_buttons()
         self._update_decision_buttons()
@@ -1235,7 +1264,8 @@ class NativeQCWorkbench(QWidget):
         self._sync_section_mode()
         self._on_control_changed()
 
-    def _checked_selection(self, spec: dict, meta: dict, carried: bool) -> dict:
+    def _checked_selection(self, spec: dict, meta: dict, carried: bool,
+                           lead: str = 'Previous selection not kept') -> dict:
         """The selection as this revision can show it: a property it lacks, or a cell outside its grid, is said and
         dropped (the control's default is used), never clamped to a neighbour."""
         spec, notes = dict(spec), []
@@ -1252,8 +1282,7 @@ class NativeQCWorkbench(QWidget):
             notes.append(f"layer {spec.pop('layer')} is outside {where} (1..{grid[2]})")
         if spec.get('well') and spec['well'] not in [str(w) for w in meta.get('wells') or []]:
             notes.append(f"well {spec.pop('well')} is not in {where}")
-        self._notice('Previous selection not kept: ' + '; '.join(notes) + '. Showing the default instead.'
-                     if notes else '')
+        self._notice(f'{lead}: ' + '; '.join(notes) + '. Showing the default instead.' if notes else '')
         return spec
 
     @staticmethod
@@ -1407,6 +1436,10 @@ class NativeQCWorkbench(QWidget):
         try:
             res = self._client.locate(self._current_spec, role, point)
         except ReviewClientError:
+            return
+        if 'comment' in res and 'anchor' not in res:          # a comment pin Core drew (M0D.2)
+            if not self.select_comment(res['comment']):
+                self._notice(f"Comment #{res['comment']} is not listed for this model.")
             return
         if 'anchor' in res:
             describe = res.get('describe')
@@ -1613,7 +1646,8 @@ class NativeQCWorkbench(QWidget):
     def _render_comments(self, comments: list[dict]):
         self.comments_table.setRowCount(len(comments))
         for r, c in enumerate(comments):
-            vals = [str(c.get('id', '')), str(c.get('severity', '')),
+            other = self._comment_revision_note(c)
+            vals = [str(c.get('id', '')) + (f" (v{c.get('version')})" if other else ''), str(c.get('severity', '')),
                     str(c.get('status', '')), str(c.get('comment', ''))]
             for col, txt in enumerate(vals):
                 item = QTableWidgetItem(txt)
@@ -1642,7 +1676,109 @@ class NativeQCWorkbench(QWidget):
             for m in c.get('messages') or []:
                 lines.append(f"{m.get('created_at', '')}  {m.get('author', '')} ({m.get('author_role', '')}): {m.get('body', '')}")
             self.thread_view.setPlainText('\n\n'.join(lines))
+        self._describe_comment_view(c)
         self._update_buttons()
+
+    # ------------------------------------------------------------ comment <-> view (M0D.2, #135)
+    _NO_PLACE = ('finding', 'text')
+
+    def _comment_by_id(self, comment_id) -> dict | None:
+        return next((c for c in self._comments if str(c.get('id')) == str(comment_id)), None)
+
+    def _comment_revision_note(self, c: dict) -> str | None:
+        """None when the comment was made on the revision shown, else what to say about it."""
+        vid = c.get('version_id')
+        if vid is None or self._version_id is None or int(vid) == int(self._version_id):
+            return None
+        shown = (self._meta or {}).get('version', '?')
+        return f"Made on v{c.get('version', '?')}; this is v{shown}"
+
+    def _comment_view_spec(self, c: dict | None) -> tuple[dict | None, str]:
+        """The stored view to open, or None with the reason there is none."""
+        if not c:
+            return None, ''
+        view, anchor = c.get('view'), c.get('anchor') or {}
+        if not isinstance(view, dict) or not view.get('fig'):
+            if any(k in anchor for k in self._NO_PLACE):
+                return None, 'About a QC finding or free text: no view to open.'
+            return None, 'No view was stored with this comment.'
+        if view['fig'] not in ((self._meta or {}).get('views') or []):
+            return None, f"Made on the {view['fig']} view, which this revision does not offer."
+        return view, ''
+
+    def _describe_comment_view(self, c: dict | None):
+        view, why = self._comment_view_spec(c)
+        note = self._comment_revision_note(c) if c else None
+        text = why or (f"Made on {view['fig']} · {c.get('label') or 'general'}" if view else '')
+        if note and c:
+            text = f'{note}. ' + (text or '')
+        self.comment_view_label.setText(text.strip())
+        connected = self._client is not None
+        self.show_comment_btn.setVisible(c is not None)
+        self.show_comment_btn.setEnabled(connected and view is not None)
+        self.open_comment_rev_btn.setVisible(bool(note))
+        self.open_comment_rev_btn.setText(f"Open v{c.get('version', '?')}" if note else 'Open its revision')
+        self.open_comment_rev_btn.setEnabled(connected and bool(note) and self._active)
+
+    def select_comment(self, comment_id) -> bool:
+        for r, c in enumerate(self._comments):
+            if str(c.get('id')) == str(comment_id):
+                self.comments_table.selectRow(r)
+                self.comments_table.scrollToItem(self.comments_table.item(r, 0))
+                return True
+        return False
+
+    def show_comment_on_view(self, c: dict | None):
+        """The view the comment was made on, as Core stored it, on the revision shown; its anchor pinned.
+        What this revision lacks is said, never clamped; nothing is inferred from the comment."""
+        view, why = self._comment_view_spec(c)
+        if self._client is None or view is None:
+            if why:
+                self._notice(why)
+            return
+        note = self._comment_revision_note(c)
+        spec = {k: v for k, v in view.items() if k not in ('version_id', 'preview_id')}
+        self._building_controls = True
+        self.view_combo.setCurrentText(spec['fig'])
+        self._building_controls = False
+        self._rebuild_view_controls()
+        lead = f"Comment #{c.get('id')}'s view not fully shown" + (f' ({note})' if note else '')
+        self._restore_controls(self._checked_selection(spec, self._meta or {}, bool(note), lead))
+        kept_notice = self.selection_notice.text()
+        self._fetch_and_render_view()
+        if not self.selection_notice.text() and kept_notice:
+            self._notice(kept_notice)
+        if note and not kept_notice:
+            self._notice(f"{note}: comment #{c.get('id')} is shown on this revision's data.")
+        anchor = dict(c.get('anchor') or {})
+        if not anchor or any(k in anchor for k in self._NO_PLACE):
+            self.clear_anchor()
+            return
+        grid = (self._meta or {}).get('grid') or []
+        cell = anchor.get('cell')
+        if cell and len(grid) >= 3 and not all(1 <= int(cell[n]) <= int(grid[n]) for n in range(3)):
+            self.clear_anchor()
+            self._notice(f"Comment #{c.get('id')}'s cell ({', '.join(map(str, cell))}) is outside the grid of "
+                         f"this revision ({' x '.join(map(str, grid[:3]))}); not pinned.")
+            return
+        label = c.get('label') or str(anchor)
+        self._set_anchor(anchor, label)
+        self._pinned = {'label': label, 'anchor': anchor, 'figure': spec['fig'], 'comment': c.get('id'),
+                        'source': f"ARSNT review comment #{c.get('id')} (Core)"}
+        self._show_cell_actions(anchor)                         # IJK only: the comment carries no values
+
+    def open_comment_revision(self):
+        """Load the revision the selected comment was made on, through the normal load path, then show it."""
+        c = self._selected_comment()
+        meta = self._meta or {}
+        if c is None or not self._comment_revision_note(c) or not self._active:
+            return
+        kind, vid = meta.get('kind', ''), int(c['version_id'])
+        if not self.select_model_version(kind, vid):
+            self._notice(f"v{c.get('version', '?')} is not in Studio's model list; refresh the study first.")
+            return
+        self._pending_comment = (kind, vid, c.get('id'))
+        self._emit_open_selected()
 
     def _post_comment(self):
         if self._client is None or self._version_id is None:
