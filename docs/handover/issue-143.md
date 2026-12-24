@@ -49,7 +49,9 @@ Environment: Linux container, Python 3.13.18, PySide6-Essentials 6.12.1, pytest 
 - Geo and workbench replay files (`tests/test_geo_*.py tests/test_workbench.py`): 69 passed, 5 skipped.
 - Live Core (Core checkout at 067d24f and its venv's site-packages on `PYTHONPATH`, `JUPYTER_PATH` set to Core's venv
   `share/jupyter`): `-k live` over the five geo test files gave 5 passed (M0D.1–M0D.5).
-- Regression, file by file with a 1500 s limit per file: running (filled in when it ends).
+- Regression, file by file with a 1500 s limit per file: 578 passed, 13 skipped, 0 failed, no timeouts. M0D.4's
+  run on `main` 7263cdd gave 568 passed, 12 skipped (`docs/handover/issue-141.md`). The difference is the new file:
+  10 passed, 1 `real_core` skip. `test_review_decision.py` gave 66 passed (936 s).
 
 ## Not verified
 
