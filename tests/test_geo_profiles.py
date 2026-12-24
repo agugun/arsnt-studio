@@ -6,7 +6,7 @@ Core's own answers (tools/record_geo_profiles_fixture.py, agugun/arsnt#509) for 
   flagged   #146's synthetic 4x3x3 grid: an inactive pinched-out cell at the top of column 1, 1
   built     a model Core builds from its synthetic tops and logs: wells A-D, zones
 Studio lists Core's rows and passes Core's figure through; it computes none of them. How the canvas draws Core's
-bands and zone names is #152's.
+bands and zone names is #149's.
 """
 import copy
 import importlib.util
