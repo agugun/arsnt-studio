@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add the geological vertical property profiles (G06) with Core's numbers: choose a property and a well or a column (I, J) Core offers, and read Core's per-layer rows (inactive cells never shown as values), counts, depth basis, QC-limit layers and the change across each layer boundary; a layer row pins its cell, and a pinned cell offers the profile through its column (#151)
+
 - Support list colour scales (`[[position, colour], ...]`, linear between distinct stops and hard-stepped at shared positions, falling back to the default on malformed input), explicit colour-bar `tickvals`/`ticktext`, and explicit axis `tickvals`/`ticktext` on linear and log axes in the native plot canvas, keeping named scales, category axes and figures without those fields unchanged (#144)
 
 - Add the geological grid quality view (G09) with Core's numbers: choose a cell geometry metric Core lists (bulk volume, DX, DY, DZ, centre depth or an aspect ratio) and read Core's statistics with its units, and Core's geometry flags with their counts, PINCH and MINPV marked as information; select a flag to step through its cells on the layer map, as a geometry flag and not a QC finding; layer maps also show Core's thickness, depth, bulk volume and active cells (#146)
