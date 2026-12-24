@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add the geological volumes view (G08) with Core's numbers: group by the layers, zones or region keywords Core offers, or compare with another version of the model; the statistics panel lists Core's bulk, net rock and pore volumes with Core's units, totals, convention and notes, or this version, the base and the difference by group, and a click on a bar pins its layer or zone (#143)
+
 - Add the geological property histograms and porosity-permeability crossplot (G04/G05) with Core's statistics: choose the property, weight (by cell, or pore volume where Core offers it) and log scale, or colour the crossplot by a region keyword Core lists; Core's bins are drawn as bars, Core's counts, percentiles and QC-limit counts are listed as Core gives them (a value Core didn't send says so), and a click on a crossplot point pins the cell Core locates (#141)
 
 - Locate a geological QC finding in the spatial viewer: say which cells, layers, wells or zones Core recorded it is about (or that an older report didn't record them), step through its cells to the layer map with each cell pinned and its I/J sections offered, and mark the cells at Core's own cell centres on layer maps and by-layer sections, without guessing a position Core's figure doesn't give (#139)
