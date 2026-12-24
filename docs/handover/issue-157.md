@@ -53,7 +53,9 @@ Environment: Linux container, Python 3.13.18, PySide6-Essentials 6.12.1, pytest 
   128 passed, 8 skipped.
 - Live Core (Core checkout at 1df8cc2 and its venv's site-packages on `PYTHONPATH`, `JUPYTER_PATH` set to Core's venv
   `share/jupyter`): `-k live` over the geo test files: 8 passed (M0D.1–M0D.8).
-- Regression, file by file with a 1500 s limit per file (`python -m pytest`, as CI runs it): FULL_COUNTS.
+- Regression, file by file with a 1500 s limit per file (`python -m pytest`, as CI runs it): 637 passed, 16
+  skipped, 0 failed, no timeouts. Without the new file (8 passed, 1 `real_core` skip), that's `main`'s 629 passed and
+  15 skipped. `test_review_decision.py` gave 66 passed (1148 s).
 
 ## Not verified
 
