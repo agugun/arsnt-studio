@@ -722,6 +722,7 @@ class NativePlotCanvas(QWidget):
 
         layout = (self._figure or {}).get('layout') or {}
         shapes = layout.get('shapes') or []
+        annotations = layout.get('annotations') or []
 
         for sp in self._subplots:
             painter.fillRect(sp.rect, plot_bg)
@@ -729,15 +730,7 @@ class NativePlotCanvas(QWidget):
             # Render optional range shading underneath grid and observations.
             painter.save()
             painter.setClipRect(sp.rect)
-            for sh in shapes:
-                if isinstance(sh, dict) and sh.get('type') == 'rect':
-                    coords = [_to_float(sh.get(k)) for k in ('x0', 'y0', 'x1', 'y1')]
-                    if all(v is not None for v in coords):
-                        x0,y0,x1,y1 = coords
-                        a,b = self._data_to_px(sp,x0,y0),self._data_to_px(sp,x1,y1)
-                        shade = _parse_color(sh.get('fillcolor'), '#C6E2D5')
-                        shade.setAlpha(70)
-                        painter.fillRect(QRectF(a,b).normalized(), shade)
+            self._draw_rect_shapes(painter, sp, shapes)
             painter.restore()
 
             # Gridlines & ticks
@@ -759,6 +752,8 @@ class NativePlotCanvas(QWidget):
             for idx, tr in sp.traces:
                 self._draw_trace(painter, sp, idx, tr, fg)
             self._draw_shapes(painter, sp, shapes)
+            if annotations:
+                self._draw_annotations(painter, sp, annotations, fg)
             painter.restore()
 
             # Plot border
@@ -1006,28 +1001,117 @@ class NativePlotCanvas(QWidget):
         target = QRectF(p0, p1).normalized()
         painter.drawImage(target, img)
 
+    def _ref_to_px(self, sp: _Subplot, val: float | None, ref, axis: str) -> float | None:
+        """Resolve a plotly shape/annotation coordinate with xref/yref ('paper', '<axis> domain', or axis ref)."""
+        if val is None:
+            return None
+        r = str(ref or axis).strip()
+        target_key = sp.x_key if axis == 'x' else sp.y_key
+        if r == 'paper' or r.endswith(' domain'):
+            if r.endswith(' domain'):
+                ax = r[:-7].strip()
+                if _axis_key(ax, axis) != target_key:
+                    return None
+            if axis == 'x':
+                return sp.rect.left() + val * sp.rect.width()
+            return sp.rect.bottom() - val * sp.rect.height()
+        if _axis_key(r, axis) != target_key:
+            return None
+        if axis == 'x':
+            return self._data_to_px(sp, val, sp.y_min).x()
+        return self._data_to_px(sp, sp.x_min, val).y()
+
+    def _draw_rect_shapes(self, painter: QPainter, sp: _Subplot, shapes: list):
+        for sh in shapes:
+            if not isinstance(sh, dict) or sh.get('type') != 'rect':
+                continue
+            xref = sh.get('xref') or 'x'
+            yref = sh.get('yref') or 'y'
+            x0, y0, x1, y1 = (_to_float(sh.get(k)) for k in ('x0', 'y0', 'x1', 'y1'))
+            px0 = self._ref_to_px(sp, x0, xref, 'x')
+            px1 = self._ref_to_px(sp, x1, xref, 'x')
+            py0 = self._ref_to_px(sp, y0, yref, 'y')
+            py1 = self._ref_to_px(sp, y1, yref, 'y')
+            if px0 is None or px1 is None or py0 is None or py1 is None:
+                continue
+            raw_fill = sh.get('fillcolor')
+            shade = _parse_color(raw_fill, '#C6E2D5')
+            opacity = _to_float(sh.get('opacity'))
+            has_rgba = isinstance(raw_fill, str) and raw_fill.strip().lower().startswith('rgba(')
+            if opacity is not None and 0.0 <= opacity <= 1.0:
+                shade.setAlpha(int(round(shade.alpha() * opacity)))
+            elif not has_rgba:
+                shade.setAlpha(70)
+            painter.fillRect(QRectF(QPointF(px0, py0), QPointF(px1, py1)).normalized(), shade)
+
     def _draw_shapes(self, painter: QPainter, sp: _Subplot, shapes: list):
         for sh in shapes:
             if not isinstance(sh, dict) or sh.get('type') != 'line':
                 continue
             x0, x1 = _to_float(sh.get('x0')), _to_float(sh.get('x1'))
             y0, y1 = _to_float(sh.get('y0')), _to_float(sh.get('y1'))
-            xref = sh.get('xref') or 'x'
-            yref = sh.get('yref') or 'y'
-            if xref == 'paper':
-                x0 = sp.x_min if x0 is None else sp.x_min + x0 * (sp.x_max - sp.x_min)
-                x1 = sp.x_max if x1 is None else sp.x_min + x1 * (sp.x_max - sp.x_min)
-            if yref == 'paper':
-                y0 = sp.y_min if y0 is None else sp.y_min + y0 * (sp.y_max - sp.y_min)
-                y1 = sp.y_max if y1 is None else sp.y_min + y1 * (sp.y_max - sp.y_min)
-            if x0 is None or x1 is None or y0 is None or y1 is None:
+            xref = str(sh.get('xref') or 'x').strip()
+            yref = str(sh.get('yref') or 'y').strip()
+            if xref == 'paper' or xref.endswith(' domain'):
+                x0 = 0.0 if x0 is None else x0
+                x1 = 1.0 if x1 is None else x1
+            if yref == 'paper' or yref.endswith(' domain'):
+                y0 = 0.0 if y0 is None else y0
+                y1 = 1.0 if y1 is None else y1
+            px0 = self._ref_to_px(sp, x0, xref, 'x')
+            px1 = self._ref_to_px(sp, x1, xref, 'x')
+            py0 = self._ref_to_px(sp, y0, yref, 'y')
+            py1 = self._ref_to_px(sp, y1, yref, 'y')
+            if px0 is None or px1 is None or py0 is None or py1 is None:
                 continue
             line_cfg = sh.get('line') or {}
             col = _parse_color(line_cfg.get('color'), '#9CA3AF')
             dash = (line_cfg.get('dash') or 'solid').lower()
             style = Qt.DashLine if 'dash' in dash else (Qt.DotLine if 'dot' in dash else Qt.SolidLine)
             painter.setPen(QPen(col, float(line_cfg.get('width') or 1.2), style))
-            painter.drawLine(self._data_to_px(sp, x0, y0), self._data_to_px(sp, x1, y1))
+            painter.drawLine(QPointF(px0, py0), QPointF(px1, py1))
+
+    def _draw_annotations(self, painter: QPainter, sp: _Subplot, annotations: list, fg: QColor):
+        base_font = painter.font()
+        for ann in annotations:
+            if not isinstance(ann, dict):
+                continue
+            text = ann.get('text')
+            if not isinstance(text, str) or not text.strip():
+                continue
+            px = self._ref_to_px(sp, _to_float(ann.get('x')), ann.get('xref'), 'x')
+            py = self._ref_to_px(sp, _to_float(ann.get('y')), ann.get('yref'), 'y')
+            if px is None or py is None:
+                continue
+            if not (sp.rect.left() - 2 <= px <= sp.rect.right() + 2
+                    and sp.rect.top() - 2 <= py <= sp.rect.bottom() + 2):
+                continue
+            font_cfg = ann.get('font') if isinstance(ann.get('font'), dict) else {}
+            font = QFont(base_font)
+            fsize = _to_float(font_cfg.get('size'))
+            if fsize is not None and 6.0 <= fsize <= 24.0:
+                font.setPointSizeF(fsize)
+            painter.setFont(font)
+            painter.setPen(_parse_color(font_cfg.get('color'), fg.name()))
+            fm = QFontMetricsF(font)
+            w = fm.horizontalAdvance(text)
+            h = fm.height()
+            xanchor = str(ann.get('xanchor') or 'center').lower()
+            yanchor = str(ann.get('yanchor') or 'middle').lower()
+            if xanchor == 'left':
+                tx = px + 3.0
+            elif xanchor == 'right':
+                tx = px - w - 4.0
+            else:
+                tx = px - w / 2.0
+            if yanchor == 'top':
+                ty = py + 2.0
+            elif yanchor == 'bottom':
+                ty = py - h - 2.0
+            else:
+                ty = py - h / 2.0
+            painter.drawText(QRectF(tx, ty, w + 2.0, h + 2.0), Qt.AlignLeft | Qt.AlignVCenter, text)
+        painter.setFont(base_font)
 
     def _draw_legend(self, painter: QPainter, sp: _Subplot, fg: QColor, bg: QColor, border: QColor):
         entries = [

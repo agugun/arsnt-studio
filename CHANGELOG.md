@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Support paper- and domain-referenced `rect` shapes (`xref`/`yref` of `'paper'` or `'<axis> domain'`, honouring `opacity` and `rgba(...)` fill alpha on linear, reversed and log axes) and `layout.annotations` (with `xref`/`yref`, `xanchor`/`yanchor`, and optional font styling) in the native plot canvas, keeping existing data-referenced shapes and figures without annotations unchanged (#149)
+
 - Support list colour scales (`[[position, colour], ...]`, linear between distinct stops and hard-stepped at shared positions, falling back to the default on malformed input), explicit colour-bar `tickvals`/`ticktext`, and explicit axis `tickvals`/`ticktext` on linear and log axes in the native plot canvas, keeping named scales, category axes and figures without those fields unchanged (#144)
 
 - Add the geological grid quality view (G09) with Core's numbers: choose a cell geometry metric Core lists (bulk volume, DX, DY, DZ, centre depth or an aspect ratio) and read Core's statistics with its units, and Core's geometry flags with their counts, PINCH and MINPV marked as information; select a flag to step through its cells on the layer map, as a geometry flag and not a QC finding; layer maps also show Core's thickness, depth, bulk volume and active cells (#146)
