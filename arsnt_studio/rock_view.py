@@ -7,10 +7,12 @@ from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QPlainTextEdit, QPushButt
                                 QTabWidget, QVBoxLayout, QWidget)
 
 from .backend import Connection, StudyReader
-from .fluid_view import SourceRows, Outcomes, _Signals, _label, _table
+from .fluid_view import Outcomes, _Signals, _label, _table
 from . import fluid_data as fd, rock_data as rd
 from .plot_canvas import NativePlotCanvas
 from .rock_regional_view import RegionalRockView
+from .rock_origin_view import RockOriginView, RockSourceRows
+from . import rock_origin_data as origin
 
 
 class RockOutcomes(Outcomes):
@@ -74,7 +76,7 @@ class RockStoredView(QWidget):
         split = QSplitter(Qt.Vertical)
         self.canvas = NativePlotCanvas(self)
         split.addWidget(self.canvas)
-        self.rows_model = SourceRows(self)
+        self.rows_model = RockSourceRows(self)
         self.source_table = _table(self.rows_model)
         split.addWidget(self.source_table)
         split.setSizes([370,220])
@@ -98,6 +100,9 @@ class RockStoredView(QWidget):
         self.regional_view=RegionalRockView(self)
         self.tabs.addTab(self.regional_view,'Endpoints and regions')
         self.regional_view.inspect_ref.connect(self._inspect_ref)
+        self.origin_view = RockOriginView(self)
+        self.tabs.addTab(self.origin_view, 'SCAL provenance')
+        self.origin_view.inspect_ref.connect(lambda ref: self._inspect_ref(ref, same_region=True))
         self.table_combo.currentIndexChanged.connect(self._table_changed)
         self.region_combo.currentIndexChanged.connect(self._filter)
         self.property_combo.currentIndexChanged.connect(self._draw)
@@ -120,6 +125,7 @@ class RockStoredView(QWidget):
     def _clear(self):
         self._updating=True
         self._dataset=self._figure=None
+        self.provenance = None
         for c in (self.table_combo,self.region_combo,self.property_combo,self.refs_combo):
             c.clear();c.setEnabled(False)
         self.inspect.setEnabled(False)
@@ -131,6 +137,7 @@ class RockStoredView(QWidget):
         self.gaps.setToolTip('')
         self.canvas.clear('No stored rock data loaded.')
         self.regional_view.clear()
+        self.origin_view.clear()
         self.tabs.setCurrentIndex(0)
         self._updating=False
 
@@ -175,6 +182,8 @@ class RockStoredView(QWidget):
     def _show(self,data):
         self._clear()
         self._dataset=data
+        self.provenance=origin.project(data)
+        self.origin_view.set_projection(self.provenance)
         rev=data['revision']; counts=data['counts']['by_result']
         self.context.setText(f"{rev['model_name']} v{rev['version']} · revision ID {rev['id']} · "
                              f"{rev['unit_system']} · family: {data['saturation_family']} · status: {rev['status']}")
@@ -219,7 +228,7 @@ class RockStoredView(QWidget):
         rows=[r for r in self._source['rows'] if region is None or
               (region=='invalid' and rd.valid_region(r,key) is None) or rd.valid_region(r,key)==region]
         self._updating=True
-        self.rows_model.replace(self._source,rows)
+        self.rows_model.replace(self._source,rows,self.provenance)
         self._updating=False
         self._draw()
 
@@ -232,12 +241,14 @@ class RockStoredView(QWidget):
         sel=self.source_table.selectionModel().selectedRows()
         selected=self.rows_model.rows[sel[0].row()]['ref'] if sel else None
         ranges=self.canvas.view_ranges() if preserve else None
-        self._figure=rd.figure(self._source,self.rows_model.rows,quantities,selected) if quantities else None
+        self._figure=rd.figure(self._source,self.rows_model.rows,quantities,selected,self.provenance) if quantities else None
         if quantities:
             total=len(self.rows_model.rows)*len(quantities)
             shown=sum(len(t['x']) for t in self._figure['data'] if t['name']!='Selected row') if self._figure else 0
             self.note.setText(f'{shown}/{total} stored property coordinates plotted; {total-shown} omitted (invalid identity or coordinate). '
-                              'Lines guide the eye along complete stored series; no fitting or interpolation.')
+                              'Lines guide the eye along complete stored series; no fitting or interpolation.'
+                              + (' Blank-Pc stored zeros use separate orange diamond markers; other values are stored, not inferred lab data.'
+                                 if any(q.startswith('pc') for q in quantities) else ''))
         else:
             self.note.setText('Reference pressure and compressibility are original ROCK rows; no pressure multiplier inferred.')
         if not self._figure:
@@ -282,12 +293,17 @@ class RockStoredView(QWidget):
     def _inspect(self):
         self._inspect_ref(self.refs_combo.currentData())
 
-    def _inspect_ref(self,ref):
+    def _inspect_ref(self,ref,same_region=False):
         if not ref or self._dataset is None:return
         table_index=self.table_combo.findData(ref['table'])
         if table_index<0:return
         self.table_combo.setCurrentIndex(table_index)
-        self.region_combo.setCurrentIndex(0)
+        region_index = 0
+        if same_region:
+            sat = next((k for k in ref["key"] if k["column"] == "satnum"), None)
+            if sat and sat["kind"] == "integer":
+                region_index = max(0, self.region_combo.findData(int(sat["value"])))
+        self.region_combo.setCurrentIndex(region_index)
         i=self.rows_model.indices.get(fd.row_key(ref))
         if i is not None:
             self.tabs.setCurrentIndex(0)

@@ -22,6 +22,8 @@
 
 - Add native geological I/J cross-sections through a Core-confirmed cell or a well, opening a layer-map cell's sections from its pin with Core's own IJK identity, active state and values, labelling physical-coordinate and grid-index views, carrying the selection across revisions with what each lacks reported rather than clamped, and drawing Core's plotly typed-array figures, which the native canvas previously left empty (#133)
 
+- Add native per-SATNUM SCAL table provenance and given/defaulted Corey parameters, exact blank-Pc stored-row links and separate zero-placeholder markers; keep missing and malformed evidence distinct from stored data (#131)
+
 - Add native Core ROCK selector provenance, regional coverage and source-row evidence; retain older rock datasets, distinguish stored selection from actual deck behaviour, and support matching Core database schemas 25 and 26 without migrations or new engineering rules (#129)
 
 - Add native illustrative ROCK pore-volume multiplier plots over an explicitly entered absolute pressure range, using Core’s pinned OPM second-order formula and stored coefficients, with exact row provenance, no inferred deck selection or engineering acceptance, and distinct numeric tick labels (#127)

@@ -3,7 +3,7 @@ from collections import Counter
 import json
 import re
 
-from . import fluid_data as fd
+from . import fluid_data as fd, rock_origin_data as origin
 
 SCHEMA = {'name': 'arsnt.rock_qc_dataset', 'version': 1}
 KEYS = {t: ('version_id', 'satnum', x) for t, x in
@@ -132,7 +132,7 @@ def valid_region(row, key):
     return n if type(n) is int and n>0 else None
 
 
-def figure(source, rows, quantities, selected=None):
+def figure(source, rows, quantities, selected=None, provenance=None):
     x=KEYS[source['table']][-1]
     traces=[]
     groups={}
@@ -142,12 +142,27 @@ def figure(source, rows, quantities, selected=None):
     for i,(region, group) in enumerate(groups.items()):
         for j,y in enumerate(quantities):
             points=[r for r in group if r['values'][x]['number'] is not None and r['values'][y]['number'] is not None]
-            if points:
-                traces.append({'type':'scatter','mode':'lines+markers' if len(points)==len(group) else 'markers','name':f'SATNUM {region} · {NAMES[y]}',
-                    'x':[r['values'][x]['number'] for r in points],'y':[r['values'][y]['number'] for r in points],
-                    'customdata':[r['ref'] for r in points],'meta':{'role':'rock_row'},
-                    'marker':{'color':COLORS[(2*i+j)%len(COLORS)],'symbol':'diamond' if j else 'circle','size':7}})
+            # Partition only Pc traces by declared row provenance. Do not draw a
+            # connecting line through a blank-Pc stand-in, or call it measured.
+            subsets = {}
+            for row in points:
+                item = origin.item_for_row(provenance, row) if provenance is not None else None
+                basis = origin.pc_basis(item, row) if provenance is not None and y.startswith('pc') else ''
+                subsets.setdefault(basis, []).append(row)
+            for basis, subset in subsets.items():
+                blank = basis == 'Pc not given — stored zero'
+                item = origin.item_for_row(provenance, subset[0]) if provenance is not None else None
+                suffix = (' · ' + basis) if basis else (
+                    ' · ' + origin.ORIGINS.get(item['state'], item['state']) if item else '')
+                traces.append({'type':'scatter','mode':'lines+markers' if len(subset)==len(group) and not blank else 'markers',
+                    'name':f'SATNUM {region} · {NAMES[y]}'+suffix,
+                    'x':[r['values'][x]['number'] for r in subset],'y':[r['values'][y]['number'] for r in subset],
+                    'customdata':[r['ref'] for r in subset],'meta':{'role':'rock_row'},
+                    'marker':{'color':'#D97706' if blank else COLORS[(2*i+j)%len(COLORS)],
+                              'symbol':'diamond' if blank or j else 'circle','size':10 if blank else 7}})
     if not traces: return None
+    # Keep blank-Pc symbols visible when other SATNUMs share the same zero.
+    traces.sort(key=lambda t: "Pc not given — stored zero" in t["name"])
     if selected is not None:
         key=fd.row_key(selected)
         markers=[(x,y,ref) for t in traces for x,y,ref in zip(t['x'],t['y'],t['customdata']) if fd.row_key(ref)==key]
@@ -157,6 +172,6 @@ def figure(source, rows, quantities, selected=None):
                            'meta':{'role':'rock_row'},'marker':{'color':'#E33C8D','symbol':'diamond','size':12},
                            'showlegend':False})
     unit=next(c['unit'] for c in source['columns'] if c['name']==quantities[0])
-    return {'data':traces,'layout':{'title':{'text':source['table'].upper()+' — stored observations'},
+    return {'data':traces,'layout':{'title':{'text':source['table'].upper()+' — stored values'},
            'xaxis':{'title':{'text':NAMES[x]+' (fraction)'}},
            'yaxis':{'title':{'text':' / '.join(NAMES[y] for y in quantities)+f' ({unit})'}}}}
