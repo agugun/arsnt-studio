@@ -493,6 +493,10 @@ class NativeQCWorkbench(QWidget):
         self.section_j_btn.setToolTip('The section along J (column I fixed) through the pinned Core cell')
         self.section_j_btn.clicked.connect(lambda: self.open_section_through_anchor('y'))
         cell_row.addWidget(self.section_j_btn)
+        self.profile_btn = QPushButton('Profile through this column')      # #151
+        self.profile_btn.setToolTip("Core's vertical profile down the pinned cell's column, with its property")
+        self.profile_btn.clicked.connect(self.open_profile_through_anchor)
+        cell_row.addWidget(self.profile_btn)
         left_layout.addLayout(cell_row)
         self._show_cell_actions(None)
 
@@ -1106,7 +1110,18 @@ class NativeQCWorkbench(QWidget):
         self._building_controls = True
         through = self._arg_widgets.get('through')
         section = isinstance(through, QComboBox)
-        if section:
+        if section and spec.get('fig') == 'profile':      # #151: Core's echo of a well carries its column too
+            mode = 'well' if spec.get('well') else 'cell' if spec.get('column') else None
+            if mode is not None and through.findData(mode) >= 0:
+                through.setCurrentIndex(through.findData(mode))
+            if spec.get('column'):
+                self._arg_widgets['cell_i'].setValue(int(spec['column'][0]))
+                self._arg_widgets['cell_j'].setValue(int(spec['column'][1]))
+            w_box = self._arg_widgets.get('well')
+            if spec.get('well') and isinstance(w_box, QComboBox) and w_box.findText(str(spec['well'])) >= 0:
+                w_box.setCurrentIndex(w_box.findText(str(spec['well'])))
+            self._sync_section_mode()
+        elif section:
             mode = 'cell' if spec.get('cell') else 'well' if spec.get('well') else None
             if mode is not None and through.findData(mode) >= 0:
                 through.setCurrentIndex(through.findData(mode))
@@ -1197,7 +1212,7 @@ class NativeQCWorkbench(QWidget):
             grid = self._meta.get('grid') or [1, 1, 1]
             wells = self._meta.get('wells') or []
             geometry = [str(k) for k in self._meta.get('geometry_keywords') or []] if fig == 'layer_map' else []
-            if fig in ('layer_map', 'section', 'diff_map') and (keywords or geometry):
+            if fig in ('layer_map', 'section', 'diff_map', 'profile') and (keywords or geometry):
                 self.dynamic_controls.addWidget(QLabel('Property:'))
                 kw_box = QComboBox()
                 kw_box.addItems([str(k) for k in keywords])
@@ -1228,6 +1243,8 @@ class NativeQCWorkbench(QWidget):
                 self._arg_widgets['layer'] = spin
             if fig == 'section':
                 self._add_section_controls(grid, wells)
+            if fig == 'profile':                          # #151: down a well's column or a column (I, J)
+                self._add_section_controls(grid, wells, along=False)
             if fig == 'well' and wells:
                 self.dynamic_controls.addWidget(QLabel('Well:'))
                 w_box = QComboBox()
@@ -1235,7 +1252,7 @@ class NativeQCWorkbench(QWidget):
                 w_box.currentIndexChanged.connect(self._on_control_changed)
                 self.dynamic_controls.addWidget(w_box)
                 self._arg_widgets['well'] = w_box
-            if fig in ('layer_map', 'section'):
+            if fig in ('layer_map', 'section', 'profile'):
                 chk = QCheckBox('log10')
                 chk.stateChanged.connect(self._on_control_changed)
                 self.dynamic_controls.addWidget(chk)
@@ -1269,7 +1286,8 @@ class NativeQCWorkbench(QWidget):
         if isinstance(through, QComboBox):          # a section through a cell, or through a well's column
             spec.pop('well', None)
             if through.currentData() == 'cell':
-                spec['cell'] = [self._arg_widgets['cell_i'].value(), self._arg_widgets['cell_j'].value()]
+                spec['column' if spec['fig'] == 'profile' else 'cell'] = [self._arg_widgets['cell_i'].value(),
+                                                                          self._arg_widgets['cell_j'].value()]
             else:
                 spec['well'] = self._arg_widgets['well'].currentText()
         if 'color_by' in spec and not spec['color_by']:          # "None": Core's uncoloured crossplot
@@ -1418,8 +1436,79 @@ class NativeQCWorkbench(QWidget):
 
     def _on_stats_item_clicked(self, item, _col: int):
         flag = item.data(0, Qt.UserRole)
-        if isinstance(flag, dict):
+        if isinstance(flag, dict) and flag.get('profile_cell'):        # a profile layer row (#151)
+            self._pin_profile_cell(flag['profile_cell'], flag.get('kw'))
+        elif isinstance(flag, dict):
             self.select_finding(self.geometry_flag_finding(flag), redraw=False)
+
+    # ------------------------------------------------------------ geo vertical profiles (M0D.7, #151)
+    PROFILE_STATES = {'value': 'value', 'inactive': 'inactive (ACTNUM 0)', 'missing': 'active, no value'}
+
+    def _render_profile(self, stats: dict):
+        """Core's per-layer rows down the column, then its counts, depth basis, QC-limit layers and transitions. A
+        layer row can be selected to pin its cell (as a click on its step does)."""
+        fmt = self._fmt_core
+        unit = stats.get('unit')
+        u = f' ({unit})' if unit else ' (unit not given by Core)'
+        heads = ['Layer', f'Top{u}', f'Base{u}', f'Thickness{u}', 'State', 'Pinched', str(stats.get('kw') or 'Value')]
+        self.stats_table.setColumnCount(len(heads))
+        self.stats_table.setHeaderLabels(heads)
+        col = stats.get('column') if isinstance(stats.get('column'), list) and len(stats['column']) == 2 else None
+        grey = self.palette().color(self.palette().ColorRole.PlaceholderText)
+        for r in stats.get('rows') or []:
+            if not isinstance(r, dict):
+                continue
+            state = str(r.get('state') or '')
+            value = '—' if state == 'inactive' else fmt(r.get('value')) if state == 'value' else 'no value'
+            it = QTreeWidgetItem(self.stats_table, [fmt(r.get('layer')), fmt(r.get('top')), fmt(r.get('base')),
+                                                    fmt(r.get('thickness')), self.PROFILE_STATES.get(state, state),
+                                                    'yes' if r.get('pinched') else '', value])
+            if state != 'value':
+                for c in range(len(heads)):
+                    it.setForeground(c, grey)
+            if col and isinstance(r.get('layer'), int):
+                it.setData(0, Qt.UserRole, {'profile_cell': [int(col[0]), int(col[1]), r['layer']],
+                                            'kw': stats.get('kw')})
+                it.setToolTip(0, 'Select to pin this cell')
+
+        def info(text):
+            it = QTreeWidgetItem(self.stats_table, [text])
+            it.setFirstColumnSpanned(True)
+
+        c = stats.get('counts') if isinstance(stats.get('counts'), dict) else {}
+        info(f"Cells with a value: {fmt(c.get('active_with_value'))} · inactive: {fmt(c.get('inactive'))} · "
+             f"active without a value: {fmt(c.get('missing'))} · pinched: {fmt(c.get('pinched'))}")
+        info(f"Depth: {stats.get('depth_basis') or self.NOT_GIVEN}")
+        for lim in stats.get('outside_qc_limits') or []:
+            layers = ', '.join(str(k) for k in lim.get('layers') or []) or 'none'
+            info(f"Outside QC limit {lim.get('limit', '')}: layers {layers}")
+        for t in stats.get('transitions') or []:
+            a, b = (t.get('between') or [None, None])[:2]
+            change = fmt(t.get('change')) if t.get('change') is not None else (t.get('why') or self.NOT_GIVEN)
+            info(f'Layer {a} to {b} at {fmt(t.get("depth"))}: {change}')
+
+    def _pin_profile_cell(self, cell: list, kw):
+        i, j, k = cell
+        anchor = {'cell': [i, j, k], **({'kw': kw} if kw else {})}
+        label = f'cell {i},{j},{k}' + (f' {kw}' if kw else '')
+        self._set_anchor(anchor, label)
+        self._pinned = {'label': label, 'anchor': anchor, 'figure': 'profile',
+                        'source': 'ARSNT review workbench (Core profile row)'}
+        self._show_cell_actions(anchor)                     # IJK only: the row shows Core's value
+
+    def open_profile_through_anchor(self):
+        """Core's profile down the pinned cell's column, with the pinned keyword where the revision has it."""
+        cell = (self._active_anchor or {}).get('cell')
+        if self._client is None or not cell or self.view_combo.findText('profile') < 0:
+            return
+        kw = self._active_anchor.get('kw')
+        self._building_controls = True
+        self.view_combo.setCurrentText('profile')
+        self._building_controls = False
+        self._rebuild_view_controls()
+        spec = {'fig': 'profile', 'column': [int(cell[0]), int(cell[1])], **({'kw': kw} if kw else {})}
+        self._restore_controls(self._checked_selection(spec, self._meta or {}, False))
+        self._fetch_and_render_view()
 
     VOLUME_COLUMNS = (('active_cells', 'Active cells', None), ('bulk', 'Bulk', 'bulk'), ('net', 'Net rock', 'net'),
                       ('pore', 'Pore', 'pore'))
@@ -1500,7 +1589,7 @@ class NativeQCWorkbench(QWidget):
     def _render_stats(self, fig: str, stats):
         """Core's statistics for this view, row by row; a key Core didn't send says so, never a number of Studio's."""
         self.stats_table.clear()
-        if fig not in ('distributions', 'poroperm', 'volumes', 'grid_quality'):
+        if fig not in ('distributions', 'poroperm', 'volumes', 'grid_quality', 'profile'):
             self.stats_table.setVisible(False)
             return
         self.stats_table.setVisible(True)
@@ -1511,6 +1600,14 @@ class NativeQCWorkbench(QWidget):
                 QTreeWidgetItem(self.stats_table, ['Volumes', f'{self.NOT_GIVEN} (this Core predates #504)'])
                 return
             self._render_volumes(stats)
+            return
+        if fig == 'profile':
+            if not isinstance(stats, dict):
+                self.stats_table.setColumnCount(2)
+                self.stats_table.setHeaderLabels(['Profile (Core)', 'Value'])
+                QTreeWidgetItem(self.stats_table, ['Profile', f'{self.NOT_GIVEN} (this Core predates #509)'])
+                return
+            self._render_profile(stats)
             return
         if fig == 'grid_quality':
             if not isinstance(stats, dict):
@@ -1570,14 +1667,15 @@ class NativeQCWorkbench(QWidget):
                 block(kw, per.get(kw) if isinstance(per.get(kw), dict) else {}, log)
 
     # ------------------------------------------------------------ geo sections (M0D.1)
-    def _add_section_controls(self, grid: list, wells: list):
-        """A section through a cell (1-based I and J, Core's grid) or a well's column, along I or along J."""
+    def _add_section_controls(self, grid: list, wells: list, along: bool = True):
+        """A section through a cell (1-based I and J, Core's grid) or a well's column, along I or along J; without
+        along, a profile's column or well (#151)."""
         nx, ny = (max(1, int(grid[0])), max(1, int(grid[1]))) if len(grid) >= 2 else (1, 1)
         self.dynamic_controls.addWidget(QLabel('Through:'))
         through = QComboBox()
         if wells:
             through.addItem('Well', 'well')
-        through.addItem('Cell (I, J)', 'cell')
+        through.addItem('Cell (I, J)' if along else 'Column (I, J)', 'cell')
         through.currentIndexChanged.connect(self._on_section_mode_changed)
         self.dynamic_controls.addWidget(through)
         self._arg_widgets['through'] = through
@@ -1590,13 +1688,14 @@ class NativeQCWorkbench(QWidget):
             spin.valueChanged.connect(self._on_control_changed)
             self.dynamic_controls.addWidget(spin)
             self._arg_widgets[name] = spin
-        self.dynamic_controls.addWidget(QLabel('Along:'))
-        along = QComboBox()
-        along.addItem('I (row J fixed)', 'x')
-        along.addItem('J (column I fixed)', 'y')
-        along.currentIndexChanged.connect(self._on_control_changed)
-        self.dynamic_controls.addWidget(along)
-        self._arg_widgets['along'] = along
+        if along:
+            self.dynamic_controls.addWidget(QLabel('Along:'))
+            along_box = QComboBox()
+            along_box.addItem('I (row J fixed)', 'x')
+            along_box.addItem('J (column I fixed)', 'y')
+            along_box.currentIndexChanged.connect(self._on_control_changed)
+            self.dynamic_controls.addWidget(along_box)
+            self._arg_widgets['along'] = along_box
         if wells:
             self.dynamic_controls.addWidget(QLabel('Well:'))
             w_box = QComboBox()
@@ -1636,6 +1735,10 @@ class NativeQCWorkbench(QWidget):
         if cell and len(grid) >= 2 and not (1 <= int(cell[0]) <= int(grid[0]) and 1 <= int(cell[1]) <= int(grid[1])):
             notes.append(f'cell ({cell[0]}, {cell[1]}) is outside the grid of {where} ({grid[0]} x {grid[1]})')
             spec.pop('cell')
+        col = spec.get('column')
+        if col and len(grid) >= 2 and not (1 <= int(col[0]) <= int(grid[0]) and 1 <= int(col[1]) <= int(grid[1])):
+            notes.append(f'column ({col[0]}, {col[1]}) is outside the grid of {where} ({grid[0]} x {grid[1]})')
+            spec.pop('column')
         if 'layer' in spec and len(grid) >= 3 and not 1 <= int(spec['layer']) <= int(grid[2]):
             notes.append(f"layer {spec.pop('layer')} is outside {where} (1..{grid[2]})")
         if spec.get('well') and spec['well'] not in [str(w) for w in meta.get('wells') or []]:
@@ -1699,6 +1802,7 @@ class NativeQCWorkbench(QWidget):
         has_section = 'section' in ((self._meta or {}).get('views') or [])
         for btn in (self.section_i_btn, self.section_j_btn):
             btn.setVisible(bool(cell) and has_section)
+        self.profile_btn.setVisible(bool(cell) and 'profile' in ((self._meta or {}).get('views') or []))
         if not cell:
             self.cell_info_label.setText('')
             return
