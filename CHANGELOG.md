@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Support proportional ISO 8601 date/datetime axes in the native plot canvas (automatic detection and `type: "date"` axes, nice calendar date ticks, ISO date `range`/`tickvals`/`shapes`/`annotations`, ISO date hover formatting, and ISO date strings in click payloads), preparing for well history, cumulative and schedule views (#155)
+
+- Draw filled `rect` shapes (`fillcolor` with alpha, explicit `opacity`, `line` outline with `width: 0` meaning no outline, data/paper/domain references, and Plotly `layer` ordering above traces by default or `"below"` underneath) and `layout.annotations` (data/paper/domain references, `xanchor`/`yanchor`, `font` colour/size, `showarrow` plain text or leader line, clipped to the plot area) in the native plot canvas (#152)
+
+- Add the geological vertical property profiles (G06) with Core's numbers: choose a property and a well or a column (I, J) Core offers, and read Core's per-layer rows (inactive cells never shown as values), counts, depth basis, QC-limit layers and the change across each layer boundary; a layer row pins its cell, and a pinned cell offers the profile through its column (#151)
+
+- Support list colour scales (`[[position, colour], ...]`, linear between distinct stops and hard-stepped at shared positions, falling back to the default on malformed input), explicit colour-bar `tickvals`/`ticktext`, and explicit axis `tickvals`/`ticktext` on linear and log axes in the native plot canvas, keeping named scales, category axes and figures without those fields unchanged (#144)
+
+- Add the geological grid quality view (G09) with Core's numbers: choose a cell geometry metric Core lists (bulk volume, DX, DY, DZ, centre depth or an aspect ratio) and read Core's statistics with its units, and Core's geometry flags with their counts, PINCH and MINPV marked as information; select a flag to step through its cells on the layer map, as a geometry flag and not a QC finding; layer maps also show Core's thickness, depth, bulk volume and active cells (#146)
+
+- Add the geological volumes view (G08) with Core's numbers: group by the layers, zones or region keywords Core offers, or compare with another version of the model; the statistics panel lists Core's bulk, net rock and pore volumes with Core's units, totals, convention and notes, or this version, the base and the difference by group, and a click on a bar pins its layer or zone (#143)
+
+- Add the geological property histograms and porosity-permeability crossplot (G04/G05) with Core's statistics: choose the property, weight (by cell, or pore volume where Core offers it) and log scale, or colour the crossplot by a region keyword Core lists; Core's bins are drawn as bars, Core's counts, percentiles and QC-limit counts are listed as Core gives them (a value Core didn't send says so), and a click on a crossplot point pins the cell Core locates (#141)
+
+- Locate a geological QC finding in the spatial viewer: say which cells, layers, wells or zones Core recorded it is about (or that an older report didn't record them), step through its cells to the layer map with each cell pinned and its I/J sections offered, and mark the cells at Core's own cell centres on layer maps and by-layer sections, without guessing a position Core's figure doesn't give (#139)
+
+- Link geological review comments and views both ways: open a comment on the view it was made on with its anchor pinned, show another revision's comment here with what this revision lacks or load its own revision, select a comment from its pin on the map or section, and say when a comment has no view to open (#135)
+
+- Add native geological I/J cross-sections through a Core-confirmed cell or a well, opening a layer-map cell's sections from its pin with Core's own IJK identity, active state and values, labelling physical-coordinate and grid-index views, carrying the selection across revisions with what each lacks reported rather than clamped, and drawing Core's plotly typed-array figures, which the native canvas previously left empty (#133)
+
 - Add native per-SATNUM SCAL table provenance and given/defaulted Corey parameters, exact blank-Pc stored-row links and separate zero-placeholder markers; keep missing and malformed evidence distinct from stored data (#131)
 
 - Add native Core ROCK selector provenance, regional coverage and source-row evidence; retain older rock datasets, distinguish stored selection from actual deck behaviour, and support matching Core database schemas 25 and 26 without migrations or new engineering rules (#129)

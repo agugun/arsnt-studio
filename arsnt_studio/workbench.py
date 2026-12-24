@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .plot_canvas import NativePlotCanvas
+from .plot_canvas import NativePlotCanvas, TypedArrayError, decode_figure
 from .fluid_view import FluidStoredView
 from .rock_view import RockStoredView
 from .backend import Connection
@@ -297,6 +297,9 @@ class WorkbenchServer(QObject):
             self.stopped.emit()
 
 
+SECTION_CONTROLS = ('through', 'cell_i', 'cell_j', 'well')     # turned into Core's 'cell' or 'well' (M0D.1)
+
+
 def _make_compact_table(headers: list[str]) -> QTableWidget:
     table = QTableWidget(0, len(headers))
     table.setHorizontalHeaderLabels(headers)
@@ -339,6 +342,11 @@ class NativeQCWorkbench(QWidget):
         self._comments: list[dict] = []
         self._arg_widgets: dict[str, QWidget] = {}
         self._building_controls = False
+        # the last view drawn, {kind, model_name, spec}: offered again on another revision of the same model (M0D.1)
+        self._carry: dict | None = None
+        self._finding: dict | None = None            # the selected QC finding and what Core says it is about (M0D.3)
+        self._finding_targets: list[dict] = []
+        self._core_figure: dict | None = None        # Core's figure as drawn, without Studio's overlay
         self._study = ''
         # set by the app (#32): board_check(kind, version_id) -> review_decision.Eligibility on the board as it is;
         # recheck(kind, version_id, action, before) -> why not, after reading the study again, or None
@@ -462,6 +470,35 @@ class NativeQCWorkbench(QWidget):
         ctrl_bar.addLayout(self.dynamic_controls)
         ctrl_bar.addStretch()
         left_layout.addLayout(ctrl_bar)
+        # what the axes are (Core's areal grid or grid indices), a selection notice, and the pinned Core cell with
+        # its sections (M0D.1)
+        self.basis_label = QLabel('')
+        self.basis_label.setObjectName('sectionHint')
+        self.basis_label.setWordWrap(True)
+        left_layout.addWidget(self.basis_label)
+        self.selection_notice = QLabel('')
+        self.selection_notice.setWordWrap(True)
+        self.selection_notice.setVisible(False)
+        left_layout.addWidget(self.selection_notice)
+        cell_row = QHBoxLayout()
+        cell_row.setSpacing(6)
+        self.cell_info_label = QLabel('')
+        self.cell_info_label.setWordWrap(True)
+        cell_row.addWidget(self.cell_info_label, 1)
+        self.section_i_btn = QPushButton('Section along I')
+        self.section_i_btn.setToolTip('The section along I (row J fixed) through the pinned Core cell')
+        self.section_i_btn.clicked.connect(lambda: self.open_section_through_anchor('x'))
+        cell_row.addWidget(self.section_i_btn)
+        self.section_j_btn = QPushButton('Section along J')
+        self.section_j_btn.setToolTip('The section along J (column I fixed) through the pinned Core cell')
+        self.section_j_btn.clicked.connect(lambda: self.open_section_through_anchor('y'))
+        cell_row.addWidget(self.section_j_btn)
+        self.profile_btn = QPushButton('Profile through this column')      # #151
+        self.profile_btn.setToolTip("Core's vertical profile down the pinned cell's column, with its property")
+        self.profile_btn.clicked.connect(self.open_profile_through_anchor)
+        cell_row.addWidget(self.profile_btn)
+        left_layout.addLayout(cell_row)
+        self._show_cell_actions(None)
 
         viz_split = QSplitter(Qt.Vertical)
 
@@ -484,6 +521,17 @@ class NativeQCWorkbench(QWidget):
         self.spec_tree.header().setStretchLastSection(True)
         self.viz_stack.addWidget(self.spec_tree)
         plot_layout.addWidget(self.viz_stack, 1)
+
+        # Core's numbers for a distributions or crossplot view (M0D.4, #141): shown as Core gives them
+        self.stats_table = QTreeWidget()
+        self.stats_table.setHeaderLabels(['Statistic (Core)', 'Value'])
+        self.stats_table.setRootIsDecorated(False)
+        self.stats_table.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.stats_table.header().setStretchLastSection(True)
+        self.stats_table.setMaximumHeight(190)
+        self.stats_table.setVisible(False)
+        self.stats_table.itemClicked.connect(self._on_stats_item_clicked)     # a geometry flag's cells (#146)
+        plot_layout.addWidget(self.stats_table)
 
         self.hover_label = QLabel('Wheel: zoom · Right-drag or Shift+drag: pan · Double-click: reset · Click: pin anchor')
         self.hover_label.setObjectName('sectionHint')
@@ -508,6 +556,31 @@ class NativeQCWorkbench(QWidget):
         self.findings_table = _make_compact_table(['Area', 'Check', 'Status', 'Detail'])
         self.findings_table.cellClicked.connect(self._on_finding_clicked)
         qc_layout.addWidget(self.findings_table, 1)
+        # what the selected finding is about, as Core recorded it (#497), and its cells to step through (M0D.3, #139)
+        self.finding_affects_label = QLabel('')
+        self.finding_affects_label.setWordWrap(True)
+        self.finding_affects_label.setVisible(False)
+        qc_layout.addWidget(self.finding_affects_label)
+        nav = QHBoxLayout()
+        self.finding_target_combo = QComboBox()
+        self.finding_target_combo.setToolTip("The cells, layers and wells Core recorded for this finding, in its order")
+        self.finding_target_combo.activated.connect(self.go_to_finding_target)
+        nav.addWidget(self.finding_target_combo, 1)
+        self.finding_prev_btn = QPushButton('Previous')
+        self.finding_prev_btn.clicked.connect(lambda: self._step_finding_target(-1))
+        nav.addWidget(self.finding_prev_btn)
+        self.finding_next_btn = QPushButton('Next')
+        self.finding_next_btn.clicked.connect(lambda: self._step_finding_target(1))
+        nav.addWidget(self.finding_next_btn)
+        self.finding_clear_btn = QPushButton('Clear')
+        self.finding_clear_btn.setToolTip("Stop marking this finding's cells")
+        self.finding_clear_btn.clicked.connect(lambda: self.select_finding(None))
+        nav.addWidget(self.finding_clear_btn)
+        self.finding_nav = QWidget()
+        self.finding_nav.setLayout(nav)
+        nav.setContentsMargins(0, 0, 0, 0)
+        self.finding_nav.setVisible(False)
+        qc_layout.addWidget(self.finding_nav)
         viz_split.addWidget(qc_box)
         viz_split.setSizes([420, 170])
         left_layout.addWidget(viz_split, 1)
@@ -623,6 +696,23 @@ class NativeQCWorkbench(QWidget):
         self.comments_table = _make_compact_table(['#', 'Sev', 'Status', 'Comment'])
         self.comments_table.itemSelectionChanged.connect(self._on_comment_selected)
         t_layout.addWidget(self.comments_table, 1)
+
+        # where the selected comment was made: its view and anchor as Core stored them (M0D.2, #135)
+        nav_row = QHBoxLayout()
+        self.comment_view_label = QLabel('')
+        self.comment_view_label.setWordWrap(True)
+        nav_row.addWidget(self.comment_view_label, 1)
+        self.show_comment_btn = QPushButton('Show on view')
+        self.show_comment_btn.setToolTip("Open the view this comment was made on and pin what it is about")
+        self.show_comment_btn.clicked.connect(lambda: self.show_comment_on_view(self._selected_comment()))
+        nav_row.addWidget(self.show_comment_btn)
+        self.open_comment_rev_btn = QPushButton('Open its revision')
+        self.open_comment_rev_btn.setToolTip('Load the revision this comment was made on and show it there')
+        self.open_comment_rev_btn.clicked.connect(self.open_comment_revision)
+        nav_row.addWidget(self.open_comment_rev_btn)
+        self.show_comment_btn.setVisible(False)
+        self.open_comment_rev_btn.setVisible(False)
+        t_layout.addLayout(nav_row)
 
         self.thread_view = QPlainTextEdit()
         self.thread_view.setReadOnly(True)
@@ -847,6 +937,8 @@ class NativeQCWorkbench(QWidget):
         if self._active and target is not None:
             self.resinsight_requested.emit('geo', target)
 
+    _pending_comment: tuple | None = None       # (kind, version_id, comment id) to show once that revision loads
+
     def open_model_workbench(self, program: str, args: list[str], working_dir: Path,
                              kind: str, version_id: int, label: str):
         self._leave_stored_view()
@@ -887,12 +979,18 @@ class NativeQCWorkbench(QWidget):
         self.view_combo.clear()
         self.view_combo.blockSignals(False)
         self.canvas.clear('No QC visualization session active.')
+        self.basis_label.setText('')
+        self._notice('')
         self.viz_stack.setCurrentWidget(self.canvas)
         self.spec_tree.clear()
         self.findings_table.setRowCount(0)
+        self.select_finding(None, redraw=False)
+        self._core_figure = None
+        self._render_stats('', None)
         self.qc_rollup.setText('')
         self.comments_table.setRowCount(0)
         self.thread_view.clear()
+        self._describe_comment_view(None)
         self.decision_header.setText('No model loaded.')
         self._shown_decision = None
         self._shown_submission = (None, None)
@@ -956,6 +1054,10 @@ class NativeQCWorkbench(QWidget):
         )
 
         self._render_findings(meta.get('findings') or [])
+        if self._finding is not None:                 # the same finding, as this report records it, or none
+            key = self._finding_key(self._finding)
+            self.select_finding(next((f for f in meta.get('findings') or [] if self._finding_key(f) == key), None),
+                                redraw=False)
         self._render_decision_panel(meta)
         self._render_comments(self._comments)
 
@@ -963,6 +1065,10 @@ class NativeQCWorkbench(QWidget):
         prev_view = self.view_combo.currentText()
         prev_spec = self._build_spec() if prev_view else None        # the controls the engineer set
         prev_ranges = self.canvas.view_ranges()
+        carried = False
+        if prev_spec is None and self._carry and (self._carry['kind'], self._carry['model_name']) == (kind, mname):
+            prev_view, prev_spec, carried = self._carry['spec']['fig'], dict(self._carry['spec']), True
+            prev_spec['version_id'] = self._version_id
         self._show_context()
         self._building_controls = True
         self.view_combo.blockSignals(True)
@@ -978,22 +1084,53 @@ class NativeQCWorkbench(QWidget):
             self._rebuild_view_controls()
             same_view = prev_spec is not None and prev_spec.get('fig') == self.view_combo.currentText()
             if same_view:
+                prev_spec = self._checked_selection(prev_spec, meta, carried)
                 self._restore_controls(prev_spec)
             self._fetch_and_render_view()
-            if same_view and self._build_spec() == prev_spec:
+            if same_view and not carried and self._build_spec() == prev_spec:
                 self.canvas.restore_ranges(prev_ranges)                 # the zoom and pan, kept (#32)
         else:
             self._clear_dynamic_controls()
             self._render_spec_tree(meta)
             self.viz_stack.setCurrentWidget(self.spec_tree)
 
+        pending, self._pending_comment = self._pending_comment, None
+        if pending is not None and pending[:2] == (kind, self._version_id):
+            c = self._comment_by_id(pending[2])
+            if c is not None:
+                self.select_comment(c['id'])
+                self.show_comment_on_view(c)
+            else:
+                self._notice(f'Comment #{pending[2]} is not listed for this revision.')
+
         self._update_buttons()
         self._update_decision_buttons()
 
     def _restore_controls(self, spec: dict):
         self._building_controls = True
+        through = self._arg_widgets.get('through')
+        section = isinstance(through, QComboBox)
+        if section and spec.get('fig') == 'profile':      # #151: Core's echo of a well carries its column too
+            mode = 'well' if spec.get('well') else 'cell' if spec.get('column') else None
+            if mode is not None and through.findData(mode) >= 0:
+                through.setCurrentIndex(through.findData(mode))
+            if spec.get('column'):
+                self._arg_widgets['cell_i'].setValue(int(spec['column'][0]))
+                self._arg_widgets['cell_j'].setValue(int(spec['column'][1]))
+            w_box = self._arg_widgets.get('well')
+            if spec.get('well') and isinstance(w_box, QComboBox) and w_box.findText(str(spec['well'])) >= 0:
+                w_box.setCurrentIndex(w_box.findText(str(spec['well'])))
+            self._sync_section_mode()
+        elif section:
+            mode = 'cell' if spec.get('cell') else 'well' if spec.get('well') else None
+            if mode is not None and through.findData(mode) >= 0:
+                through.setCurrentIndex(through.findData(mode))
+            if spec.get('cell'):
+                self._arg_widgets['cell_i'].setValue(int(spec['cell'][0]))
+                self._arg_widgets['cell_j'].setValue(int(spec['cell'][1]))
+            self._sync_section_mode()
         for name, widget in self._arg_widgets.items():
-            if name not in spec:
+            if name not in spec or (section and name in SECTION_CONTROLS):
                 continue
             value = spec[name]
             if isinstance(widget, QComboBox):
@@ -1038,6 +1175,7 @@ class NativeQCWorkbench(QWidget):
             item = self.dynamic_controls.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()                    # gone now, not when the deferred delete runs
                 w.deleteLater()
 
     def _rebuild_view_controls(self):
@@ -1073,13 +1211,28 @@ class NativeQCWorkbench(QWidget):
             keywords = self._meta.get('keywords') or []
             grid = self._meta.get('grid') or [1, 1, 1]
             wells = self._meta.get('wells') or []
-            if fig in ('layer_map', 'section', 'diff_map') and keywords:
+            geometry = [str(k) for k in self._meta.get('geometry_keywords') or []] if fig == 'layer_map' else []
+            if fig in ('layer_map', 'section', 'diff_map', 'profile') and (keywords or geometry):
                 self.dynamic_controls.addWidget(QLabel('Property:'))
                 kw_box = QComboBox()
                 kw_box.addItems([str(k) for k in keywords])
+                if geometry:                              # #146: Core's geometry quantities, on layer maps only
+                    kw_box.insertSeparator(kw_box.count())
+                    for g in geometry:
+                        kw_box.addItem(self.GEOMETRY_LABELS.get(g, g), g)
+                    kw_box.setToolTip('Cell properties, then geometry quantities Core computes for this grid')
                 kw_box.currentIndexChanged.connect(self._on_control_changed)
                 self.dynamic_controls.addWidget(kw_box)
                 self._arg_widgets['kw'] = kw_box
+            dist = self._meta.get('distributions') if isinstance(self._meta.get('distributions'), dict) else None
+            if fig in ('distributions', 'poroperm') and dist is not None:
+                self._add_distribution_controls(fig, keywords, dist)
+            vol = self._meta.get('volumes') if isinstance(self._meta.get('volumes'), dict) else None
+            if fig == 'volumes' and vol is not None:
+                self._add_volume_controls(vol)
+            gq = self._meta.get('grid_quality') if isinstance(self._meta.get('grid_quality'), dict) else None
+            if fig == 'grid_quality' and gq is not None:
+                self._add_grid_quality_controls(gq)
             if fig in ('layer_map', 'diff_map') and len(grid) >= 3:
                 self.dynamic_controls.addWidget(QLabel('Layer:'))
                 spin = QSpinBox()
@@ -1089,19 +1242,9 @@ class NativeQCWorkbench(QWidget):
                 self.dynamic_controls.addWidget(spin)
                 self._arg_widgets['layer'] = spin
             if fig == 'section':
-                self.dynamic_controls.addWidget(QLabel('Along:'))
-                along = QComboBox()
-                along.addItems(['x', 'y'])
-                along.currentIndexChanged.connect(self._on_control_changed)
-                self.dynamic_controls.addWidget(along)
-                self._arg_widgets['along'] = along
-                if wells:
-                    self.dynamic_controls.addWidget(QLabel('Well:'))
-                    w_box = QComboBox()
-                    w_box.addItems([str(w) for w in wells])
-                    w_box.currentIndexChanged.connect(self._on_control_changed)
-                    self.dynamic_controls.addWidget(w_box)
-                    self._arg_widgets['well'] = w_box
+                self._add_section_controls(grid, wells)
+            if fig == 'profile':                          # #151: down a well's column or a column (I, J)
+                self._add_section_controls(grid, wells, along=False)
             if fig == 'well' and wells:
                 self.dynamic_controls.addWidget(QLabel('Well:'))
                 w_box = QComboBox()
@@ -1109,7 +1252,7 @@ class NativeQCWorkbench(QWidget):
                 w_box.currentIndexChanged.connect(self._on_control_changed)
                 self.dynamic_controls.addWidget(w_box)
                 self._arg_widgets['well'] = w_box
-            if fig in ('layer_map', 'section'):
+            if fig in ('layer_map', 'section', 'profile'):
                 chk = QCheckBox('log10')
                 chk.stateChanged.connect(self._on_control_changed)
                 self.dynamic_controls.addWidget(chk)
@@ -1128,7 +1271,10 @@ class NativeQCWorkbench(QWidget):
 
     def _build_spec(self) -> dict:
         spec: dict = {'fig': self.view_combo.currentText(), 'version_id': self._version_id}
+        section = isinstance(self._arg_widgets.get('through'), QComboBox)
         for name, widget in self._arg_widgets.items():
+            if section and name in SECTION_CONTROLS:
+                continue
             if isinstance(widget, QComboBox):
                 data = widget.currentData()
                 spec[name] = data if data is not None else widget.currentText()
@@ -1136,7 +1282,564 @@ class NativeQCWorkbench(QWidget):
                 spec[name] = widget.value()
             elif isinstance(widget, QCheckBox):
                 spec[name] = widget.isChecked()
+        through = self._arg_widgets.get('through')
+        if isinstance(through, QComboBox):          # a section through a cell, or through a well's column
+            spec.pop('well', None)
+            if through.currentData() == 'cell':
+                spec['column' if spec['fig'] == 'profile' else 'cell'] = [self._arg_widgets['cell_i'].value(),
+                                                                          self._arg_widgets['cell_j'].value()]
+            else:
+                spec['well'] = self._arg_widgets['well'].currentText()
+        if 'color_by' in spec and not spec['color_by']:          # "None": Core's uncoloured crossplot
+            spec.pop('color_by')
+        if spec.get('fig') == 'volumes' and not spec.get('base_version_id'):   # "None": no comparison
+            spec.pop('base_version_id', None)
         return spec
+
+    # ------------------------------------------------------------ geo distributions (M0D.4, #141)
+    WEIGHT_LABELS = {'cells': 'By cell', 'pore_volume': 'Pore volume'}
+
+    def _add_distribution_controls(self, fig: str, keywords: list, dist: dict):
+        """The choices Core lists for these views (meta.distributions), nothing else: a weight or region keyword this
+        model lacks is never offered."""
+        if fig == 'distributions':
+            self.dynamic_controls.addWidget(QLabel('Property:'))
+            kw_box = QComboBox()
+            kw_box.addItems([str(k) for k in keywords])
+            if 'PORO' in keywords:
+                kw_box.setCurrentText('PORO')                 # Core's default
+            kw_box.currentIndexChanged.connect(self._on_distribution_kw_changed)
+            self.dynamic_controls.addWidget(kw_box)
+            self._arg_widgets['kw'] = kw_box
+            self.dynamic_controls.addWidget(QLabel('Weight:'))
+            weight = QComboBox()
+            for w in dist.get('weights') or ['cells']:
+                weight.addItem(self.WEIGHT_LABELS.get(str(w), str(w)), str(w))
+            weight.setToolTip('Weights Core offers for this model; pore volume needs cell geometry')
+            weight.currentIndexChanged.connect(self._on_control_changed)
+            self.dynamic_controls.addWidget(weight)
+            self._arg_widgets['weight'] = weight
+            log = QCheckBox('Log')
+            log.setChecked(kw_box.currentText() in (dist.get('log_keywords') or []))
+            log.toggled.connect(self._on_control_changed)
+            self.dynamic_controls.addWidget(log)
+            self._arg_widgets['log'] = log
+        else:
+            self.dynamic_controls.addWidget(QLabel('Colour by:'))
+            color = QComboBox()
+            color.addItem('None', '')
+            for k in dist.get('color_by') or []:
+                color.addItem(str(k), str(k))
+            color.setEnabled(bool(dist.get('color_by')))
+            color.setToolTip('Region keywords Core offers for this model' if dist.get('color_by')
+                             else 'This model has no region keyword to colour by')
+            color.currentIndexChanged.connect(self._on_control_changed)
+            self.dynamic_controls.addWidget(color)
+            self._arg_widgets['color_by'] = color
+
+    def _on_distribution_kw_changed(self):
+        """A new property takes Core's log default for it (permeabilities on a log axis)."""
+        log = self._arg_widgets.get('log')
+        dist = (self._meta or {}).get('distributions') or {}
+        if isinstance(log, QCheckBox) and not self._building_controls:
+            log.blockSignals(True)
+            log.setChecked(self._arg_widgets['kw'].currentText() in (dist.get('log_keywords') or []))
+            log.blockSignals(False)
+        self._on_control_changed()
+
+    # ------------------------------------------------------------ geo volumes (M0D.5, #143)
+    def _add_volume_controls(self, vol: dict):
+        """The groupings Core lists for this model (meta.volumes.by) and the model's other versions to compare with,
+        nothing else."""
+        self.dynamic_controls.addWidget(QLabel('Group by:'))
+        by = QComboBox()
+        for b in vol.get('by') or []:
+            by.addItem(str(b), str(b))
+        by.setToolTip('Groupings Core offers for this model: layers, zones (built models) or a region keyword')
+        by.currentIndexChanged.connect(self._on_control_changed)
+        self.dynamic_controls.addWidget(by)
+        self._arg_widgets['by'] = by
+        others = [v for v in (self._meta.get('versions') or []) if v.get('version_id') != self._version_id]
+        self.dynamic_controls.addWidget(QLabel('Compare with:'))
+        base = QComboBox()
+        base.addItem('None', 0)
+        for v in others:
+            base.addItem(f"v{v['version']}", v['version_id'])
+        base.setEnabled(bool(others))
+        base.setToolTip('Another version of this model: Core matches the groups by name' if others
+                        else 'This model has no other version')
+        base.currentIndexChanged.connect(self._on_control_changed)
+        self.dynamic_controls.addWidget(base)
+        self._arg_widgets['base_version_id'] = base
+
+    # ------------------------------------------------------------ geo grid quality (M0D.6, #146)
+    GEOMETRY_LABELS = {'DZ': 'DZ (thickness)', 'DEPTH': 'Depth (cell centre)', 'BULK_VOLUME': 'Bulk volume',
+                       'ACTIVE': 'Active cells'}
+
+    def _add_grid_quality_controls(self, gq: dict):
+        """The metrics Core lists for this grid (meta.grid_quality), with Core's labels and units, nothing else."""
+        self.dynamic_controls.addWidget(QLabel('Metric:'))
+        box = QComboBox()
+        labels = gq.get('labels') if isinstance(gq.get('labels'), dict) else {}
+        units = gq.get('units') if isinstance(gq.get('units'), dict) else {}
+        for m in gq.get('metrics') or []:
+            text = str(labels.get(m) or m)
+            box.addItem(text + (f' ({units[m]})' if units.get(m) else ''), str(m))
+        if box.findData('bulk_volume') >= 0:
+            box.setCurrentIndex(box.findData('bulk_volume'))          # Core's default
+        box.setToolTip('Cell geometry quantities Core computes for this grid; ratios have no unit')
+        box.currentIndexChanged.connect(self._on_control_changed)
+        self.dynamic_controls.addWidget(box)
+        self._arg_widgets['metric'] = box
+
+    def _render_grid_quality(self, stats: dict):
+        """Core's statistics for the metric, then its geometry flags; a flag listing cells can be selected to step
+        through them (#140's navigator, headed as a geometry flag, never as a QC finding)."""
+        fmt = self._fmt_core
+        self.stats_table.setColumnCount(2)
+        self.stats_table.setHeaderLabels(['Grid quality (Core)', 'Value'])
+        st = stats.get('stats') if isinstance(stats.get('stats'), dict) else {}
+        unit = stats.get('unit')
+        ratio = str(stats.get('metric') or '').startswith('aspect')
+        title = str(stats.get('label') or stats.get('metric') or self.NOT_GIVEN)
+        QTreeWidgetItem(self.stats_table, [title, f'unit {unit}' if unit else
+                                           ('no unit (a ratio)' if ratio else f'unit {self.NOT_GIVEN}')])
+        rows = [('Active cells with a value', 'count'), ('Inactive cells', 'inactive')]
+        rows.append(('Active cells with no defined ratio', 'undefined') if 'undefined' in st or ratio
+                    else ('Active cells missing a value', 'missing'))
+        rows += [('Min', 'min'), ('Max', 'max'), ('Mean', 'mean'), ('Std', 'std'), ('Median', 'median'),
+                 ('P10', 'P10'), ('P50', 'P50'), ('P90', 'P90'), ('Percentiles', 'percentiles')]
+        for label, key in rows:
+            QTreeWidgetItem(self.stats_table, [f'  {label}', fmt(st.get(key))])
+        flags = [f for f in stats.get('flags') or [] if isinstance(f, dict)]
+        QTreeWidgetItem(self.stats_table, ['Geometry flags (Core)', 'Cells'])
+        if not any(isinstance(f.get('count'), int) and f['count'] > 0 for f in flags):
+            QTreeWidgetItem(self.stats_table, ['  no geometry flag', ''])
+        for f in flags:
+            label = str(f.get('label') or f.get('flag') or self.NOT_GIVEN)
+            info = ' (information)' if f.get('information') else ''
+            it = QTreeWidgetItem(self.stats_table, [f'  {label}{info}', fmt(f.get('count'))])
+            it.setToolTip(0, label)
+            cells = f.get('cells') if isinstance(f.get('cells'), dict) else None
+            if cells and cells.get('ijk'):
+                it.setData(0, Qt.UserRole, f)
+                it.setToolTip(0, f'{label}\nSelect to step through its cells')
+            else:
+                it.setFlags(it.flags() & ~Qt.ItemIsSelectable)
+
+    @staticmethod
+    def geometry_flag_finding(flag: dict) -> dict:
+        """A geometry flag in the shape #140's navigator reads (affects.cells), marked as a flag, not a finding."""
+        label = str(flag.get('label') or flag.get('flag') or '')
+        return {'area': 'Geometry flag', 'check': label, 'status': 'information' if flag.get('information') else '',
+                'affects': {'cells': flag.get('cells')}, 'geometry_flag': str(flag.get('flag') or '')}
+
+    def _on_stats_item_clicked(self, item, _col: int):
+        flag = item.data(0, Qt.UserRole)
+        if isinstance(flag, dict) and flag.get('profile_cell'):        # a profile layer row (#151)
+            self._pin_profile_cell(flag['profile_cell'], flag.get('kw'))
+        elif isinstance(flag, dict):
+            self.select_finding(self.geometry_flag_finding(flag), redraw=False)
+
+    # ------------------------------------------------------------ geo vertical profiles (M0D.7, #151)
+    PROFILE_STATES = {'value': 'value', 'inactive': 'inactive (ACTNUM 0)', 'missing': 'active, no value'}
+
+    def _render_profile(self, stats: dict):
+        """Core's per-layer rows down the column, then its counts, depth basis, QC-limit layers and transitions. A
+        layer row can be selected to pin its cell (as a click on its step does)."""
+        fmt = self._fmt_core
+        unit = stats.get('unit')
+        u = f' ({unit})' if unit else ' (unit not given by Core)'
+        heads = ['Layer', f'Top{u}', f'Base{u}', f'Thickness{u}', 'State', 'Pinched', str(stats.get('kw') or 'Value')]
+        self.stats_table.setColumnCount(len(heads))
+        self.stats_table.setHeaderLabels(heads)
+        col = stats.get('column') if isinstance(stats.get('column'), list) and len(stats['column']) == 2 else None
+        grey = self.palette().color(self.palette().ColorRole.PlaceholderText)
+        for r in stats.get('rows') or []:
+            if not isinstance(r, dict):
+                continue
+            state = str(r.get('state') or '')
+            value = '—' if state == 'inactive' else fmt(r.get('value')) if state == 'value' else 'no value'
+            it = QTreeWidgetItem(self.stats_table, [fmt(r.get('layer')), fmt(r.get('top')), fmt(r.get('base')),
+                                                    fmt(r.get('thickness')), self.PROFILE_STATES.get(state, state),
+                                                    'yes' if r.get('pinched') else '', value])
+            if state != 'value':
+                for c in range(len(heads)):
+                    it.setForeground(c, grey)
+            if col and isinstance(r.get('layer'), int):
+                it.setData(0, Qt.UserRole, {'profile_cell': [int(col[0]), int(col[1]), r['layer']],
+                                            'kw': stats.get('kw')})
+                it.setToolTip(0, 'Select to pin this cell')
+
+        def info(text):
+            it = QTreeWidgetItem(self.stats_table, [text])
+            it.setFirstColumnSpanned(True)
+
+        c = stats.get('counts') if isinstance(stats.get('counts'), dict) else {}
+        info(f"Cells with a value: {fmt(c.get('active_with_value'))} · inactive: {fmt(c.get('inactive'))} · "
+             f"active without a value: {fmt(c.get('missing'))} · pinched: {fmt(c.get('pinched'))}")
+        info(f"Depth: {stats.get('depth_basis') or self.NOT_GIVEN}")
+        for lim in stats.get('outside_qc_limits') or []:
+            layers = ', '.join(str(k) for k in lim.get('layers') or []) or 'none'
+            info(f"Outside QC limit {lim.get('limit', '')}: layers {layers}")
+        for t in stats.get('transitions') or []:
+            a, b = (t.get('between') or [None, None])[:2]
+            change = fmt(t.get('change')) if t.get('change') is not None else (t.get('why') or self.NOT_GIVEN)
+            info(f'Layer {a} to {b} at {fmt(t.get("depth"))}: {change}')
+
+    def _pin_profile_cell(self, cell: list, kw):
+        i, j, k = cell
+        anchor = {'cell': [i, j, k], **({'kw': kw} if kw else {})}
+        label = f'cell {i},{j},{k}' + (f' {kw}' if kw else '')
+        self._set_anchor(anchor, label)
+        self._pinned = {'label': label, 'anchor': anchor, 'figure': 'profile',
+                        'source': 'ARSNT review workbench (Core profile row)'}
+        self._show_cell_actions(anchor)                     # IJK only: the row shows Core's value
+
+    def open_profile_through_anchor(self):
+        """Core's profile down the pinned cell's column, with the pinned keyword where the revision has it."""
+        cell = (self._active_anchor or {}).get('cell')
+        if self._client is None or not cell or self.view_combo.findText('profile') < 0:
+            return
+        kw = self._active_anchor.get('kw')
+        self._building_controls = True
+        self.view_combo.setCurrentText('profile')
+        self._building_controls = False
+        self._rebuild_view_controls()
+        spec = {'fig': 'profile', 'column': [int(cell[0]), int(cell[1])], **({'kw': kw} if kw else {})}
+        self._restore_controls(self._checked_selection(spec, self._meta or {}, False))
+        self._fetch_and_render_view()
+
+    VOLUME_COLUMNS = (('active_cells', 'Active cells', None), ('bulk', 'Bulk', 'bulk'), ('net', 'Net rock', 'net'),
+                      ('pore', 'Pore', 'pore'))
+
+    def _render_volumes(self, stats: dict):
+        """Core's volume table (#504) as Core gives it: units in the headers, Core's totals, convention and notes."""
+        fmt = self._fmt_core
+        units = stats.get('units') if isinstance(stats.get('units'), dict) else {}
+        heads = [f"Group by {stats.get('by') or self.NOT_GIVEN}"]
+        compare = isinstance(stats.get('compare'), list)
+        if compare:
+            heads.append('Version')
+        for key, label, unit in self.VOLUME_COLUMNS:
+            heads.append(f"{label} ({units.get(unit) or 'unit ' + self.NOT_GIVEN})" if unit else label)
+        if not compare:
+            heads += ['Missing PORO', 'Missing NTG', 'Mean PORO (by cell)', 'Mean NTG (by cell)']
+        self.stats_table.setColumnCount(len(heads))
+        self.stats_table.setHeaderLabels(heads)
+
+        def row(cells):
+            return QTreeWidgetItem(self.stats_table, [str(c) for c in cells])
+
+        def info(text):
+            it = row([text])
+            it.setFirstColumnSpanned(True)
+
+        extra = ('missing_poro', 'missing_ntg', 'mean_poro_by_cell', 'mean_ntg_by_cell')
+        if compare:
+            names = {'this': 'this version', 'base': f"base v{self._version_label(stats)}", 'difference': 'difference'}
+            absent = {'this': 'not in this version', 'base': 'not in the base version',
+                      'difference': 'not in both versions'}
+            for r in stats['compare']:
+                only = r.get('in') if r.get('in') in ('this', 'base') else None    # Core: a group in one version
+                for side in ('this', 'base', 'difference'):
+                    if only and side != only:
+                        vals = [absent[side]] * len(self.VOLUME_COLUMNS)
+                    else:
+                        vals = [fmt((r.get(k) or {}).get(side) if isinstance(r.get(k), dict) else None)
+                                for k, _l, _u in self.VOLUME_COLUMNS]
+                    row([r.get('group', self.NOT_GIVEN), names[side], *vals])
+        else:
+            for r in stats.get('rows') or []:
+                row([r.get('group', self.NOT_GIVEN), *[fmt(r.get(k)) for k, _l, _u in self.VOLUME_COLUMNS],
+                     *[fmt(r.get(k)) if k in r else '—' for k in extra]])
+            t = stats.get('totals') if isinstance(stats.get('totals'), dict) else {}
+            tot = row(['Total', *[fmt(t.get(k)) for k, _l, _u in self.VOLUME_COLUMNS],
+                       *[fmt(t.get(k)) if k in t else '—' for k in extra]])
+            font = tot.font(0)
+            font.setBold(True)
+            for c in range(len(heads)):
+                tot.setFont(c, font)
+        cells = stats.get('cells') if isinstance(stats.get('cells'), dict) else {}
+        info(f"Inactive cells: {fmt(cells.get('inactive'))} · active cells without a geometry: "
+             f"{fmt(cells.get('no_geometry'))}")
+        info(f"Convention: {fmt(stats.get('convention'))}")
+        for n in stats.get('notes') or []:
+            info(f'Note: {n}')
+
+    def _version_label(self, stats: dict) -> str:
+        base_id = (self._current_spec or {}).get('base_version_id')
+        v = next((v for v in (self._meta or {}).get('versions') or [] if v.get('version_id') == base_id), None)
+        return str(v['version']) if v else str(base_id)
+
+    def _fmt_core(self, v):
+        """A value as Core sent it, formatted, never computed: a missing one says so."""
+        if v is None:
+            return self.NOT_GIVEN
+        if isinstance(v, bool):
+            return 'yes' if v else 'no'
+        if isinstance(v, int):
+            return f'{v:,}'
+        if isinstance(v, float):
+            return f'{v:,.6g}' if abs(v) < 1e6 else f'{v:,.0f}'
+        return str(v)
+
+    NOT_GIVEN = 'not given by Core'
+
+    def _render_stats(self, fig: str, stats):
+        """Core's statistics for this view, row by row; a key Core didn't send says so, never a number of Studio's."""
+        self.stats_table.clear()
+        if fig not in ('distributions', 'poroperm', 'volumes', 'grid_quality', 'profile'):
+            self.stats_table.setVisible(False)
+            return
+        self.stats_table.setVisible(True)
+        if fig == 'volumes':
+            if not isinstance(stats, dict):
+                self.stats_table.setColumnCount(2)
+                self.stats_table.setHeaderLabels(['Volumes (Core)', 'Value'])
+                QTreeWidgetItem(self.stats_table, ['Volumes', f'{self.NOT_GIVEN} (this Core predates #504)'])
+                return
+            self._render_volumes(stats)
+            return
+        if fig == 'profile':
+            if not isinstance(stats, dict):
+                self.stats_table.setColumnCount(2)
+                self.stats_table.setHeaderLabels(['Profile (Core)', 'Value'])
+                QTreeWidgetItem(self.stats_table, ['Profile', f'{self.NOT_GIVEN} (this Core predates #509)'])
+                return
+            self._render_profile(stats)
+            return
+        if fig == 'grid_quality':
+            if not isinstance(stats, dict):
+                self.stats_table.setColumnCount(2)
+                self.stats_table.setHeaderLabels(['Grid quality (Core)', 'Value'])
+                QTreeWidgetItem(self.stats_table, ['Grid quality', f'{self.NOT_GIVEN} (this Core predates #506)'])
+                return
+            self._render_grid_quality(stats)
+            return
+        self.stats_table.setColumnCount(2)
+        self.stats_table.setHeaderLabels(['Statistic (Core)', 'Value'])
+        if not isinstance(stats, dict):
+            QTreeWidgetItem(self.stats_table, ['Statistics', f'{self.NOT_GIVEN} (this Core predates #500)'])
+            return
+
+        def fmt(v):
+            if v is None:
+                return self.NOT_GIVEN
+            if isinstance(v, bool):
+                return 'yes' if v else 'no'
+            if isinstance(v, int):
+                return f'{v:,}'
+            if isinstance(v, float):
+                return f'{v:.6g}'
+            return str(v)
+
+        def block(title: str, st: dict, log: bool):
+            QTreeWidgetItem(self.stats_table, [title, ''])
+            rows = [('Active cells with a value', 'count'), ('Inactive cells', 'inactive'),
+                    ('Active cells missing a value', 'missing')]
+            if log:
+                rows.append(('At or below 0, not on the log axis', 'off_log_axis'))
+            if st.get('weight') == 'pore_volume':
+                rows.append(('Without a pore volume', 'no_weight'))
+            rows += [('Min', 'min'), ('Max', 'max'), ('Mean', 'mean'), ('Std', 'std'), ('Median', 'median'),
+                     ('P10', 'P10'), ('P50', 'P50'), ('P90', 'P90')]
+            for label, key in rows:
+                QTreeWidgetItem(self.stats_table, [f'  {label}', fmt(st.get(key))])
+            QTreeWidgetItem(self.stats_table, ['  Weight', self.WEIGHT_LABELS.get(str(st.get('weight')),
+                                                                              fmt(st.get('weight')))])
+            QTreeWidgetItem(self.stats_table, ['  Percentiles', fmt(st.get('percentiles'))])
+            for lim in st.get('outside_qc_limits') or []:
+                QTreeWidgetItem(self.stats_table, [f"  Outside QC limit: {lim.get('limit', '')}", fmt(lim.get('count'))])
+
+        if fig == 'distributions':
+            st = stats.get('stats') if isinstance(stats.get('stats'), dict) else {}
+            block(str(stats.get('kw') or 'Property'), st, bool(stats.get('log')))
+        else:
+            cells = stats.get('cells') if isinstance(stats.get('cells'), dict) else {}
+            QTreeWidgetItem(self.stats_table, ['Crossplot', ''])
+            for label, key in (('Cells drawn', 'drawn'), ('Which cells', 'selection'), ('Drawing cap', 'cap'),
+                               ('Active cells with both values', 'paired'), ('Inactive cells', 'inactive'),
+                               ('Missing PORO or PERMX', 'missing'), ('PERMX at or below 0, not drawn', 'off_log_axis')):
+                QTreeWidgetItem(self.stats_table, [f'  {label}', fmt(cells.get(key))])
+            per = stats.get('stats') if isinstance(stats.get('stats'), dict) else {}
+            for kw, log in (('PORO', False), ('PERMX', True)):
+                block(kw, per.get(kw) if isinstance(per.get(kw), dict) else {}, log)
+
+    # ------------------------------------------------------------ geo sections (M0D.1)
+    def _add_section_controls(self, grid: list, wells: list, along: bool = True):
+        """A section through a cell (1-based I and J, Core's grid) or a well's column, along I or along J; without
+        along, a profile's column or well (#151)."""
+        nx, ny = (max(1, int(grid[0])), max(1, int(grid[1]))) if len(grid) >= 2 else (1, 1)
+        self.dynamic_controls.addWidget(QLabel('Through:'))
+        through = QComboBox()
+        if wells:
+            through.addItem('Well', 'well')
+        through.addItem('Cell (I, J)' if along else 'Column (I, J)', 'cell')
+        through.currentIndexChanged.connect(self._on_section_mode_changed)
+        self.dynamic_controls.addWidget(through)
+        self._arg_widgets['through'] = through
+        for name, label, top in (('cell_i', 'I:', nx), ('cell_j', 'J:', ny)):
+            self.dynamic_controls.addWidget(QLabel(label))
+            spin = QSpinBox()
+            spin.setRange(1, top)
+            spin.setValue(top // 2 + 1)         # Core's own default column (review_views._section_ij)
+            spin.setToolTip(f'1-based, 1..{top}, as in the deck')
+            spin.valueChanged.connect(self._on_control_changed)
+            self.dynamic_controls.addWidget(spin)
+            self._arg_widgets[name] = spin
+        if along:
+            self.dynamic_controls.addWidget(QLabel('Along:'))
+            along_box = QComboBox()
+            along_box.addItem('I (row J fixed)', 'x')
+            along_box.addItem('J (column I fixed)', 'y')
+            along_box.currentIndexChanged.connect(self._on_control_changed)
+            self.dynamic_controls.addWidget(along_box)
+            self._arg_widgets['along'] = along_box
+        if wells:
+            self.dynamic_controls.addWidget(QLabel('Well:'))
+            w_box = QComboBox()
+            w_box.addItems([str(w) for w in wells])
+            w_box.currentIndexChanged.connect(self._on_control_changed)
+            self.dynamic_controls.addWidget(w_box)
+            self._arg_widgets['well'] = w_box
+        self._sync_section_mode()
+
+    def _sync_section_mode(self):
+        through = self._arg_widgets.get('through')
+        if not isinstance(through, QComboBox):
+            return
+        cell = through.currentData() == 'cell'
+        for name in ('cell_i', 'cell_j'):
+            self._arg_widgets[name].setEnabled(cell)
+        if 'well' in self._arg_widgets:
+            self._arg_widgets['well'].setEnabled(not cell)
+
+    def _on_section_mode_changed(self):
+        self._sync_section_mode()
+        self._on_control_changed()
+
+    def _checked_selection(self, spec: dict, meta: dict, carried: bool,
+                           lead: str = 'Previous selection not kept') -> dict:
+        """The selection as this revision can show it: a property it lacks, or a cell outside its grid, is said and
+        dropped (the control's default is used), never clamped to a neighbour."""
+        spec, notes = dict(spec), []
+        where = 'this revision' if carried else 'this view'
+        keywords = [str(k) for k in meta.get('keywords') or []]
+        if spec.get('fig') == 'layer_map':                 # #146: geometry quantities on layer maps only
+            keywords += [str(k) for k in meta.get('geometry_keywords') or []]
+        if 'kw' in spec and spec['kw'] not in keywords:
+            notes.append(f"{spec.pop('kw')} is not in {where} ({', '.join(keywords) or 'no cell properties'})")
+        grid = meta.get('grid') or []
+        cell = spec.get('cell')
+        if cell and len(grid) >= 2 and not (1 <= int(cell[0]) <= int(grid[0]) and 1 <= int(cell[1]) <= int(grid[1])):
+            notes.append(f'cell ({cell[0]}, {cell[1]}) is outside the grid of {where} ({grid[0]} x {grid[1]})')
+            spec.pop('cell')
+        col = spec.get('column')
+        if col and len(grid) >= 2 and not (1 <= int(col[0]) <= int(grid[0]) and 1 <= int(col[1]) <= int(grid[1])):
+            notes.append(f'column ({col[0]}, {col[1]}) is outside the grid of {where} ({grid[0]} x {grid[1]})')
+            spec.pop('column')
+        if 'layer' in spec and len(grid) >= 3 and not 1 <= int(spec['layer']) <= int(grid[2]):
+            notes.append(f"layer {spec.pop('layer')} is outside {where} (1..{grid[2]})")
+        if spec.get('well') and spec['well'] not in [str(w) for w in meta.get('wells') or []]:
+            notes.append(f"well {spec.pop('well')} is not in {where}")
+        dist = meta.get('distributions') if isinstance(meta.get('distributions'), dict) else {}
+        if spec.get('weight') and spec['weight'] not in (dist.get('weights') or ['cells']):
+            notes.append(f"the {self.WEIGHT_LABELS.get(spec['weight'], spec['weight']).lower()} weight is not "
+                         f"available in {where}")
+            spec.pop('weight')
+        if spec.get('color_by') and spec['color_by'] not in (dist.get('color_by') or []):
+            notes.append(f"region keyword {spec.pop('color_by')} is not in {where}")
+        gq = meta.get('grid_quality') if isinstance(meta.get('grid_quality'), dict) else {}
+        if spec.get('fig') == 'grid_quality' and spec.get('metric') and spec['metric'] not in (gq.get('metrics') or []):
+            notes.append(f"grid quality metric {spec.pop('metric')} is not available in {where}")
+        vol = meta.get('volumes') if isinstance(meta.get('volumes'), dict) else {}
+        if spec.get('fig') == 'volumes' and spec.get('by') and spec['by'] not in (vol.get('by') or []):
+            notes.append(f"volumes by {spec.pop('by')} are not available in {where}")
+        if spec.get('fig') == 'volumes' and spec.get('base_version_id') and spec['base_version_id'] not in \
+                [v.get('version_id') for v in meta.get('versions') or []]:
+            notes.append(f"version id {spec.pop('base_version_id')} is not a version of this model")
+        self._notice(f'{lead}: ' + '; '.join(notes) + '. Showing the default instead.' if notes else '')
+        return spec
+
+    @staticmethod
+    def _section_mismatch(asked: dict, echoed: dict) -> str | None:
+        """Core's checked spec must be the section asked for: a different cell or orientation is not drawn."""
+        if asked.get('fig') != 'section':
+            return None
+        for key in ('cell', 'along'):
+            if key not in asked:
+                continue
+            got, want = echoed.get(key), asked[key]
+            if key == 'cell':
+                got, want = list(got or []), list(want)
+            if got != want:
+                return f'Core answered a different section ({key} {got!r}, asked {want!r}); not drawn.'
+        return None
+
+    def _show_basis(self, figure: dict):
+        """Physical coordinates or grid indices, from Core's meta and the figure's own axis titles; nothing inferred."""
+        meta = self._meta or {}
+        layout = figure.get('layout') or {}
+
+        def title(axis):
+            t = (layout.get(axis) or {}).get('title')
+            return (t.get('text') if isinstance(t, dict) else t) or None
+        basis = ('Physical coordinates (Core areal grid)' if meta.get('areal')
+                 else 'Grid-index view (i, j: cell indices, not distances)')
+        axes = [f'{a}: {t}' for a, t in (('horizontal', title('xaxis')), ('vertical', title('yaxis'))) if t]
+        if self.view_combo.currentText() == 'section' and meta.get('db_only'):
+            axes.append('layers by index: no depths in this model')
+        self.basis_label.setText(' · '.join([basis, *axes]))
+
+    def _notice(self, text: str):
+        self.selection_notice.setText(text)
+        self.selection_notice.setVisible(bool(text))
+
+    def _show_cell_actions(self, anchor: dict | None, describe: dict | None = None):
+        """The pinned cell as Core identified it, and the I and J sections through it."""
+        cell = (anchor or {}).get('cell')
+        has_section = 'section' in ((self._meta or {}).get('views') or [])
+        for btn in (self.section_i_btn, self.section_j_btn):
+            btn.setVisible(bool(cell) and has_section)
+        self.profile_btn.setVisible(bool(cell) and 'profile' in ((self._meta or {}).get('views') or []))
+        if not cell:
+            self.cell_info_label.setText('')
+            return
+        info = (describe or {}).get('cell') if isinstance(describe, dict) else None
+        info = info if isinstance(info, dict) else {}     # another describe shape: Core's anchor alone is shown
+        ijk = info.get('ijk') if isinstance(info.get('ijk'), list) and len(info['ijk']) == 3 else cell
+        parts = [f'Core cell (I {ijk[0]}, J {ijk[1]}, K {ijk[2]})']
+        if info.get('active') is False:
+            parts.append('inactive (ACTNUM 0)')
+        elif info.get('active') is True:
+            parts.append('active')
+        kw = anchor.get('kw')
+        values = info.get('values')
+        geometry = [str(k) for k in (self._meta or {}).get('geometry_keywords') or []]
+        if kw and isinstance(values, dict) and kw in geometry and kw not in values:
+            pass                                          # Core's cell values are properties only (#146)
+        elif kw and isinstance(values, dict):
+            v = values.get(kw)
+            parts.append(f'{kw} {v:.6g}' if isinstance(v, (int, float)) else f'{kw}: not in this revision')
+        self.cell_info_label.setText(' · '.join(parts))
+
+    def open_section_through_anchor(self, along: str):
+        """The section along I ('x') or J ('y') through the cell Core confirmed for the pinned anchor."""
+        cell = (self._active_anchor or {}).get('cell')
+        if self._client is None or not cell or self.view_combo.findText('section') < 0:
+            return
+        kw = self._active_anchor.get('kw')
+        log_box = self._arg_widgets.get('log')
+        log = log_box.isChecked() if isinstance(log_box, QCheckBox) else None
+        self._building_controls = True
+        self.view_combo.setCurrentText('section')
+        self._building_controls = False
+        self._rebuild_view_controls()
+        spec = {'fig': 'section', 'cell': [int(cell[0]), int(cell[1])], 'along': along,
+                **({'kw': kw} if kw else {}), **({'log': log} if log is not None else {})}
+        self._restore_controls(self._checked_selection(spec, self._meta or {}, False))
+        self._fetch_and_render_view()
 
     def _on_view_changed(self):
         if self._building_controls or self._client is None:
@@ -1157,9 +1860,30 @@ class NativeQCWorkbench(QWidget):
             res = self._client.view(spec)
         except ReviewClientError as exc:
             self.canvas.clear(f'Core could not render view "{spec["fig"]}":\n{exc}')
+            self._render_stats('', None)
             return
-        self._current_spec = res.get('spec') or spec
-        self.canvas.set_figure(res.get('figure'))
+        echoed = res.get('spec') or spec
+        mismatch = self._section_mismatch(spec, echoed)
+        if mismatch:
+            self._current_spec = None
+            self._render_stats('', None)
+            self.canvas.clear(mismatch)
+            self._notice(mismatch)
+            return
+        self._current_spec = echoed
+        try:
+            self._core_figure = decode_figure(res.get('figure'))
+        except TypedArrayError:
+            self._core_figure = None
+        if isinstance(self._core_figure, dict):
+            self._draw_core_figure()
+        else:
+            self.canvas.set_figure(res.get('figure'))          # the canvas says what it cannot read
+        self._show_basis(self._core_figure or {})
+        self._render_stats(echoed.get('fig', ''), res.get('stats'))
+        meta = self._meta or {}
+        self._carry = {'kind': meta.get('kind', ''), 'model_name': meta.get('model_name', ''),
+                       'spec': {k: v for k, v in echoed.items() if k not in ('version_id', 'preview_id')}}
 
     # ------------------------------------------------------------ QC & anchoring
     def _render_findings(self, findings: list[dict]):
@@ -1196,13 +1920,191 @@ class NativeQCWorkbench(QWidget):
             key = f"{f.get('area', '')}: {f.get('check', '')}"
             self._set_anchor({'finding': key}, f'QC finding · {key}')
             self._pinned = {'finding': {k: f.get(k) for k in ('area', 'check', 'status', 'detail') if k in f}}
+            self.select_finding(f)
+
+    # ------------------------------------------------------------ finding -> cells (M0D.3, #139)
+    @staticmethod
+    def _finding_key(f: dict) -> str:
+        return f"{f.get('area', '')}: {f.get('check', '')}"
+
+    @staticmethod
+    def _finding_summary(f: dict) -> str:
+        """What Core recorded the finding to be about; a warn or fail without the record says it is not recorded."""
+        a = f.get('affects') if isinstance(f.get('affects'), dict) else {}
+        parts = []
+        cells = a.get('cells') if isinstance(a.get('cells'), dict) else None
+        if cells and isinstance(cells.get('count'), int):
+            listed = len(cells.get('ijk') or [])
+            parts.append(f"{cells['count']:,} cell{'s' if cells['count'] != 1 else ''}"
+                         + (f' (first {listed:,} listed)' if cells.get('truncated') else ''))
+        for key, one, many in (('layers', 'layer', 'layers'), ('wells', 'well', 'wells'), ('zones', 'zone', 'zones')):
+            vals = [str(v) for v in a.get(key) or []]
+            if vals:
+                parts.append(f"{one if len(vals) == 1 else many} {', '.join(vals)}")
+        if parts:
+            return 'About: ' + '; '.join(parts)
+        if str(f.get('status') or '').lower() in ('warn', 'fail'):
+            return 'Cells not recorded in this QC report (run QC again to record them)'
+        return ''
+
+    def _finding_targets_of(self, f: dict) -> list[dict]:
+        a = f.get('affects') if isinstance(f.get('affects'), dict) else {}
+        meta = self._meta or {}
+        out = []
+        for c in ((a.get('cells') or {}).get('ijk') or []) if isinstance(a.get('cells'), dict) else []:
+            if isinstance(c, list) and len(c) == 3 and all(isinstance(v, int) for v in c):
+                out.append({'cell': list(c), 'label': f'Cell I {c[0]}, J {c[1]}, K {c[2]}'})
+        for k in a.get('layers') or []:
+            if isinstance(k, int):
+                out.append({'layer': k, 'label': f'Layer {k}'})
+        wells = [str(w) for w in meta.get('wells') or []]
+        for w in a.get('wells') or []:
+            if str(w) in wells:                               # a well the model has a section through
+                out.append({'well': str(w), 'label': f'Well {w}'})
+        return out
+
+    def select_finding(self, f: dict | None, redraw: bool = True):
+        """Show what the finding is about and mark its cells; None clears it."""
+        self._finding = f
+        self._finding_targets = self._finding_targets_of(f) if f else []
+        self.finding_target_combo.blockSignals(True)
+        self.finding_target_combo.clear()
+        for t in self._finding_targets:
+            self.finding_target_combo.addItem(t['label'])
+        self.finding_target_combo.setCurrentIndex(-1)
+        self.finding_target_combo.blockSignals(False)
+        self.finding_nav.setVisible(bool(self._finding_targets))
+        self._update_finding_label('')
+        if redraw:
+            self._draw_core_figure()
+
+    def _update_finding_label(self, note: str):
+        text = self._finding_summary(self._finding) if self._finding else ''
+        if self._finding and self._finding.get('geometry_flag'):
+            text = f"Geometry flag (Core grid quality, not a QC finding): {self._finding.get('check')} · {text}"
+        text = ' · '.join(t for t in (text, note) if t)
+        self.finding_affects_label.setText(text)
+        self.finding_affects_label.setVisible(bool(text))
+
+    def _step_finding_target(self, step: int):
+        n = len(self._finding_targets)
+        if not n:
+            return
+        cur = self.finding_target_combo.currentIndex()
+        idx = (0 if step > 0 else n - 1) if cur < 0 else (cur + step) % n
+        self.finding_target_combo.setCurrentIndex(idx)
+        self.go_to_finding_target(idx)
+
+    def go_to_finding_target(self, idx: int):
+        """Open the layer map at a listed cell's layer (pinned), a listed layer, or the section through a well."""
+        if self._client is None or not 0 <= idx < len(self._finding_targets):
+            return
+        t = self._finding_targets[idx]
+        views = (self._meta or {}).get('views') or []
+        kw_box = self._arg_widgets.get('kw')
+        kw = kw_box.currentText() if isinstance(kw_box, QComboBox) and kw_box.currentText() else None
+        if 'well' in t:
+            if 'section' not in views:
+                return self._notice('This revision offers no section view.')
+            fig, spec = 'section', {'fig': 'section', 'well': t['well'], **({'kw': kw} if kw else {})}
+        else:
+            if 'layer_map' not in views:
+                return self._notice('This revision offers no layer map.')
+            layer = t['cell'][2] if 'cell' in t else t['layer']
+            fig, spec = 'layer_map', {'fig': 'layer_map', 'layer': layer, **({'kw': kw} if kw else {})}
+        self._building_controls = True
+        self.view_combo.setCurrentText(fig)
+        self._building_controls = False
+        self._rebuild_view_controls()
+        self._restore_controls(self._checked_selection(spec, self._meta or {}, False, "Finding's place not shown"))
+        well_box = self._arg_widgets.get('well')
+        if 'well' in t and isinstance(well_box, QComboBox):       # a section's well is not restored by mode alone
+            self._building_controls = True
+            well_box.setCurrentIndex(max(0, well_box.findText(t['well'])))
+            self._building_controls = False
+        self._fetch_and_render_view()
+        if 'cell' in t:
+            i, j, k = t['cell']
+            anchor = {'cell': [i, j, k], **({'kw': kw} if kw else {})}
+            label = f'cell {i},{j},{k}' + (f' {kw}' if kw else '')
+            self._set_anchor(anchor, label)
+            self._pinned = {'label': label, 'anchor': anchor, 'figure': fig,
+                            'source': (f"ARSNT geometry flag {(self._finding or {}).get('check')} (Core)"
+                                       if (self._finding or {}).get('geometry_flag') else
+                                       f'ARSNT QC finding {self._finding_key(self._finding or {})} (Core)')}
+            self._show_cell_actions(anchor)                     # IJK only: the record carries no values
+
+    def _overlay_points(self, fig: dict, spec: dict) -> tuple[list, list, str]:
+        """Positions of the finding's listed cells on Core's own figure: its heatmap's cell-centre coordinates.
+        Nothing is placed where the figure gives no position per cell."""
+        cells = [t['cell'] for t in self._finding_targets if 'cell' in t]
+        if not cells or not fig or not spec:
+            return [], [], ''
+        grid = (self._meta or {}).get('grid') or []
+        if len(grid) < 3:
+            return [], [], ''
+        nx, ny, nz = (int(v) for v in grid[:3])
+        name = spec.get('fig')
+        role = {'layer_map': 'layer', 'section': 'section'}.get(name)
+        trace = next((t for t in fig.get('data') or [] if (t.get('meta') or {}).get('role') == role), None) \
+            if role else None
+        if trace is None:
+            return [], [], 'cells are marked on layer maps and by-layer sections'
+        tx, ty = list(trace.get('x') or []), list(trace.get('y') or [])
+        if name == 'layer_map':
+            if len(tx) != nx or len(ty) != ny:
+                return [], [], "Core's map gives no position per cell; cells not marked"
+            pts = [(tx[i - 1], ty[j - 1]) for i, j, k in cells if k == spec.get('layer')]
+            where = f"layer {spec.get('layer')}"
+        else:
+            if ty != list(range(1, nz + 1)) or not spec.get('cell'):
+                return [], [], 'cells are marked on by-layer sections through a cell'
+            ci, cj = spec['cell']
+            if spec.get('along') == 'x':
+                if len(tx) != nx:
+                    return [], [], "Core's section gives no position per cell; cells not marked"
+                pts = [(tx[i - 1], k) for i, j, k in cells if j == cj]
+                where = f'row J {cj}'
+            else:
+                if len(tx) != ny:
+                    return [], [], "Core's section gives no position per cell; cells not marked"
+                pts = [(tx[j - 1], k) for i, j, k in cells if i == ci]
+                where = f'column I {ci}'
+        shown = len(pts)
+        note = f'{shown} of the listed cells on {where}' if shown else f'none of the listed cells on {where}'
+        return [p[0] for p in pts], [p[1] for p in pts], note
+
+    def _draw_core_figure(self):
+        """Core's figure, with the selected finding's cells marked over it (Studio's overlay: no role, so a click
+        there still reaches Core's own trace)."""
+        if self._core_figure is None:
+            return
+        xs, ys, note = self._overlay_points(self._core_figure, self._current_spec or {})
+        fig = self._core_figure
+        if xs:
+            fig = {**fig, 'data': list(fig.get('data') or []) + [{
+                'type': 'scatter', 'mode': 'markers', 'x': xs, 'y': ys, 'showlegend': False, 'hoverinfo': 'skip',
+                'name': 'finding cells', 'marker': {'size': 14, 'color': '#ff1744'},
+                'meta': {'studio_overlay': 'finding_cells'}}]}
+        self.canvas.set_figure(fig)
+        if self._finding is not None:
+            self._update_finding_label(note)
 
     def _on_canvas_clicked(self, role: str, point: dict):
         if self._client is None or not self._current_spec:
             return
         try:
             res = self._client.locate(self._current_spec, role, point)
-        except ReviewClientError:
+        except ReviewClientError as exc:
+            if role == 'cells':                        # Core refused a crossplot point (#502): say why, pin nothing
+                self._notice(f'Core did not locate that point: {exc}')
+            return
+        if 'comment' in res and 'anchor' not in res:          # a comment pin Core drew (M0D.2)
+            if not self.select_comment(res['comment']):
+                self._notice(f"Comment #{res['comment']} is not listed for this model.")
+            return
+        if role == 'volumes' and not res.get('anchor'):       # a region bar: Core has no region anchor (#504)
+            self._notice('Core gives no anchor for a region bar: nothing pinned.')
             return
         if 'anchor' in res:
             describe = res.get('describe')
@@ -1212,6 +2114,7 @@ class NativeQCWorkbench(QWidget):
                             'source': 'ARSNT review workbench (Core locate)'}
             if describe and describe != label:
                 self._pinned['values'] = describe        # Core's values for the point, kept with its label (#59)
+            self._show_cell_actions(res['anchor'], describe if isinstance(describe, dict) else None)
 
     def _on_canvas_hover(self, text: str):
         if text:
@@ -1240,6 +2143,7 @@ class NativeQCWorkbench(QWidget):
         self._pinned = None
         self.anchor_label.setText('Anchor: general (click plot or finding to pin)')
         self.clear_anchor_btn.setVisible(False)
+        self._show_cell_actions(None)
 
     # ------------------------------------------------------------ native approval
     def _render_decision_panel(self, meta: dict):
@@ -1407,7 +2311,8 @@ class NativeQCWorkbench(QWidget):
     def _render_comments(self, comments: list[dict]):
         self.comments_table.setRowCount(len(comments))
         for r, c in enumerate(comments):
-            vals = [str(c.get('id', '')), str(c.get('severity', '')),
+            other = self._comment_revision_note(c)
+            vals = [str(c.get('id', '')) + (f" (v{c.get('version')})" if other else ''), str(c.get('severity', '')),
                     str(c.get('status', '')), str(c.get('comment', ''))]
             for col, txt in enumerate(vals):
                 item = QTableWidgetItem(txt)
@@ -1436,7 +2341,109 @@ class NativeQCWorkbench(QWidget):
             for m in c.get('messages') or []:
                 lines.append(f"{m.get('created_at', '')}  {m.get('author', '')} ({m.get('author_role', '')}): {m.get('body', '')}")
             self.thread_view.setPlainText('\n\n'.join(lines))
+        self._describe_comment_view(c)
         self._update_buttons()
+
+    # ------------------------------------------------------------ comment <-> view (M0D.2, #135)
+    _NO_PLACE = ('finding', 'text')
+
+    def _comment_by_id(self, comment_id) -> dict | None:
+        return next((c for c in self._comments if str(c.get('id')) == str(comment_id)), None)
+
+    def _comment_revision_note(self, c: dict) -> str | None:
+        """None when the comment was made on the revision shown, else what to say about it."""
+        vid = c.get('version_id')
+        if vid is None or self._version_id is None or int(vid) == int(self._version_id):
+            return None
+        shown = (self._meta or {}).get('version', '?')
+        return f"Made on v{c.get('version', '?')}; this is v{shown}"
+
+    def _comment_view_spec(self, c: dict | None) -> tuple[dict | None, str]:
+        """The stored view to open, or None with the reason there is none."""
+        if not c:
+            return None, ''
+        view, anchor = c.get('view'), c.get('anchor') or {}
+        if not isinstance(view, dict) or not view.get('fig'):
+            if any(k in anchor for k in self._NO_PLACE):
+                return None, 'About a QC finding or free text: no view to open.'
+            return None, 'No view was stored with this comment.'
+        if view['fig'] not in ((self._meta or {}).get('views') or []):
+            return None, f"Made on the {view['fig']} view, which this revision does not offer."
+        return view, ''
+
+    def _describe_comment_view(self, c: dict | None):
+        view, why = self._comment_view_spec(c)
+        note = self._comment_revision_note(c) if c else None
+        text = why or (f"Made on {view['fig']} · {c.get('label') or 'general'}" if view else '')
+        if note and c:
+            text = f'{note}. ' + (text or '')
+        self.comment_view_label.setText(text.strip())
+        connected = self._client is not None
+        self.show_comment_btn.setVisible(c is not None)
+        self.show_comment_btn.setEnabled(connected and view is not None)
+        self.open_comment_rev_btn.setVisible(bool(note))
+        self.open_comment_rev_btn.setText(f"Open v{c.get('version', '?')}" if note else 'Open its revision')
+        self.open_comment_rev_btn.setEnabled(connected and bool(note) and self._active)
+
+    def select_comment(self, comment_id) -> bool:
+        for r, c in enumerate(self._comments):
+            if str(c.get('id')) == str(comment_id):
+                self.comments_table.selectRow(r)
+                self.comments_table.scrollToItem(self.comments_table.item(r, 0))
+                return True
+        return False
+
+    def show_comment_on_view(self, c: dict | None):
+        """The view the comment was made on, as Core stored it, on the revision shown; its anchor pinned.
+        What this revision lacks is said, never clamped; nothing is inferred from the comment."""
+        view, why = self._comment_view_spec(c)
+        if self._client is None or view is None:
+            if why:
+                self._notice(why)
+            return
+        note = self._comment_revision_note(c)
+        spec = {k: v for k, v in view.items() if k not in ('version_id', 'preview_id')}
+        self._building_controls = True
+        self.view_combo.setCurrentText(spec['fig'])
+        self._building_controls = False
+        self._rebuild_view_controls()
+        lead = f"Comment #{c.get('id')}'s view not fully shown" + (f' ({note})' if note else '')
+        self._restore_controls(self._checked_selection(spec, self._meta or {}, bool(note), lead))
+        kept_notice = self.selection_notice.text()
+        self._fetch_and_render_view()
+        if not self.selection_notice.text() and kept_notice:
+            self._notice(kept_notice)
+        if note and not kept_notice:
+            self._notice(f"{note}: comment #{c.get('id')} is shown on this revision's data.")
+        anchor = dict(c.get('anchor') or {})
+        if not anchor or any(k in anchor for k in self._NO_PLACE):
+            self.clear_anchor()
+            return
+        grid = (self._meta or {}).get('grid') or []
+        cell = anchor.get('cell')
+        if cell and len(grid) >= 3 and not all(1 <= int(cell[n]) <= int(grid[n]) for n in range(3)):
+            self.clear_anchor()
+            self._notice(f"Comment #{c.get('id')}'s cell ({', '.join(map(str, cell))}) is outside the grid of "
+                         f"this revision ({' x '.join(map(str, grid[:3]))}); not pinned.")
+            return
+        label = c.get('label') or str(anchor)
+        self._set_anchor(anchor, label)
+        self._pinned = {'label': label, 'anchor': anchor, 'figure': spec['fig'], 'comment': c.get('id'),
+                        'source': f"ARSNT review comment #{c.get('id')} (Core)"}
+        self._show_cell_actions(anchor)                         # IJK only: the comment carries no values
+
+    def open_comment_revision(self):
+        """Load the revision the selected comment was made on, through the normal load path, then show it."""
+        c = self._selected_comment()
+        meta = self._meta or {}
+        if c is None or not self._comment_revision_note(c) or not self._active:
+            return
+        kind, vid = meta.get('kind', ''), int(c['version_id'])
+        if not self.select_model_version(kind, vid):
+            self._notice(f"v{c.get('version', '?')} is not in Studio's model list; refresh the study first.")
+            return
+        self._pending_comment = (kind, vid, c.get('id'))
+        self._emit_open_selected()
 
     def _post_comment(self):
         if self._client is None or self._version_id is None:
