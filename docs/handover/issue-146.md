@@ -53,7 +53,12 @@ Environment: Linux container, Python 3.13.18, PySide6-Essentials 6.12.1, pytest 
   (`real_core`).
 - Live Core (Core checkout at 2e93dd9 and its venv's site-packages on `PYTHONPATH`, `JUPYTER_PATH` set to Core's venv
   `share/jupyter`): `-k live` over `test_geo_grid_quality.py` and `test_geo_region_volumes.py`: 2 passed.
-- Regression, file by file with a 1500 s limit per file: running; the counts follow in the next commit.
+- Regression, file by file with a 1500 s limit per file (`python -m pytest`, as CI runs it): 590 passed, 14
+  skipped, 0 failed, no timeouts. #145's run on `main` gave 578 passed, 13 skipped (`docs/handover/issue-143.md`);
+  the difference is the new file: 12 passed, 1 `real_core` skip. `test_review_decision.py` gave 66 passed (950 s).
+  A first pass with plain `pytest` failed to import `tests.` in `test_readable_failures.py` and gave 15 failures in
+  `test_review_decision.py`; both files pass when run as CI runs them, and neither imports anything this issue
+  changes beyond the workbench class.
 
 ## Not verified
 
