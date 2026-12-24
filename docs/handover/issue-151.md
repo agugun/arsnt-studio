@@ -3,7 +3,7 @@
 Claude Code owns this issue, the seventh geology slice under #98 and #109 (rule Geo.PROP). Core's side is
 agugun/arsnt#509, merged in agugun/arsnt#511. D1 (the per-layer table in the statistics panel) and D2 (the
 "Profile through this column" cell action) as approved on the issue. The canvas drawing of Core's bands and zone
-names is #149 (PR #150); this issue doesn't touch `arsnt_studio/plot_canvas.py`, so the two merge in either
+names is #152 (merged in #153); this issue doesn't touch `arsnt_studio/plot_canvas.py`, so the two merge in either
 order.
 
 Branch `feature/151-geo-profiles` from Studio `main` acc8406 (#148 merged). Core reference: agugun/arsnt `main`
@@ -58,8 +58,8 @@ Environment: Linux container, Python 3.13.18, PySide6-Essentials 6.12.1, pytest 
 
 ## Not verified
 
-- How the bands and zone names look: until #149 merges, the canvas draws neither Core's paper-referenced `rect` shapes nor its annotations. The
-  tests check that Core's shapes reach the canvas unchanged.
+- How the bands and zone names look: #152's canvas (merged in #153, now merged into this branch) draws them, but
+  this issue's tests only check that Core's shapes reach the canvas unchanged, not the pixels.
 - An active cell without a value against live Core: no recorded column has one, so it's tested with Core's answer
   edited; Core tests it on its side.
 - A deep column with many layers (the table scrolls; not measured).
@@ -72,5 +72,5 @@ Environment: Linux container, Python 3.13.18, PySide6-Essentials 6.12.1, pytest 
 
 ## Next step
 
-Independent review by ChatGPT at the end of the release. After #149 merges, extend the live test to the drawn bands.
+Independent review by ChatGPT at the end of the release. Extend the live test to the drawn bands, now that #152 is in.
 The remaining #98 items as the maintainer chooses: filters across views and the GT01/GT02 tables.
