@@ -47,14 +47,19 @@ Environment: Linux VM (Ubuntu 24.04), Python 3.12.16, PySide6-Essentials 6.12.1,
   - Note: `tests/test_review_decision.py` (66 tests) exceeded the 600s per-command limit as a single run and was run
     across five node subsets (22 + 11 + 11 + 11 + 11 = 66 passed, 0 failed).
 
+- Merge with `origin/main` `9cb62b7` (PR #145 / #143) resolved a single `CHANGELOG.md` conflict; re-ran
+  `QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_plot_canvas_scales.py tests/test_geo_region_volumes.py`:
+  **30 passed, 1 skipped (`real_core`), 0 failed** (7.53s). Combined across all 34 test files: **598 passed,
+  13 skipped, 0 failed** (vs. 578 passed, 13 skipped on `main` `9cb62b7`).
+
 ## Not verified
 
-- End-to-end rendering against live ARSNT Core with Claude Code's #143 workbench changes (deferred until both #143 and
-  #144 are merged, as planned in #144).
+- End-to-end rendering against live ARSNT Core (`real_core` test in `test_geo_region_volumes.py`; no Core venv in this
+  workspace).
 - Interactive desktop rendering on a physical display (verified offscreen via `QT_QPA_PLATFORM=offscreen`).
 
 ## Blockers and next step
 
 - No blockers.
-- Next step: independent review by ChatGPT on the PR, then maintainer approval and merge. Once #143 and #144 are both
-  merged, #143's live-Core test checks the drawn region map and volume axis end to end.
+- Next step: independent review by ChatGPT on the PR, then maintainer approval and merge. Once #144 is merged, #143's
+  live-Core test checks the drawn region map and volume axis end to end.

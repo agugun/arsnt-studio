@@ -1205,6 +1205,9 @@ class NativeQCWorkbench(QWidget):
             dist = self._meta.get('distributions') if isinstance(self._meta.get('distributions'), dict) else None
             if fig in ('distributions', 'poroperm') and dist is not None:
                 self._add_distribution_controls(fig, keywords, dist)
+            vol = self._meta.get('volumes') if isinstance(self._meta.get('volumes'), dict) else None
+            if fig == 'volumes' and vol is not None:
+                self._add_volume_controls(vol)
             if fig in ('layer_map', 'diff_map') and len(grid) >= 3:
                 self.dynamic_controls.addWidget(QLabel('Layer:'))
                 spin = QSpinBox()
@@ -1261,6 +1264,8 @@ class NativeQCWorkbench(QWidget):
                 spec['well'] = self._arg_widgets['well'].currentText()
         if 'color_by' in spec and not spec['color_by']:          # "None": Core's uncoloured crossplot
             spec.pop('color_by')
+        if spec.get('fig') == 'volumes' and not spec.get('base_version_id'):   # "None": no comparison
+            spec.pop('base_version_id', None)
         return spec
 
     # ------------------------------------------------------------ geo distributions (M0D.4, #141)
@@ -1314,15 +1319,124 @@ class NativeQCWorkbench(QWidget):
             log.blockSignals(False)
         self._on_control_changed()
 
+    # ------------------------------------------------------------ geo volumes (M0D.5, #143)
+    def _add_volume_controls(self, vol: dict):
+        """The groupings Core lists for this model (meta.volumes.by) and the model's other versions to compare with,
+        nothing else."""
+        self.dynamic_controls.addWidget(QLabel('Group by:'))
+        by = QComboBox()
+        for b in vol.get('by') or []:
+            by.addItem(str(b), str(b))
+        by.setToolTip('Groupings Core offers for this model: layers, zones (built models) or a region keyword')
+        by.currentIndexChanged.connect(self._on_control_changed)
+        self.dynamic_controls.addWidget(by)
+        self._arg_widgets['by'] = by
+        others = [v for v in (self._meta.get('versions') or []) if v.get('version_id') != self._version_id]
+        self.dynamic_controls.addWidget(QLabel('Compare with:'))
+        base = QComboBox()
+        base.addItem('None', 0)
+        for v in others:
+            base.addItem(f"v{v['version']}", v['version_id'])
+        base.setEnabled(bool(others))
+        base.setToolTip('Another version of this model: Core matches the groups by name' if others
+                        else 'This model has no other version')
+        base.currentIndexChanged.connect(self._on_control_changed)
+        self.dynamic_controls.addWidget(base)
+        self._arg_widgets['base_version_id'] = base
+
+    VOLUME_COLUMNS = (('active_cells', 'Active cells', None), ('bulk', 'Bulk', 'bulk'), ('net', 'Net rock', 'net'),
+                      ('pore', 'Pore', 'pore'))
+
+    def _render_volumes(self, stats: dict):
+        """Core's volume table (#504) as Core gives it: units in the headers, Core's totals, convention and notes."""
+        fmt = self._fmt_core
+        units = stats.get('units') if isinstance(stats.get('units'), dict) else {}
+        heads = [f"Group by {stats.get('by') or self.NOT_GIVEN}"]
+        compare = isinstance(stats.get('compare'), list)
+        if compare:
+            heads.append('Version')
+        for key, label, unit in self.VOLUME_COLUMNS:
+            heads.append(f"{label} ({units.get(unit) or 'unit ' + self.NOT_GIVEN})" if unit else label)
+        if not compare:
+            heads += ['Missing PORO', 'Missing NTG', 'Mean PORO (by cell)', 'Mean NTG (by cell)']
+        self.stats_table.setColumnCount(len(heads))
+        self.stats_table.setHeaderLabels(heads)
+
+        def row(cells):
+            return QTreeWidgetItem(self.stats_table, [str(c) for c in cells])
+
+        def info(text):
+            it = row([text])
+            it.setFirstColumnSpanned(True)
+
+        extra = ('missing_poro', 'missing_ntg', 'mean_poro_by_cell', 'mean_ntg_by_cell')
+        if compare:
+            names = {'this': 'this version', 'base': f"base v{self._version_label(stats)}", 'difference': 'difference'}
+            absent = {'this': 'not in this version', 'base': 'not in the base version',
+                      'difference': 'not in both versions'}
+            for r in stats['compare']:
+                only = r.get('in') if r.get('in') in ('this', 'base') else None    # Core: a group in one version
+                for side in ('this', 'base', 'difference'):
+                    if only and side != only:
+                        vals = [absent[side]] * len(self.VOLUME_COLUMNS)
+                    else:
+                        vals = [fmt((r.get(k) or {}).get(side) if isinstance(r.get(k), dict) else None)
+                                for k, _l, _u in self.VOLUME_COLUMNS]
+                    row([r.get('group', self.NOT_GIVEN), names[side], *vals])
+        else:
+            for r in stats.get('rows') or []:
+                row([r.get('group', self.NOT_GIVEN), *[fmt(r.get(k)) for k, _l, _u in self.VOLUME_COLUMNS],
+                     *[fmt(r.get(k)) if k in r else '—' for k in extra]])
+            t = stats.get('totals') if isinstance(stats.get('totals'), dict) else {}
+            tot = row(['Total', *[fmt(t.get(k)) for k, _l, _u in self.VOLUME_COLUMNS],
+                       *[fmt(t.get(k)) if k in t else '—' for k in extra]])
+            font = tot.font(0)
+            font.setBold(True)
+            for c in range(len(heads)):
+                tot.setFont(c, font)
+        cells = stats.get('cells') if isinstance(stats.get('cells'), dict) else {}
+        info(f"Inactive cells: {fmt(cells.get('inactive'))} · active cells without a geometry: "
+             f"{fmt(cells.get('no_geometry'))}")
+        info(f"Convention: {fmt(stats.get('convention'))}")
+        for n in stats.get('notes') or []:
+            info(f'Note: {n}')
+
+    def _version_label(self, stats: dict) -> str:
+        base_id = (self._current_spec or {}).get('base_version_id')
+        v = next((v for v in (self._meta or {}).get('versions') or [] if v.get('version_id') == base_id), None)
+        return str(v['version']) if v else str(base_id)
+
+    def _fmt_core(self, v):
+        """A value as Core sent it, formatted, never computed: a missing one says so."""
+        if v is None:
+            return self.NOT_GIVEN
+        if isinstance(v, bool):
+            return 'yes' if v else 'no'
+        if isinstance(v, int):
+            return f'{v:,}'
+        if isinstance(v, float):
+            return f'{v:,.6g}' if abs(v) < 1e6 else f'{v:,.0f}'
+        return str(v)
+
     NOT_GIVEN = 'not given by Core'
 
     def _render_stats(self, fig: str, stats):
         """Core's statistics for this view, row by row; a key Core didn't send says so, never a number of Studio's."""
         self.stats_table.clear()
-        if fig not in ('distributions', 'poroperm'):
+        if fig not in ('distributions', 'poroperm', 'volumes'):
             self.stats_table.setVisible(False)
             return
         self.stats_table.setVisible(True)
+        if fig == 'volumes':
+            if not isinstance(stats, dict):
+                self.stats_table.setColumnCount(2)
+                self.stats_table.setHeaderLabels(['Volumes (Core)', 'Value'])
+                QTreeWidgetItem(self.stats_table, ['Volumes', f'{self.NOT_GIVEN} (this Core predates #504)'])
+                return
+            self._render_volumes(stats)
+            return
+        self.stats_table.setColumnCount(2)
+        self.stats_table.setHeaderLabels(['Statistic (Core)', 'Value'])
         if not isinstance(stats, dict):
             QTreeWidgetItem(self.stats_table, ['Statistics', f'{self.NOT_GIVEN} (this Core predates #500)'])
             return
@@ -1446,6 +1560,12 @@ class NativeQCWorkbench(QWidget):
             spec.pop('weight')
         if spec.get('color_by') and spec['color_by'] not in (dist.get('color_by') or []):
             notes.append(f"region keyword {spec.pop('color_by')} is not in {where}")
+        vol = meta.get('volumes') if isinstance(meta.get('volumes'), dict) else {}
+        if spec.get('fig') == 'volumes' and spec.get('by') and spec['by'] not in (vol.get('by') or []):
+            notes.append(f"volumes by {spec.pop('by')} are not available in {where}")
+        if spec.get('fig') == 'volumes' and spec.get('base_version_id') and spec['base_version_id'] not in \
+                [v.get('version_id') for v in meta.get('versions') or []]:
+            notes.append(f"version id {spec.pop('base_version_id')} is not a version of this model")
         self._notice(f'{lead}: ' + '; '.join(notes) + '. Showing the default instead.' if notes else '')
         return spec
 
@@ -1781,6 +1901,9 @@ class NativeQCWorkbench(QWidget):
         if 'comment' in res and 'anchor' not in res:          # a comment pin Core drew (M0D.2)
             if not self.select_comment(res['comment']):
                 self._notice(f"Comment #{res['comment']} is not listed for this model.")
+            return
+        if role == 'volumes' and not res.get('anchor'):       # a region bar: Core has no region anchor (#504)
+            self._notice('Core gives no anchor for a region bar: nothing pinned.')
             return
         if 'anchor' in res:
             describe = res.get('describe')
