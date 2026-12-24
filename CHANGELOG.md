@@ -4,6 +4,8 @@
 
 - Support list colour scales (`[[position, colour], ...]`, linear between distinct stops and hard-stepped at shared positions, falling back to the default on malformed input), explicit colour-bar `tickvals`/`ticktext`, and explicit axis `tickvals`/`ticktext` on linear and log axes in the native plot canvas, keeping named scales, category axes and figures without those fields unchanged (#144)
 
+- Add the geological grid quality view (G09) with Core's numbers: choose a cell geometry metric Core lists (bulk volume, DX, DY, DZ, centre depth or an aspect ratio) and read Core's statistics with its units, and Core's geometry flags with their counts, PINCH and MINPV marked as information; select a flag to step through its cells on the layer map, as a geometry flag and not a QC finding; layer maps also show Core's thickness, depth, bulk volume and active cells (#146)
+
 - Add the geological volumes view (G08) with Core's numbers: group by the layers, zones or region keywords Core offers, or compare with another version of the model; the statistics panel lists Core's bulk, net rock and pore volumes with Core's units, totals, convention and notes, or this version, the base and the difference by group, and a click on a bar pins its layer or zone (#143)
 
 - Add the geological property histograms and porosity-permeability crossplot (G04/G05) with Core's statistics: choose the property, weight (by cell, or pore volume where Core offers it) and log scale, or colour the crossplot by a region keyword Core lists; Core's bins are drawn as bars, Core's counts, percentiles and QC-limit counts are listed as Core gives them (a value Core didn't send says so), and a click on a crossplot point pins the cell Core locates (#141)
