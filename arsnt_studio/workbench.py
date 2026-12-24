@@ -526,6 +526,7 @@ class NativeQCWorkbench(QWidget):
         self.stats_table.header().setStretchLastSection(True)
         self.stats_table.setMaximumHeight(190)
         self.stats_table.setVisible(False)
+        self.stats_table.itemClicked.connect(self._on_stats_item_clicked)     # a geometry flag's cells (#146)
         plot_layout.addWidget(self.stats_table)
 
         self.hover_label = QLabel('Wheel: zoom · Right-drag or Shift+drag: pan · Double-click: reset · Click: pin anchor')
@@ -1195,10 +1196,16 @@ class NativeQCWorkbench(QWidget):
             keywords = self._meta.get('keywords') or []
             grid = self._meta.get('grid') or [1, 1, 1]
             wells = self._meta.get('wells') or []
-            if fig in ('layer_map', 'section', 'diff_map') and keywords:
+            geometry = [str(k) for k in self._meta.get('geometry_keywords') or []] if fig == 'layer_map' else []
+            if fig in ('layer_map', 'section', 'diff_map') and (keywords or geometry):
                 self.dynamic_controls.addWidget(QLabel('Property:'))
                 kw_box = QComboBox()
                 kw_box.addItems([str(k) for k in keywords])
+                if geometry:                              # #146: Core's geometry quantities, on layer maps only
+                    kw_box.insertSeparator(kw_box.count())
+                    for g in geometry:
+                        kw_box.addItem(self.GEOMETRY_LABELS.get(g, g), g)
+                    kw_box.setToolTip('Cell properties, then geometry quantities Core computes for this grid')
                 kw_box.currentIndexChanged.connect(self._on_control_changed)
                 self.dynamic_controls.addWidget(kw_box)
                 self._arg_widgets['kw'] = kw_box
@@ -1208,6 +1215,9 @@ class NativeQCWorkbench(QWidget):
             vol = self._meta.get('volumes') if isinstance(self._meta.get('volumes'), dict) else None
             if fig == 'volumes' and vol is not None:
                 self._add_volume_controls(vol)
+            gq = self._meta.get('grid_quality') if isinstance(self._meta.get('grid_quality'), dict) else None
+            if fig == 'grid_quality' and gq is not None:
+                self._add_grid_quality_controls(gq)
             if fig in ('layer_map', 'diff_map') and len(grid) >= 3:
                 self.dynamic_controls.addWidget(QLabel('Layer:'))
                 spin = QSpinBox()
@@ -1344,6 +1354,73 @@ class NativeQCWorkbench(QWidget):
         self.dynamic_controls.addWidget(base)
         self._arg_widgets['base_version_id'] = base
 
+    # ------------------------------------------------------------ geo grid quality (M0D.6, #146)
+    GEOMETRY_LABELS = {'DZ': 'DZ (thickness)', 'DEPTH': 'Depth (cell centre)', 'BULK_VOLUME': 'Bulk volume',
+                       'ACTIVE': 'Active cells'}
+
+    def _add_grid_quality_controls(self, gq: dict):
+        """The metrics Core lists for this grid (meta.grid_quality), with Core's labels and units, nothing else."""
+        self.dynamic_controls.addWidget(QLabel('Metric:'))
+        box = QComboBox()
+        labels = gq.get('labels') if isinstance(gq.get('labels'), dict) else {}
+        units = gq.get('units') if isinstance(gq.get('units'), dict) else {}
+        for m in gq.get('metrics') or []:
+            text = str(labels.get(m) or m)
+            box.addItem(text + (f' ({units[m]})' if units.get(m) else ''), str(m))
+        if box.findData('bulk_volume') >= 0:
+            box.setCurrentIndex(box.findData('bulk_volume'))          # Core's default
+        box.setToolTip('Cell geometry quantities Core computes for this grid; ratios have no unit')
+        box.currentIndexChanged.connect(self._on_control_changed)
+        self.dynamic_controls.addWidget(box)
+        self._arg_widgets['metric'] = box
+
+    def _render_grid_quality(self, stats: dict):
+        """Core's statistics for the metric, then its geometry flags; a flag listing cells can be selected to step
+        through them (#140's navigator, headed as a geometry flag, never as a QC finding)."""
+        fmt = self._fmt_core
+        self.stats_table.setColumnCount(2)
+        self.stats_table.setHeaderLabels(['Grid quality (Core)', 'Value'])
+        st = stats.get('stats') if isinstance(stats.get('stats'), dict) else {}
+        unit = stats.get('unit')
+        ratio = str(stats.get('metric') or '').startswith('aspect')
+        title = str(stats.get('label') or stats.get('metric') or self.NOT_GIVEN)
+        QTreeWidgetItem(self.stats_table, [title, f'unit {unit}' if unit else
+                                           ('no unit (a ratio)' if ratio else f'unit {self.NOT_GIVEN}')])
+        rows = [('Active cells with a value', 'count'), ('Inactive cells', 'inactive')]
+        rows.append(('Active cells with no defined ratio', 'undefined') if 'undefined' in st or ratio
+                    else ('Active cells missing a value', 'missing'))
+        rows += [('Min', 'min'), ('Max', 'max'), ('Mean', 'mean'), ('Std', 'std'), ('Median', 'median'),
+                 ('P10', 'P10'), ('P50', 'P50'), ('P90', 'P90'), ('Percentiles', 'percentiles')]
+        for label, key in rows:
+            QTreeWidgetItem(self.stats_table, [f'  {label}', fmt(st.get(key))])
+        flags = [f for f in stats.get('flags') or [] if isinstance(f, dict)]
+        QTreeWidgetItem(self.stats_table, ['Geometry flags (Core)', 'Cells'])
+        if not any(isinstance(f.get('count'), int) and f['count'] > 0 for f in flags):
+            QTreeWidgetItem(self.stats_table, ['  no geometry flag', ''])
+        for f in flags:
+            label = str(f.get('label') or f.get('flag') or self.NOT_GIVEN)
+            info = ' (information)' if f.get('information') else ''
+            it = QTreeWidgetItem(self.stats_table, [f'  {label}{info}', fmt(f.get('count'))])
+            it.setToolTip(0, label)
+            cells = f.get('cells') if isinstance(f.get('cells'), dict) else None
+            if cells and cells.get('ijk'):
+                it.setData(0, Qt.UserRole, f)
+                it.setToolTip(0, f'{label}\nSelect to step through its cells')
+            else:
+                it.setFlags(it.flags() & ~Qt.ItemIsSelectable)
+
+    @staticmethod
+    def geometry_flag_finding(flag: dict) -> dict:
+        """A geometry flag in the shape #140's navigator reads (affects.cells), marked as a flag, not a finding."""
+        label = str(flag.get('label') or flag.get('flag') or '')
+        return {'area': 'Geometry flag', 'check': label, 'status': 'information' if flag.get('information') else '',
+                'affects': {'cells': flag.get('cells')}, 'geometry_flag': str(flag.get('flag') or '')}
+
+    def _on_stats_item_clicked(self, item, _col: int):
+        flag = item.data(0, Qt.UserRole)
+        if isinstance(flag, dict):
+            self.select_finding(self.geometry_flag_finding(flag), redraw=False)
+
     VOLUME_COLUMNS = (('active_cells', 'Active cells', None), ('bulk', 'Bulk', 'bulk'), ('net', 'Net rock', 'net'),
                       ('pore', 'Pore', 'pore'))
 
@@ -1423,7 +1500,7 @@ class NativeQCWorkbench(QWidget):
     def _render_stats(self, fig: str, stats):
         """Core's statistics for this view, row by row; a key Core didn't send says so, never a number of Studio's."""
         self.stats_table.clear()
-        if fig not in ('distributions', 'poroperm', 'volumes'):
+        if fig not in ('distributions', 'poroperm', 'volumes', 'grid_quality'):
             self.stats_table.setVisible(False)
             return
         self.stats_table.setVisible(True)
@@ -1434,6 +1511,14 @@ class NativeQCWorkbench(QWidget):
                 QTreeWidgetItem(self.stats_table, ['Volumes', f'{self.NOT_GIVEN} (this Core predates #504)'])
                 return
             self._render_volumes(stats)
+            return
+        if fig == 'grid_quality':
+            if not isinstance(stats, dict):
+                self.stats_table.setColumnCount(2)
+                self.stats_table.setHeaderLabels(['Grid quality (Core)', 'Value'])
+                QTreeWidgetItem(self.stats_table, ['Grid quality', f'{self.NOT_GIVEN} (this Core predates #506)'])
+                return
+            self._render_grid_quality(stats)
             return
         self.stats_table.setColumnCount(2)
         self.stats_table.setHeaderLabels(['Statistic (Core)', 'Value'])
@@ -1542,6 +1627,8 @@ class NativeQCWorkbench(QWidget):
         spec, notes = dict(spec), []
         where = 'this revision' if carried else 'this view'
         keywords = [str(k) for k in meta.get('keywords') or []]
+        if spec.get('fig') == 'layer_map':                 # #146: geometry quantities on layer maps only
+            keywords += [str(k) for k in meta.get('geometry_keywords') or []]
         if 'kw' in spec and spec['kw'] not in keywords:
             notes.append(f"{spec.pop('kw')} is not in {where} ({', '.join(keywords) or 'no cell properties'})")
         grid = meta.get('grid') or []
@@ -1560,6 +1647,9 @@ class NativeQCWorkbench(QWidget):
             spec.pop('weight')
         if spec.get('color_by') and spec['color_by'] not in (dist.get('color_by') or []):
             notes.append(f"region keyword {spec.pop('color_by')} is not in {where}")
+        gq = meta.get('grid_quality') if isinstance(meta.get('grid_quality'), dict) else {}
+        if spec.get('fig') == 'grid_quality' and spec.get('metric') and spec['metric'] not in (gq.get('metrics') or []):
+            notes.append(f"grid quality metric {spec.pop('metric')} is not available in {where}")
         vol = meta.get('volumes') if isinstance(meta.get('volumes'), dict) else {}
         if spec.get('fig') == 'volumes' and spec.get('by') and spec['by'] not in (vol.get('by') or []):
             notes.append(f"volumes by {spec.pop('by')} are not available in {where}")
@@ -1622,7 +1712,10 @@ class NativeQCWorkbench(QWidget):
             parts.append('active')
         kw = anchor.get('kw')
         values = info.get('values')
-        if kw and isinstance(values, dict):
+        geometry = [str(k) for k in (self._meta or {}).get('geometry_keywords') or []]
+        if kw and isinstance(values, dict) and kw in geometry and kw not in values:
+            pass                                          # Core's cell values are properties only (#146)
+        elif kw and isinstance(values, dict):
             v = values.get(kw)
             parts.append(f'{kw} {v:.6g}' if isinstance(v, (int, float)) else f'{kw}: not in this revision')
         self.cell_info_label.setText(' · '.join(parts))
@@ -1783,6 +1876,8 @@ class NativeQCWorkbench(QWidget):
 
     def _update_finding_label(self, note: str):
         text = self._finding_summary(self._finding) if self._finding else ''
+        if self._finding and self._finding.get('geometry_flag'):
+            text = f"Geometry flag (Core grid quality, not a QC finding): {self._finding.get('check')} · {text}"
         text = ' · '.join(t for t in (text, note) if t)
         self.finding_affects_label.setText(text)
         self.finding_affects_label.setVisible(bool(text))
@@ -1830,7 +1925,9 @@ class NativeQCWorkbench(QWidget):
             label = f'cell {i},{j},{k}' + (f' {kw}' if kw else '')
             self._set_anchor(anchor, label)
             self._pinned = {'label': label, 'anchor': anchor, 'figure': fig,
-                            'source': f'ARSNT QC finding {self._finding_key(self._finding or {})} (Core)'}
+                            'source': (f"ARSNT geometry flag {(self._finding or {}).get('check')} (Core)"
+                                       if (self._finding or {}).get('geometry_flag') else
+                                       f'ARSNT QC finding {self._finding_key(self._finding or {})} (Core)')}
             self._show_cell_actions(anchor)                     # IJK only: the record carries no values
 
     def _overlay_points(self, fig: dict, spec: dict) -> tuple[list, list, str]:
