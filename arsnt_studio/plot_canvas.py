@@ -79,6 +79,92 @@ def _colormap_lut(name: str) -> list[tuple[int, int, int]]:
     return _LUT_CACHE[key]
 
 
+def _parse_rgb(spec) -> tuple[int, int, int] | None:
+    """Parse '#rrggbb', '#rgb', 'rgb(r, g, b)', 'rgba(r, g, b, a)' or a Qt colour name strictly; None if invalid."""
+    if not isinstance(spec, str):
+        return None
+    s = spec.strip()
+    if not s:
+        return None
+    low = s.lower()
+    if low.startswith('rgb(') and s.endswith(')'):
+        parts = [p.strip() for p in s[4:-1].split(',')]
+        if len(parts) != 3:
+            return None
+        nums = [_to_float(p) for p in parts]
+        if any(v is None or v < 0.0 or v > 255.0 for v in nums):
+            return None
+        return (int(round(nums[0])), int(round(nums[1])), int(round(nums[2])))
+    if low.startswith('rgba(') and s.endswith(')'):
+        parts = [p.strip() for p in s[5:-1].split(',')]
+        if len(parts) != 4:
+            return None
+        nums = [_to_float(p) for p in parts]
+        if any(v is None for v in nums):
+            return None
+        if any(v < 0.0 or v > 255.0 for v in nums[:3]) or nums[3] < 0.0 or nums[3] > 1.0:
+            return None
+        return (int(round(nums[0])), int(round(nums[1])), int(round(nums[2])))
+    if s.startswith('#') and len(s) not in (4, 7):
+        return None
+    c = QColor(s)
+    if not c.isValid():
+        return None
+    return (c.red(), c.green(), c.blue())
+
+
+def _parse_colorscale_stops(spec) -> list[tuple[float, tuple[int, int, int]]] | None:
+    """Parse a plotly list colour scale [[pos, colour], ...] with positions in 0..1 in non-decreasing order."""
+    if not isinstance(spec, (list, tuple)) or len(spec) < 2:
+        return None
+    stops: list[tuple[float, tuple[int, int, int]]] = []
+    prev = -1.0
+    for entry in spec:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+            return None
+        pos = _to_float(entry[0])
+        if pos is None or pos < 0.0 or pos > 1.0 or pos < prev:
+            return None
+        rgb = _parse_rgb(entry[1])
+        if rgb is None:
+            return None
+        stops.append((pos, rgb))
+        prev = pos
+    return stops
+
+
+def _sample_stops(stops: list[tuple[float, tuple[int, int, int]]], t: float) -> tuple[int, int, int]:
+    """Map t in 0..1 through ordered colour stops: linear between distinct positions, hard step at shared positions."""
+    t = max(0.0, min(1.0, t))
+    if t <= stops[0][0]:
+        return stops[0][1]
+    if t >= stops[-1][0]:
+        return stops[-1][1]
+    for idx in range(len(stops) - 1):
+        t0, c0 = stops[idx]
+        t1, c1 = stops[idx + 1]
+        if t1 > t0 and t0 <= t <= t1:
+            f = (t - t0) / (t1 - t0)
+            return (
+                int(round(c0[0] + f * (c1[0] - c0[0]))),
+                int(round(c0[1] + f * (c1[1] - c0[1]))),
+                int(round(c0[2] + f * (c1[2] - c0[2]))),
+            )
+    return stops[-1][1]
+
+
+def _resolve_colorscale(
+    spec,
+) -> tuple[list[tuple[int, int, int]] | None, list[tuple[float, tuple[int, int, int]]] | None]:
+    """Return (lut, None) for a named/default scale, or (None, stops) for a valid list scale."""
+    if isinstance(spec, str):
+        return _colormap_lut(spec), None
+    stops = _parse_colorscale_stops(spec)
+    if stops is not None:
+        return None, stops
+    return _colormap_lut('Viridis'), None
+
+
 def _to_float(val) -> float | None:
     if val is None or isinstance(val, bool):
         return None
@@ -230,6 +316,37 @@ def _tick_labels(ticks: list[float]) -> list[str]:
     return labels
 
 
+def _parse_explicit_ticks(cfg: dict) -> list[tuple[float, str]] | None:
+    """Parse plotly tickvals (and matching-length ticktext) into (value, label) pairs; None if absent/invalid."""
+    if not isinstance(cfg, dict):
+        return None
+    raw_vals = cfg.get('tickvals')
+    if not isinstance(raw_vals, (list, tuple)) or not raw_vals:
+        return None
+    raw_text = cfg.get('ticktext')
+    if isinstance(raw_text, (list, tuple)) and len(raw_text) == len(raw_vals):
+        pairs: list[tuple[float, str]] = []
+        for v, txt in zip(raw_vals, raw_text):
+            fv = _to_float(v)
+            if fv is not None:
+                pairs.append((fv, '' if txt is None else str(txt)))
+        return pairs or None
+    vals = [fv for v in raw_vals if (fv := _to_float(v)) is not None]
+    if not vals:
+        return None
+    return list(zip(vals, _tick_labels(vals)))
+
+
+@dataclass
+class _Colorbar:
+    lut: list[tuple[int, int, int]] | None
+    stops: list[tuple[float, tuple[int, int, int]]] | None
+    zmin: float
+    zmax: float
+    title: str
+    ticks: list[tuple[float, str]] | None = None
+
+
 @dataclass
 class _Subplot:
     x_key: str
@@ -250,6 +367,8 @@ class _Subplot:
     y_categories: list[str]
     traces: list[tuple[int, dict]]   # (curveNumber, trace)
     rect: QRectF = field(default_factory=QRectF)
+    x_ticks: list[tuple[float, str]] | None = None
+    y_ticks: list[tuple[float, str]] | None = None
 
 
 class NativePlotCanvas(QWidget):
@@ -268,7 +387,7 @@ class NativePlotCanvas(QWidget):
         self._title = ''
         self._subplots: list[_Subplot] = []
         self._base_ranges: list[tuple[float, float, float, float]] = []
-        self._colorbar: tuple[str, float, float, str] | None = None  # (colorscale, zmin, zmax, title)
+        self._colorbar: _Colorbar | None = None
         self._panning_idx: int | None = None
         self._pan_start: QPointF | None = None
         self._pan_orig: tuple[float, float, float, float] | None = None
@@ -366,17 +485,18 @@ class NativePlotCanvas(QWidget):
                     if zvals and self._colorbar is None:
                         zmin = _to_float(tr.get('zmin'))
                         zmax = _to_float(tr.get('zmax'))
-                        cscale = tr.get('colorscale')
-                        cname = cscale if isinstance(cscale, str) else 'Viridis'
-                        cb = tr.get('colorbar') or {}
+                        lut, stops = _resolve_colorscale(tr.get('colorscale'))
+                        cb = tr.get('colorbar') if isinstance(tr.get('colorbar'), dict) else {}
                         cb_title = cb.get('title')
                         if isinstance(cb_title, dict):
                             cb_title = cb_title.get('text', '')
-                        self._colorbar = (
-                            cname,
-                            zmin if zmin is not None else min(zvals),
-                            zmax if zmax is not None else max(zvals),
-                            str(cb_title or ''),
+                        self._colorbar = _Colorbar(
+                            lut=lut,
+                            stops=stops,
+                            zmin=zmin if zmin is not None else min(zvals),
+                            zmax=zmax if zmax is not None else max(zvals),
+                            title=str(cb_title or ''),
+                            ticks=_parse_explicit_ticks(cb),
                         )
                 elif ttype == 'histogram':
                     vals = [f for v in (tr.get('x') or []) if (f := _to_float(v)) is not None]
@@ -433,6 +553,8 @@ class NativePlotCanvas(QWidget):
 
             x_title = x_cfg.get('title')
             y_title = y_cfg.get('title')
+            x_ticks = None if (x_cats or x_cfg.get('type') == 'category') else _parse_explicit_ticks(x_cfg)
+            y_ticks = None if (y_cats or y_cfg.get('type') == 'category') else _parse_explicit_ticks(y_cfg)
             sp = _Subplot(
                 x_key=xk, y_key=yk,
                 x_domain=(float(x_dom[0]), float(x_dom[1])),
@@ -443,6 +565,7 @@ class NativePlotCanvas(QWidget):
                 y_title=y_title.get('text', '') if isinstance(y_title, dict) else str(y_title or ''),
                 x_categories=x_cats, y_categories=y_cats,
                 traces=grp,
+                x_ticks=x_ticks, y_ticks=y_ticks,
             )
             subplots.append(sp)
             base_ranges.append((x_min, x_max, y_min, y_max))
@@ -618,19 +741,16 @@ class NativePlotCanvas(QWidget):
             painter.restore()
 
             # Gridlines & ticks
-            xticks = (_nice_ticks(sp.x_min, sp.x_max, 5) if not (layout.get(sp.x_key) or {}).get('category_labels')
-                      else [float(i) for i in range(len(sp.x_categories))
-                            if sp.x_min <= i <= sp.x_max][::max(1, math.ceil((sp.x_max-sp.x_min)/8))])
-            yticks = (_nice_ticks(sp.y_min, sp.y_max, 5) if not (layout.get(sp.y_key) or {}).get('category_labels')
-                      else [float(i) for i in range(len(sp.y_categories)) if sp.y_min <= i <= sp.y_max])
+            xtick_pairs = self._axis_ticks(sp, 'x')
+            ytick_pairs = self._axis_ticks(sp, 'y')
             painter.setPen(QPen(grid_color, 1, Qt.SolidLine))
-            for xv in xticks:
+            for xv, _ in xtick_pairs:
                 pt = self._data_to_px(sp, xv, sp.y_min)
-                if sp.rect.left() <= pt.x() <= sp.rect.right():
+                if sp.rect.left() - 1e-6 <= pt.x() <= sp.rect.right() + 1e-6:
                     painter.drawLine(QPointF(pt.x(), sp.rect.top()), QPointF(pt.x(), sp.rect.bottom()))
-            for yv in yticks:
+            for yv, _ in ytick_pairs:
                 pt = self._data_to_px(sp, sp.x_min, yv)
-                if sp.rect.top() <= pt.y() <= sp.rect.bottom():
+                if sp.rect.top() - 1e-6 <= pt.y() <= sp.rect.bottom() + 1e-6:
                     painter.drawLine(QPointF(sp.rect.left(), pt.y()), QPointF(sp.rect.right(), pt.y()))
 
             # Clip to plot area for data traces
@@ -647,23 +767,15 @@ class NativePlotCanvas(QWidget):
 
             # Tick labels
             painter.setPen(muted)
-            for xv, numeric_label in zip(xticks, _tick_labels(xticks)):
+            for xv, lbl in xtick_pairs:
                 pt = self._data_to_px(sp, xv, sp.y_min)
                 if sp.rect.left() - 2 <= pt.x() <= sp.rect.right() + 2:
-                    if sp.x_categories and 0 <= round(xv) < len(sp.x_categories):
-                        lbl = sp.x_categories[round(xv)]
-                    else:
-                        lbl = numeric_label
                     w = fm.horizontalAdvance(lbl) + 6
                     painter.drawText(QRectF(pt.x() - w / 2, sp.rect.bottom() + 3, w, fm.height() + 2),
                                      Qt.AlignCenter, lbl)
-            for yv, numeric_label in zip(yticks, _tick_labels(yticks)):
+            for yv, lbl in ytick_pairs:
                 pt = self._data_to_px(sp, sp.x_min, yv)
                 if sp.rect.top() - 2 <= pt.y() <= sp.rect.bottom() + 2:
-                    if sp.y_categories and 0 <= round(yv) < len(sp.y_categories):
-                        lbl = sp.y_categories[round(yv)]
-                    else:
-                        lbl = numeric_label
                     painter.drawText(QRectF(4, pt.y() - fm.height() / 2, sp.rect.left() - 10, fm.height() + 2),
                                      Qt.AlignRight | Qt.AlignVCenter, lbl)
 
@@ -686,6 +798,31 @@ class NativePlotCanvas(QWidget):
 
         if self._colorbar is not None:
             self._draw_colorbar(painter, fg, muted, border_color)
+
+    def _axis_ticks(self, sp: _Subplot, axis: str) -> list[tuple[float, str]]:
+        """Return (data_value, label) ticks for an axis: explicit tickvals/ticktext when given, else existing rules."""
+        layout = (self._figure or {}).get('layout') or {}
+        if axis == 'x':
+            lo, hi, is_log, explicit, cats, key = (
+                sp.x_min, sp.x_max, sp.x_log, sp.x_ticks, sp.x_categories, sp.x_key,
+            )
+        else:
+            lo, hi, is_log, explicit, cats, key = (
+                sp.y_min, sp.y_max, sp.y_log, sp.y_ticks, sp.y_categories, sp.y_key,
+            )
+        if explicit is not None:
+            return [(v, lbl) for v, lbl in explicit if lo <= v <= hi and (not is_log or v > 0)]
+        cfg = layout.get(key) or {}
+        if cfg.get('category_labels'):
+            vals = [float(i) for i in range(len(cats)) if lo <= i <= hi]
+            if axis == 'x':
+                vals = vals[::max(1, math.ceil((hi - lo) / 8))]
+        else:
+            vals = _nice_ticks(lo, hi, 5)
+        return [
+            (v, cats[round(v)] if cats and 0 <= round(v) < len(cats) else lbl)
+            for v, lbl in zip(vals, _tick_labels(vals))
+        ]
 
     def _draw_trace(self, painter: QPainter, sp: _Subplot, idx: int, tr: dict, fg: QColor):
         ttype = (tr.get('type') or 'scatter').lower()
@@ -835,8 +972,7 @@ class NativePlotCanvas(QWidget):
         if not tx or not ty:
             return
 
-        cscale = tr.get('colorscale')
-        lut = _colormap_lut(cscale if isinstance(cscale, str) else 'Viridis')
+        lut, stops = _resolve_colorscale(tr.get('colorscale'))
         zvals = [f for r in z if isinstance(r, (list, tuple)) for v in r if (f := _to_float(v)) is not None]
         if not zvals:
             return
@@ -859,7 +995,7 @@ class NativePlotCanvas(QWidget):
                 if val is None:
                     continue
                 t = max(0.0, min(1.0, (val - zmin) / zspan))
-                rr, gg, bb = lut[int(round(t * 255))]
+                rr, gg, bb = lut[int(round(t * 255))] if lut is not None else _sample_stops(stops, t)
                 img_x = (cols - 1 - c_idx) if sp.x_rev else c_idx
                 img.setPixelColor(img_x, img_y, QColor(rr, gg, bb, 255))
 
@@ -924,30 +1060,58 @@ class NativePlotCanvas(QWidget):
             painter.setPen(fg)
             painter.drawText(QPointF(rect.left() + 22, y + fm.ascent() * 0.35), name)
 
+    def _colorbar_ticks(self) -> list[tuple[float, str]]:
+        """Return (frac_from_top, label) entries for the active colorbar."""
+        cb = self._colorbar
+        if cb is None:
+            return []
+        if cb.ticks is None:
+            return [
+                (0.0, _fmt_num(cb.zmax)),
+                (0.5, _fmt_num((cb.zmin + cb.zmax) * 0.5)),
+                (1.0, _fmt_num(cb.zmin)),
+            ]
+        lo, hi = (cb.zmin, cb.zmax) if cb.zmin <= cb.zmax else (cb.zmax, cb.zmin)
+        span = cb.zmax - cb.zmin
+        out: list[tuple[float, str]] = []
+        for val, lbl in cb.ticks:
+            if not (lo <= val <= hi):
+                continue
+            frac = 1.0 - (val - cb.zmin) / span if span > 0 else 0.5
+            out.append((frac, lbl))
+        return out
+
     def _draw_colorbar(self, painter: QPainter, fg: QColor, muted: QColor, border: QColor):
-        if self._colorbar is None:
+        cb = self._colorbar
+        if cb is None:
             return
-        cname, zmin, zmax, title = self._colorbar
-        lut = _colormap_lut(cname)
         bar_x = self.width() - 72.0
         bar_top = 42.0
         bar_h = max(80.0, self.height() - 96.0)
         bar_w = 14.0
-        img = QImage(1, 256, QImage.Format_RGB32)
-        for i in range(256):
-            rr, gg, bb = lut[255 - i]
-            img.setPixelColor(0, i, QColor(rr, gg, bb))
+        if cb.lut is not None:
+            img = QImage(1, 256, QImage.Format_RGB32)
+            for i in range(256):
+                rr, gg, bb = cb.lut[255 - i]
+                img.setPixelColor(0, i, QColor(rr, gg, bb))
+        else:
+            rows = max(256, int(math.ceil(bar_h)))
+            img = QImage(1, rows, QImage.Format_RGB32)
+            for i in range(rows):
+                t = (rows - 1 - i) / (rows - 1)
+                rr, gg, bb = _sample_stops(cb.stops, t)
+                img.setPixelColor(0, i, QColor(rr, gg, bb))
         rect = QRectF(bar_x, bar_top, bar_w, bar_h)
         painter.drawImage(rect, img)
         painter.setPen(QPen(border, 1))
         painter.drawRect(rect)
         painter.setPen(muted)
-        for frac, val in ((0.0, zmax), (0.5, (zmin + zmax) * 0.5), (1.0, zmin)):
+        for frac, lbl in self._colorbar_ticks():
             y = bar_top + frac * bar_h
-            painter.drawText(QRectF(bar_x + bar_w + 4, y - 8, 52, 16), Qt.AlignLeft | Qt.AlignVCenter, _fmt_num(val))
-        if title:
+            painter.drawText(QRectF(bar_x + bar_w + 4, y - 8, 52, 16), Qt.AlignLeft | Qt.AlignVCenter, lbl)
+        if cb.title:
             painter.setPen(fg)
-            painter.drawText(QRectF(bar_x - 8, bar_top - 18, 74, 16), Qt.AlignLeft, title[:14])
+            painter.drawText(QRectF(bar_x - 8, bar_top - 18, 74, 16), Qt.AlignLeft, cb.title[:14])
 
     # ------------------------------------------------------------ interactivity
     def _subplot_at(self, pos: QPointF) -> tuple[int, _Subplot] | None:
