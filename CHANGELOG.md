@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Support proportional ISO 8601 date/datetime axes in the native plot canvas (automatic detection and `type: "date"` axes, nice calendar date ticks, ISO date `range`/`tickvals`/`shapes`/`annotations`, ISO date hover formatting, and ISO date strings in click payloads), preparing for well history, cumulative and schedule views (#155)
+
 - Draw filled `rect` shapes (`fillcolor` with alpha, explicit `opacity`, `line` outline with `width: 0` meaning no outline, data/paper/domain references, and Plotly `layer` ordering above traces by default or `"below"` underneath) and `layout.annotations` (data/paper/domain references, `xanchor`/`yanchor`, `font` colour/size, `showarrow` plain text or leader line, clipped to the plot area) in the native plot canvas (#152)
 
 - Add the geological vertical property profiles (G06) with Core's numbers: choose a property and a well or a column (I, J) Core offers, and read Core's per-layer rows (inactive cells never shown as values), counts, depth basis, QC-limit layers and the change across each layer boundary; a layer row pins its cell, and a pinned cell offers the profile through its column (#151)

@@ -7,7 +7,9 @@ directly with Qt QPainter/QImage — zero browser, zero WebEngine, zero extra pa
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
+from datetime import date, datetime
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
@@ -175,6 +177,99 @@ def _to_float(val) -> float | None:
     return f if math.isfinite(f) else None
 
 
+_ISO_DATE_RE = re.compile(
+    r'^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$'
+)
+
+
+def _parse_iso_date(val) -> float | None:
+    """Parse an ISO 8601 date/datetime string into continuous days since 0001-01-01; None if not an ISO date."""
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    if not _ISO_DATE_RE.match(s):
+        return None
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    frac = (dt.hour * 3600 + dt.minute * 60 + dt.second + dt.microsecond / 1_000_000.0) / 86400.0
+    return float(dt.toordinal()) + frac
+
+
+def _axis_val(val, is_date: bool) -> float | None:
+    if is_date:
+        d = _parse_iso_date(val)
+        if d is not None:
+            return d
+    return _to_float(val)
+
+
+def _format_date_day(day: float, span_days: float = 30.0) -> str:
+    if not math.isfinite(day):
+        return ''
+    clamped = max(1.0, min(3652059.0, day))
+    if span_days < 2.0:
+        ord_day = int(math.floor(clamped))
+        sec = int(round((clamped - ord_day) * 86400.0))
+        if sec >= 86400:
+            ord_day = min(3652059, ord_day + 1)
+            sec = 0
+        h, rem = divmod(sec, 3600)
+        m = rem // 60
+        return f'{date.fromordinal(ord_day).isoformat()} {h:02d}:{m:02d}'
+    return date.fromordinal(max(1, min(3652059, int(round(clamped))))).isoformat()
+
+
+def _date_ticks(lo: float, hi: float, count: int = 5) -> list[float]:
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        return []
+    if lo == hi:
+        return [lo]
+    if lo > hi:
+        lo, hi = hi, lo
+    span = hi - lo
+    d_lo = date.fromordinal(max(1, min(3652059, int(math.floor(lo)))))
+    d_hi = date.fromordinal(max(1, min(3652059, int(math.ceil(hi)))))
+    if span >= 730.0:
+        span_years = span / 365.25
+        step_y = 1
+        for cand in (1, 2, 5, 10, 20, 50):
+            if span_years / cand <= max(count, 1) + 1:
+                step_y = cand
+                break
+        y = ((d_lo.year + step_y - 1) // step_y) * step_y
+        ticks: list[float] = []
+        while y <= d_hi.year and len(ticks) < 20:
+            if 1 <= y <= 9999:
+                v = float(date(y, 1, 1).toordinal())
+                if lo <= v <= hi:
+                    ticks.append(v)
+            y += step_y
+        if ticks:
+            return ticks
+    if span >= 90.0:
+        span_months = span / 30.4375
+        step_m = 1
+        for cand in (1, 2, 3, 6, 12):
+            if span_months / cand <= max(count, 1) + 1:
+                step_m = cand
+                break
+        ym = d_lo.year * 12 + (d_lo.month - 1)
+        ym_end = d_hi.year * 12 + (d_hi.month - 1)
+        ticks = []
+        while ym <= ym_end and len(ticks) < 20:
+            yr, mo0 = divmod(ym, 12)
+            if 1 <= yr <= 9999:
+                v = float(date(yr, mo0 + 1, 1).toordinal())
+                if lo <= v <= hi:
+                    ticks.append(v)
+            ym += step_m
+        if ticks:
+            return ticks
+    return _nice_ticks(lo, hi, count)
+
+
 # plotly's typed arrays (plotly 6 writes figure arrays as {"dtype", "bdata", "shape"}): its dtype -> array typecode,
 # little-endian as plotly writes them
 _TYPED = {'i1': 'b', 'u1': 'B', 'i2': 'h', 'u2': 'H', 'i4': 'i', 'u4': 'I', 'f4': 'f', 'f8': 'd'}
@@ -316,7 +411,7 @@ def _tick_labels(ticks: list[float]) -> list[str]:
     return labels
 
 
-def _parse_explicit_ticks(cfg: dict) -> list[tuple[float, str]] | None:
+def _parse_explicit_ticks(cfg: dict, *, is_date: bool = False) -> list[tuple[float, str]] | None:
     """Parse plotly tickvals (and matching-length ticktext) into (value, label) pairs; None if absent/invalid."""
     if not isinstance(cfg, dict):
         return None
@@ -327,13 +422,16 @@ def _parse_explicit_ticks(cfg: dict) -> list[tuple[float, str]] | None:
     if isinstance(raw_text, (list, tuple)) and len(raw_text) == len(raw_vals):
         pairs: list[tuple[float, str]] = []
         for v, txt in zip(raw_vals, raw_text):
-            fv = _to_float(v)
+            fv = _axis_val(v, is_date)
             if fv is not None:
                 pairs.append((fv, '' if txt is None else str(txt)))
         return pairs or None
-    vals = [fv for v in raw_vals if (fv := _to_float(v)) is not None]
+    vals = [fv for v in raw_vals if (fv := _axis_val(v, is_date)) is not None]
     if not vals:
         return None
+    if is_date:
+        span = max(vals) - min(vals) if len(vals) > 1 else 30.0
+        return [(v, _format_date_day(v, span)) for v in vals]
     return list(zip(vals, _tick_labels(vals)))
 
 
@@ -369,6 +467,8 @@ class _Subplot:
     rect: QRectF = field(default_factory=QRectF)
     x_ticks: list[tuple[float, str]] | None = None
     y_ticks: list[tuple[float, str]] | None = None
+    x_date: bool = False
+    y_date: bool = False
 
 
 class NativePlotCanvas(QWidget):
@@ -468,6 +568,42 @@ class NativePlotCanvas(QWidget):
 
             x_cats: list[str] = list(x_cfg.get("category_labels") or [])
             y_cats: list[str] = list(y_cfg.get("category_labels") or [])
+            x_date = x_cfg.get('type') == 'date'
+            y_date = y_cfg.get('type') == 'date'
+            if not x_date and not x_cats and x_cfg.get('type') not in ('category', 'log'):
+                saw_x_date = False
+                bad_x_str = False
+                for _, tr in grp:
+                    tt = (tr.get('type') or 'scatter').lower()
+                    if tt in ('heatmap', 'histogram', 'box'):
+                        continue
+                    for v in (tr.get('x') or []):
+                        if isinstance(v, str) and _to_float(v) is None:
+                            if _parse_iso_date(v) is not None:
+                                saw_x_date = True
+                            else:
+                                bad_x_str = True
+                                break
+                    if bad_x_str:
+                        break
+                x_date = saw_x_date and not bad_x_str
+            if not y_date and not y_cats and y_cfg.get('type') not in ('category', 'log'):
+                saw_y_date = False
+                bad_y_str = False
+                for _, tr in grp:
+                    tt = (tr.get('type') or 'scatter').lower()
+                    if tt in ('heatmap', 'histogram', 'box'):
+                        continue
+                    for v in (tr.get('y') or []):
+                        if isinstance(v, str) and _to_float(v) is None:
+                            if _parse_iso_date(v) is not None:
+                                saw_y_date = True
+                            else:
+                                bad_y_str = True
+                                break
+                    if bad_y_str:
+                        break
+                y_date = saw_y_date and not bad_y_str
             xs_all: list[float] = []
             ys_all: list[float] = []
 
@@ -524,37 +660,37 @@ class NativePlotCanvas(QWidget):
                     raw_x = tr.get('x') or []
                     raw_y = tr.get('y') or []
                     for v in raw_x:
-                        f = _to_float(v)
+                        f = _axis_val(v, x_date)
                         if f is not None:
                             xs_all.append(f)
-                        elif isinstance(v, str):
+                        elif isinstance(v, str) and not x_date:
                             if v not in x_cats:
                                 x_cats.append(v)
                             xs_all.append(float(x_cats.index(v)))
                     for v in raw_y:
-                        f = _to_float(v)
+                        f = _axis_val(v, y_date)
                         if f is not None:
                             ys_all.append(f)
-                        elif isinstance(v, str):
+                        elif isinstance(v, str) and not y_date:
                             if v not in y_cats:
                                 y_cats.append(v)
                             ys_all.append(float(y_cats.index(v)))
 
-            x_min, x_max = self._compute_bounds(xs_all, x_cfg.get('range'), x_log)
-            y_min, y_max = self._compute_bounds(ys_all, y_cfg.get('range'), y_log)
+            x_min, x_max = self._compute_bounds(xs_all, x_cfg.get('range'), x_log, x_date)
+            y_min, y_max = self._compute_bounds(ys_all, y_cfg.get('range'), y_log, y_date)
             if x_cfg.get('range') and len(x_cfg['range']) == 2:
-                r0, r1 = _to_float(x_cfg['range'][0]), _to_float(x_cfg['range'][1])
+                r0, r1 = _axis_val(x_cfg['range'][0], x_date), _axis_val(x_cfg['range'][1], x_date)
                 if r0 is not None and r1 is not None and r0 > r1:
                     x_rev = True
             if y_cfg.get('range') and len(y_cfg['range']) == 2:
-                r0, r1 = _to_float(y_cfg['range'][0]), _to_float(y_cfg['range'][1])
+                r0, r1 = _axis_val(y_cfg['range'][0], y_date), _axis_val(y_cfg['range'][1], y_date)
                 if r0 is not None and r1 is not None and r0 > r1:
                     y_rev = True
 
             x_title = x_cfg.get('title')
             y_title = y_cfg.get('title')
-            x_ticks = None if (x_cats or x_cfg.get('type') == 'category') else _parse_explicit_ticks(x_cfg)
-            y_ticks = None if (y_cats or y_cfg.get('type') == 'category') else _parse_explicit_ticks(y_cfg)
+            x_ticks = None if (x_cats or x_cfg.get('type') == 'category') else _parse_explicit_ticks(x_cfg, is_date=x_date)
+            y_ticks = None if (y_cats or y_cfg.get('type') == 'category') else _parse_explicit_ticks(y_cfg, is_date=y_date)
             sp = _Subplot(
                 x_key=xk, y_key=yk,
                 x_domain=(float(x_dom[0]), float(x_dom[1])),
@@ -566,6 +702,7 @@ class NativePlotCanvas(QWidget):
                 x_categories=x_cats, y_categories=y_cats,
                 traces=grp,
                 x_ticks=x_ticks, y_ticks=y_ticks,
+                x_date=x_date, y_date=y_date,
             )
             subplots.append(sp)
             base_ranges.append((x_min, x_max, y_min, y_max))
@@ -574,9 +711,9 @@ class NativePlotCanvas(QWidget):
         self._base_ranges = base_ranges
 
     @staticmethod
-    def _compute_bounds(vals: list[float], explicit_range, is_log: bool) -> tuple[float, float]:
+    def _compute_bounds(vals: list[float], explicit_range, is_log: bool, is_date: bool = False) -> tuple[float, float]:
         if explicit_range and len(explicit_range) == 2:
-            r0, r1 = _to_float(explicit_range[0]), _to_float(explicit_range[1])
+            r0, r1 = _axis_val(explicit_range[0], is_date), _axis_val(explicit_range[1], is_date)
             if r0 is not None and r1 is not None and r0 != r1:
                 lo, hi = (r0, r1) if r0 < r1 else (r1, r0)
                 if is_log:
@@ -798,12 +935,12 @@ class NativePlotCanvas(QWidget):
         """Return (data_value, label) ticks for an axis: explicit tickvals/ticktext when given, else existing rules."""
         layout = (self._figure or {}).get('layout') or {}
         if axis == 'x':
-            lo, hi, is_log, explicit, cats, key = (
-                sp.x_min, sp.x_max, sp.x_log, sp.x_ticks, sp.x_categories, sp.x_key,
+            lo, hi, is_log, is_date, explicit, cats, key = (
+                sp.x_min, sp.x_max, sp.x_log, sp.x_date, sp.x_ticks, sp.x_categories, sp.x_key,
             )
         else:
-            lo, hi, is_log, explicit, cats, key = (
-                sp.y_min, sp.y_max, sp.y_log, sp.y_ticks, sp.y_categories, sp.y_key,
+            lo, hi, is_log, is_date, explicit, cats, key = (
+                sp.y_min, sp.y_max, sp.y_log, sp.y_date, sp.y_ticks, sp.y_categories, sp.y_key,
             )
         if explicit is not None:
             return [(v, lbl) for v, lbl in explicit if lo <= v <= hi and (not is_log or v > 0)]
@@ -812,6 +949,10 @@ class NativePlotCanvas(QWidget):
             vals = [float(i) for i in range(len(cats)) if lo <= i <= hi]
             if axis == 'x':
                 vals = vals[::max(1, math.ceil((hi - lo) / 8))]
+        elif is_date:
+            vals = _date_ticks(lo, hi, 5)
+            span = abs(hi - lo)
+            return [(v, _format_date_day(v, span)) for v in vals]
         else:
             vals = _nice_ticks(lo, hi, 5)
         return [
@@ -900,10 +1041,10 @@ class NativePlotCanvas(QWidget):
         segments: list[list[QPointF]] = [[]]
         n = min(len(raw_x), len(raw_y))
         for i in range(n):
-            vx = _to_float(raw_x[i])
+            vx = _axis_val(raw_x[i], sp.x_date)
             if vx is None and isinstance(raw_x[i], str) and raw_x[i] in sp.x_categories:
                 vx = float(sp.x_categories.index(raw_x[i]))
-            vy = _to_float(raw_y[i])
+            vy = _axis_val(raw_y[i], sp.y_date)
             if vy is None and isinstance(raw_y[i], str) and raw_y[i] in sp.y_categories:
                 vy = float(sp.y_categories.index(raw_y[i]))
             if vx is None or vy is None:
@@ -1032,14 +1173,18 @@ class NativePlotCanvas(QWidget):
             stype = str(sh.get('type') or '').lower()
             if stype not in ('line', 'rect'):
                 continue
-            x0, x1 = _to_float(sh.get('x0')), _to_float(sh.get('x1'))
-            y0, y1 = _to_float(sh.get('y0')), _to_float(sh.get('y1'))
             xref = str(sh.get('xref') or 'x').strip()
             yref = str(sh.get('yref') or 'y').strip()
-            if xref == 'paper' or xref.endswith(' domain'):
+            x_paper = xref == 'paper' or xref.endswith(' domain')
+            y_paper = yref == 'paper' or yref.endswith(' domain')
+            x0 = _axis_val(sh.get('x0'), sp.x_date and not x_paper)
+            x1 = _axis_val(sh.get('x1'), sp.x_date and not x_paper)
+            y0 = _axis_val(sh.get('y0'), sp.y_date and not y_paper)
+            y1 = _axis_val(sh.get('y1'), sp.y_date and not y_paper)
+            if x_paper:
                 x0 = 0.0 if x0 is None else x0
                 x1 = 1.0 if x1 is None else x1
-            if yref == 'paper' or yref.endswith(' domain'):
+            if y_paper:
                 y0 = 0.0 if y0 is None else y0
                 y1 = 1.0 if y1 is None else y1
             px0 = self._ref_to_px(sp, x0, xref, 'x')
@@ -1092,8 +1237,12 @@ class NativePlotCanvas(QWidget):
             text = ann.get('text')
             if not isinstance(text, str) or not text.strip():
                 continue
-            px = self._ref_to_px(sp, _to_float(ann.get('x')), ann.get('xref'), 'x')
-            py = self._ref_to_px(sp, _to_float(ann.get('y')), ann.get('yref'), 'y')
+            xref = str(ann.get('xref') or 'x').strip()
+            yref = str(ann.get('yref') or 'y').strip()
+            ax_val = _axis_val(ann.get('x'), sp.x_date and xref != 'paper' and not xref.endswith(' domain'))
+            ay_val = _axis_val(ann.get('y'), sp.y_date and yref != 'paper' and not yref.endswith(' domain'))
+            px = self._ref_to_px(sp, ax_val, ann.get('xref'), 'x')
+            py = self._ref_to_px(sp, ay_val, ann.get('yref'), 'y')
             if px is None or py is None:
                 continue
             if not (sp.rect.left() - 2 <= px <= sp.rect.right() + 2
@@ -1294,7 +1443,9 @@ class NativePlotCanvas(QWidget):
         _, sp = hit
         x, y = self._px_to_data(sp, event.position())
         z_part = self._sample_heatmap_z(sp, x, y)
-        msg = f'X: {_fmt_num(x)}   Y: {_fmt_num(y)}' + (f'   Z: {_fmt_num(z_part)}' if z_part is not None else '')
+        x_txt = _format_date_day(x, sp.x_max - sp.x_min) if sp.x_date else _fmt_num(x)
+        y_txt = _format_date_day(y, sp.y_max - sp.y_min) if sp.y_date else _fmt_num(y)
+        msg = f'X: {x_txt}   Y: {y_txt}' + (f'   Z: {_fmt_num(z_part)}' if z_part is not None else '')
         self.hover_changed.emit(msg)
 
     def mouseReleaseEvent(self, event):
@@ -1338,8 +1489,12 @@ class NativePlotCanvas(QWidget):
             raw_y = tr.get('y') or []
             texts = tr.get('text')
             for i in range(min(len(raw_x), len(raw_y))):
-                vx = _to_float(raw_x[i])
-                vy = _to_float(raw_y[i])
+                vx = _axis_val(raw_x[i], sp.x_date)
+                if vx is None and isinstance(raw_x[i], str) and raw_x[i] in sp.x_categories:
+                    vx = float(sp.x_categories.index(raw_x[i]))
+                vy = _axis_val(raw_y[i], sp.y_date)
+                if vy is None and isinstance(raw_y[i], str) and raw_y[i] in sp.y_categories:
+                    vy = float(sp.y_categories.index(raw_y[i]))
                 if vx is None or vy is None:
                     continue
                 pt = self._data_to_px(sp, vx, vy)
@@ -1347,8 +1502,14 @@ class NativePlotCanvas(QWidget):
                 if dist < best_dist:
                     best_dist = dist
                     txt = texts[i] if isinstance(texts, list) and i < len(texts) else (texts if isinstance(texts, str) else None)
+                    out_x = _format_date_day(vx, 30.0) if sp.x_date else (
+                        raw_x[i] if isinstance(raw_x[i], str) and raw_x[i] in sp.x_categories else vx
+                    )
+                    out_y = _format_date_day(vy, 30.0) if sp.y_date else (
+                        raw_y[i] if isinstance(raw_y[i], str) and raw_y[i] in sp.y_categories else vy
+                    )
                     best_payload = (role, {
-                        'x': vx, 'y': vy, 'curveNumber': curve_idx, 'pointNumber': i,
+                        'x': out_x, 'y': out_y, 'curveNumber': curve_idx, 'pointNumber': i,
                         **({'text': txt} if txt is not None else {}),
                     })
         if best_payload is not None:
@@ -1356,9 +1517,11 @@ class NativePlotCanvas(QWidget):
             return
 
         x, y = self._px_to_data(sp, pos)
+        out_x = _format_date_day(x, 30.0) if sp.x_date else x
+        out_y = _format_date_day(y, 30.0) if sp.y_date else y
         for curve_idx, tr in sp.traces:
             meta = tr.get('meta') if isinstance(tr.get('meta'), dict) else {}
             role = str(meta.get('role') or '')
             if role:
-                self.point_clicked.emit(role, {'x': x, 'y': y, 'curveNumber': curve_idx})
+                self.point_clicked.emit(role, {'x': out_x, 'y': out_y, 'curveNumber': curve_idx})
                 return
