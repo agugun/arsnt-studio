@@ -522,6 +522,10 @@ class NativeQCWorkbench(QWidget):
         plot_layout.setContentsMargins(0, 0, 0, 0)
         plot_layout.setSpacing(3)
 
+        self.picture_filter_label = QLabel('')               # #171: Core's filter line on a map, section, profile
+        self.picture_filter_label.setWordWrap(True)
+        self.picture_filter_label.setVisible(False)
+        plot_layout.addWidget(self.picture_filter_label)
         self.viz_stack = QStackedWidget()
         self.canvas = NativePlotCanvas(self)
         self.canvas.point_clicked.connect(self._on_canvas_clicked)
@@ -1520,7 +1524,8 @@ class NativeQCWorkbench(QWidget):
             self.select_finding(self.geometry_flag_finding(flag), redraw=False)
 
     # ------------------------------------------------------------ geo vertical profiles (M0D.7, #151)
-    PROFILE_STATES = {'value': 'value', 'inactive': 'inactive (ACTNUM 0)', 'missing': 'active, no value'}
+    PROFILE_STATES = {'value': 'value', 'inactive': 'inactive (ACTNUM 0)', 'missing': 'active, no value',
+                      'left_out': 'left out by the cell filter'}            # #171: Core's #520 state
 
     def _render_profile(self, stats: dict):
         """Core's per-layer rows down the column, then its counts, depth basis, QC-limit layers and transitions. A
@@ -1537,7 +1542,9 @@ class NativeQCWorkbench(QWidget):
             if not isinstance(r, dict):
                 continue
             state = str(r.get('state') or '')
-            value = '—' if state == 'inactive' else fmt(r.get('value')) if state == 'value' else 'no value'
+            value = '—' if state == 'inactive' else fmt(r.get('value')) if state == 'value' else \
+                (fmt(r.get('value')) if r.get('value') is not None else 'no value') if state == 'left_out' \
+                else 'no value'
             it = QTreeWidgetItem(self.stats_table, [fmt(r.get('layer')), fmt(r.get('top')), fmt(r.get('base')),
                                                     fmt(r.get('thickness')), self.PROFILE_STATES.get(state, state),
                                                     'yes' if r.get('pinched') else '', value])
@@ -1555,7 +1562,8 @@ class NativeQCWorkbench(QWidget):
 
         c = stats.get('counts') if isinstance(stats.get('counts'), dict) else {}
         info(f"Cells with a value: {fmt(c.get('active_with_value'))} · inactive: {fmt(c.get('inactive'))} · "
-             f"active without a value: {fmt(c.get('missing'))} · pinched: {fmt(c.get('pinched'))}")
+             f"active without a value: {fmt(c.get('missing'))} · pinched: {fmt(c.get('pinched'))}"
+             + (f" · left out by the filter: {fmt(c.get('left_out'))}" if 'left_out' in c else ''))
         info(f"Depth: {stats.get('depth_basis') or self.NOT_GIVEN}")
         for lim in stats.get('outside_qc_limits') or []:
             layers = ', '.join(str(k) for k in lim.get('layers') or []) or 'none'
@@ -1664,9 +1672,29 @@ class NativeQCWorkbench(QWidget):
 
     NOT_GIVEN = 'not given by Core'
 
+    PICTURE_VIEWS = ('layer_map', 'section', 'profile')
+
+    def _render_picture_filter(self, fig: str, stats):
+        """Core's line on what the cell filter left in a map, section or profile (#171, agugun/arsnt#520): the
+        title's text, readable without zooming; bold when no active cell passes."""
+        f = stats.get('filter') if isinstance(stats, dict) else None
+        if fig not in self.PICTURE_VIEWS or not isinstance(f, dict):
+            self.picture_filter_label.setVisible(False)
+            return
+        text = f"Cell filter: {f.get('text') or self.NOT_GIVEN}"
+        if f.get('not_filtered'):
+            text += f" · Not filtered: {f['not_filtered']}"
+        self.picture_filter_label.setText(text)
+        font = self.picture_filter_label.font()
+        font.setBold(bool(f.get('empty')))
+        self.picture_filter_label.setFont(font)
+        self.picture_filter_label.setVisible(True)
+
     def _render_stats(self, fig: str, stats):
         """Core's statistics for this view, row by row; a key Core didn't send says so, never a number of Studio's.
         With a cell filter, Core's own line on what it left comes first (#157)."""
+        if not fig:                                       # a refused view, a mismatch or a table: no filter line
+            self.picture_filter_label.setVisible(False)
         self._render_stats_body(fig, stats)
         f = stats.get('filter') if isinstance(stats, dict) else None
         if not isinstance(f, dict) or not self.stats_table.isVisibleTo(self):
@@ -2137,6 +2165,8 @@ class NativeQCWorkbench(QWidget):
             parts.append('inactive (ACTNUM 0)')
         elif info.get('active') is True:
             parts.append('active')
+        if info.get('passes_filter') is False:             # #171: Core says the cell is outside the filter
+            parts.append('outside the cell filter')
         kw = anchor.get('kw')
         values = info.get('values')
         geometry = [str(k) for k in (self._meta or {}).get('geometry_keywords') or []]
@@ -2218,6 +2248,7 @@ class NativeQCWorkbench(QWidget):
             self.canvas.set_figure(res.get('figure'))          # the canvas says what it cannot read
         self._show_basis(self._core_figure or {})
         self._render_stats(echoed.get('fig', ''), res.get('stats'))
+        self._render_picture_filter(echoed.get('fig', ''), res.get('stats'))
         meta = self._meta or {}
         self._carry = {'kind': meta.get('kind', ''), 'model_name': meta.get('model_name', ''),
                        'spec': {k: v for k, v in echoed.items() if k not in ('version_id', 'preview_id')}}
