@@ -321,3 +321,135 @@ def test_native_well_qc_view_ijk_only_and_unavailable_qc(qtbot):
     row = view.findings_table.topLevelItem(0)
     assert row.text(2) == 'not_available'
     assert 'no recorded QC report' in row.text(3)
+
+
+# --- Backend & Workbench wiring (M0E.3) ---
+
+def _dummy_connection(tmp_path):
+    from arsnt_studio.backend import Connection
+    cfg = tmp_path / 'arsnt.toml'
+    cfg.write_text('dummy = true\n', encoding='utf-8')
+    return Connection(
+        config=cfg, database=tmp_path / 'study.db', file_store=tmp_path, working_dir=tmp_path,
+    )
+
+
+def test_read_well_qc_data_validates_and_runs_cli(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from arsnt_studio.backend import Connection, StudyReader
+
+    conn = _dummy_connection(tmp_path)
+    reader = object.__new__(StudyReader)
+    reader.connection = conn
+    reader.contract = _valid_contract()
+    monkeypatch.setattr(reader, '_verified_cli', lambda: '/usr/bin/arsnt')
+    monkeypatch.setattr(Connection, 'load', classmethod(lambda cls, p: conn))
+
+    with pytest.raises(ValueError, match='positive integer'):
+        reader.read_well_qc_data(0)
+    with pytest.raises(ValueError, match='positive integer'):
+        reader.read_well_qc_data(True)  # type: ignore[arg-type]
+
+    ds = _populated_dataset(42)
+    seen_cmd = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmd.extend(cmd)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(ds), stderr='')
+
+    monkeypatch.setattr('arsnt_studio.backend.subprocess.run', fake_run)
+    out = reader.read_well_qc_data(42)
+    assert out == ds
+    assert seen_cmd == ['/usr/bin/arsnt', '--config', str(conn.config), 'well', 'qc-data', '42', '--json']
+
+
+def test_workbench_stored_well_button_and_view_wiring(qtbot, monkeypatch, tmp_path):
+    from arsnt_studio.workbench import NativeQCWorkbench
+
+    wb = NativeQCWorkbench()
+    qtbot.addWidget(wb)
+    wb.set_active(True)
+    wb.set_study('SYNTH_STUDY')
+    wb.set_model_versions([
+        {'kind': 'fluid', 'model_name': 'PVT1', 'version': 1, 'status': 'draft', 'version_id': 10},
+        {'kind': 'res', 'model_name': 'ROCK1', 'version': 1, 'status': 'draft', 'version_id': 20},
+        {'kind': 'well', 'model_name': 'SYNTH_WELLS', 'version': 2, 'status': 'draft', 'version_id': 42},
+        {'kind': 'well', 'model_name': 'SYNTH_WELLS', 'version': 3, 'status': 'draft', 'version_id': 43},
+    ])
+
+    # Select well revision 42 -> Load well QA/QC button visible & enabled
+    assert wb.select_model_version('well', 42)
+    assert wb.stored_well_btn.isEnabled()
+    assert not wb.stored_well_btn.isHidden()
+    assert wb.stored_fluid_btn.isHidden()
+    assert wb.stored_rock_btn.isHidden()
+
+    requested = []
+    wb.stored_well_requested.connect(requested.append)
+    wb.stored_well_btn.click()
+    assert requested == [42]
+
+    # Open stored well view (mock load so no background CLI runs)
+    conn = _dummy_connection(tmp_path)
+    loaded_calls = []
+
+    def fake_load(c, vid):
+        loaded_calls.append((c, vid))
+        wb.stored_well.target = (c, vid)
+        wb.stored_well.loading = False
+        wb.stored_well.set_dataset(_populated_dataset(vid))
+        wb.stored_well.changed.emit()
+
+    monkeypatch.setattr(wb.stored_well, 'load', fake_load)
+    wb.open_stored_well(conn, 42)
+
+    assert loaded_calls == [(conn, 42)]
+    assert wb._stored_visible
+    assert wb.session_stack.currentWidget() is wb.stored_well
+    assert wb.decision_bar.isHidden()
+    assert 'Stored well QA/QC' in wb.context_label.text()
+
+    # Theme & reset_zoom propagate cleanly
+    wb.set_theme('dark')
+    wb.stored_well.reset_zoom()
+
+    # Switching to another well revision invalidates instead of showing stale data
+    assert wb.select_model_version('well', 43)
+    assert wb._stored_visible
+    assert wb.stored_well.target is None
+    assert 'Selection changed' in wb.stored_well.header_label.text()
+
+    # Switching to a fluid revision leaves the stored well view
+    assert wb.select_model_version('fluid', 10)
+    assert not wb._stored_visible
+    assert not wb.decision_bar.isHidden()
+    assert wb.stored_well_btn.isHidden()
+
+
+def test_well_view_finished_handles_stale_generation_and_errors(qtbot, monkeypatch, tmp_path):
+    from arsnt_studio.backend import Connection
+
+    view = NativeWellQCView()
+    qtbot.addWidget(view)
+    conn = _dummy_connection(tmp_path)
+    monkeypatch.setattr(Connection, 'load', classmethod(lambda cls, p: conn))
+
+    view.target = (conn, 42)
+    view.loading = True
+    gen = view._generation
+
+    # Stale generation is ignored
+    view._finished(gen - 1, _populated_dataset(42), '')
+    assert view.loading is True
+
+    # Error is surfaced cleanly
+    view._finished(gen, None, 'Core refused')
+    assert view.loading is False
+    assert 'Core refused' in view.header_label.text()
+
+    # Valid payload populates view
+    view.loading = True
+    view._finished(gen, _populated_dataset(42), '')
+    assert view.loading is False
+    assert 'SYNTH_WELLS v2' in view.header_label.text()
+
