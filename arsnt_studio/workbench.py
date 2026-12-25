@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 from .plot_canvas import NativePlotCanvas, TypedArrayError, decode_figure
 from .fluid_view import FluidStoredView
 from .rock_view import RockStoredView
+from .well_view import NativeWellQCView
 from .backend import Connection
 from .review_client import ReviewClient, ReviewClientError
 from .theme import make_icon, status_colors
@@ -322,6 +323,7 @@ class NativeQCWorkbench(QWidget):
     open_requested = Signal(str, int, str)   # kind, version_id, label
     stored_rock_requested = Signal(int)
     stored_fluid_requested = Signal(int)     # exact selected fluid revision, read only
+    stored_well_requested = Signal(int)      # exact selected well revision, read only
     resinsight_requested = Signal(str, int)  # kind, version_id
     status_message = Signal(str)
     decision_recorded = Signal()             # emitted after Core approves/rejects or posts comment
@@ -410,6 +412,10 @@ class NativeQCWorkbench(QWidget):
         self.stored_rock_btn = QPushButton("Load rock QA/QC")
         self.stored_rock_btn.clicked.connect(self._emit_stored_rock)
         top.addWidget(self.stored_rock_btn)
+        self.stored_well_btn = QPushButton('Load well QA/QC')
+        self.stored_well_btn.setToolTip('Read native stored well trajectory, completions, events, and QC without starting a review session')
+        self.stored_well_btn.clicked.connect(self._emit_stored_well)
+        top.addWidget(self.stored_well_btn)
         self.reset_zoom_btn = QPushButton('Reset zoom')
         self.reset_zoom_btn.clicked.connect(
             lambda: self._active_stored().reset_zoom() if self._stored_visible else self.canvas.reset_view())
@@ -750,6 +756,9 @@ class NativeQCWorkbench(QWidget):
         self.stored_rock = RockStoredView(self)
         self.stored_rock.changed.connect(self._update_buttons)
         self.session_stack.addWidget(self.stored_rock)
+        self.stored_well = NativeWellQCView(self)
+        self.stored_well.changed.connect(self._update_buttons)
+        self.session_stack.addWidget(self.stored_well)
         root.addWidget(self.session_stack, 1)
         self.review_scroll.setWidget(content)
         outer.addWidget(self.review_scroll, 1)
@@ -764,6 +773,7 @@ class NativeQCWorkbench(QWidget):
         self.canvas.set_theme(self._theme)
         self.stored_fluid.set_theme(self._theme)
         self.stored_rock.set_theme(self._theme)
+        self.stored_well.set_theme(self._theme)
         if self._meta is not None:
             self._render_findings(self._meta.get('findings') or [])
 
@@ -777,8 +787,14 @@ class NativeQCWorkbench(QWidget):
     def _show_context(self):
         """Study, model, version, status, QC and comment counts of the version under review (#32)."""
         if self._stored_visible:
+            active = self._active_stored()
+            label = (
+                'Stored rock QA/QC' if active is self.stored_rock
+                else 'Stored well QA/QC' if active is self.stored_well
+                else 'Stored fluid QA/QC'
+            )
             self.context_label.setText((f'Study {self._study} · ' if self._study else '') +
-                                       ('Stored rock QA/QC' if self._active_stored() is self.stored_rock else 'Stored fluid QA/QC') + ' · read-only inspection')
+                                       label + ' · read-only inspection')
             return
         meta = self._meta
         if meta is None:
@@ -858,7 +874,7 @@ class NativeQCWorkbench(QWidget):
         if self._stored_visible:
             view = self._active_stored()
             target = view.target
-            kind = 'res' if view is self.stored_rock else 'fluid'
+            kind = 'res' if view is self.stored_rock else 'well' if view is self.stored_well else 'fluid'
             if row is None or row['kind'] != kind:
                 self._leave_stored_view()
             elif target is not None and target[1] != row['version_id']:
@@ -878,6 +894,11 @@ class NativeQCWorkbench(QWidget):
         if self._active and row is not None and row['kind'] == 'res':
             self.stored_rock_requested.emit(row['version_id'])
 
+    def _emit_stored_well(self):
+        row = self.selected_model_version()
+        if self._active and row is not None and row['kind'] == 'well':
+            self.stored_well_requested.emit(row['version_id'])
+
     def open_stored_rock(self, connection: Connection, version_id: int):
         row = self.selected_model_version()
         if not self._active or row is None or row['kind'] != 'res' or row['version_id'] != version_id:
@@ -889,6 +910,12 @@ class NativeQCWorkbench(QWidget):
         if not self._active or row is None or row['kind'] != 'fluid' or row['version_id'] != version_id:
             return
         self._open_stored(self.stored_fluid, connection, version_id)
+
+    def open_stored_well(self, connection: Connection, version_id: int):
+        row = self.selected_model_version()
+        if not self._active or row is None or row['kind'] != 'well' or row['version_id'] != version_id:
+            return
+        self._open_stored(self.stored_well, connection, version_id)
 
     def _open_stored(self, view, connection, version_id):
         if self._stored_visible:
@@ -915,7 +942,7 @@ class NativeQCWorkbench(QWidget):
         self.decision_bar.show()
         self.status_label.show()
         self.status_label.setText('Select a model version and click "Load QC & Visualization" for review, '
-                                  'or load native fluid or rock QA/QC.')
+                                  'or load native fluid, rock, or well QA/QC.')
         self._show_context()
 
     def _refresh_visible(self):
@@ -3019,8 +3046,11 @@ class NativeQCWorkbench(QWidget):
                                          and not (self._stored_visible and self.stored_fluid.loading))
         self.stored_rock_btn.setEnabled(self._active and has_model and row['kind'] == 'res'
                                         and not (self._stored_visible and self.stored_rock.loading))
-        self.stored_fluid_btn.setVisible(not has_model or row['kind'] != 'res')
+        self.stored_well_btn.setEnabled(self._active and has_model and row['kind'] == 'well'
+                                        and not (self._stored_visible and self.stored_well.loading))
+        self.stored_fluid_btn.setVisible(not has_model or row['kind'] not in ('res', 'well'))
         self.stored_rock_btn.setVisible(has_model and row['kind'] == 'res')
+        self.stored_well_btn.setVisible(has_model and row['kind'] == 'well')
         self.resinsight_btn.setEnabled(self._active and self._resinsight_target() is not None)
         self.ask_ai_btn.setEnabled(self._active and connected)
         if self._stored_visible:

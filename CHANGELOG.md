@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Wire native stored well QA/QC into ARSNT Studio (`StudyReader.read_well_qc_data` in `backend.py`, async `ReadWell` loader and stored-view lifecycle in `well_view.py`, `Load well QA/QC` button and read-only session switching in `workbench.py`, and `launch_stored_well` in `app.py`) (#101)
+
 - Show Core's grid summary and cell property tables natively in the QC workbench (GT01/GT02): the summary as Core's rows, with "not recorded" said as Core says it; the cell table paged by Core (200 rows by default, 1 to 1,000), with its units, empty cells for Core's nulls, inactive cells greyed, keyword sources, "go to cell", the cell filter, and a row that pins its cell with a new "Layer map at this layer" action (#162)
 
 - Add native read-only stored well QA/QC reader (`arsnt_studio/well_data.py`) and Qt view (`arsnt_studio/well_view.py`) for Core's declared `arsnt.well_qc_dataset` v1 payload (`arsnt well qc-data <version_id> --json`), validating contract/JSON strictly and rendering trajectory (TVD vs MD with MD completion overlays), per-well ISO-date rate events, field schedule, stored tables, and explicit unavailable QC / scope-gap notices without touching `workbench.py` (#158)
