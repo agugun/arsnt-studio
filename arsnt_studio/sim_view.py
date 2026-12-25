@@ -1,0 +1,236 @@
+"""Native read-only Simulation Run QA/QC view for Core's declared sim dataset v1 (#167)."""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QComboBox, QHBoxLayout, QHeaderView, QLabel, QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+)
+
+from . import sim_data as sd
+from .plot_canvas import NativePlotCanvas
+
+
+def _fmt(val) -> str:
+    if val is None or val == '':
+        return '—'
+    if isinstance(val, bool):
+        return 'yes' if val else 'no'
+    if isinstance(val, float):
+        return f'{val:.6g}'
+    return str(val)
+
+
+def _make_tree(headers: list[str]) -> QTreeWidget:
+    tree = QTreeWidget()
+    tree.setRootIsDecorated(False)
+    tree.setAlternatingRowColors(True)
+    tree.setColumnCount(len(headers))
+    tree.setHeaderLabels(headers)
+    tree.header().setSectionResizeMode(QHeaderView.ResizeToContents)
+    tree.header().setStretchLastSection(True)
+    return tree
+
+
+class NativeSimQCView(QWidget):
+    """Read-only native Qt view for Core's ``arsnt.sim_qc_dataset`` v1 payload."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._dataset: dict | None = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(6)
+
+        self.header_label = QLabel('No simulation run QA/QC dataset loaded.')
+        self.header_label.setWordWrap(True)
+        root.addWidget(self.header_label)
+
+        self.summary_label = QLabel('')
+        self.summary_label.setWordWrap(True)
+        root.addWidget(self.summary_label)
+
+        self.notice_label = QLabel('')
+        self.notice_label.setWordWrap(True)
+        root.addWidget(self.notice_label)
+
+        # Scope & vector selector bar
+        ctrl = QHBoxLayout()
+        ctrl.addWidget(QLabel('Scope:'))
+        self.scope_combo = QComboBox()
+        self.scope_combo.addItems(['all', 'field', 'well', 'group', 'other'])
+        self.scope_combo.currentTextChanged.connect(self._on_scope_changed)
+        ctrl.addWidget(self.scope_combo)
+
+        ctrl.addWidget(QLabel('Vector:'))
+        self.vector_combo = QComboBox()
+        self.vector_combo.currentTextChanged.connect(self._on_vector_changed)
+        ctrl.addWidget(self.vector_combo, 1)
+        root.addLayout(ctrl)
+
+        splitter = QSplitter(Qt.Vertical)
+        root.addWidget(splitter, 1)
+
+        # Upper: Plot tabs
+        self.plot_tabs = QTabWidget()
+        self.vector_canvas = NativePlotCanvas()
+        self.field_canvas = NativePlotCanvas()
+        self._all_canvases = (self.vector_canvas, self.field_canvas)
+        self.plot_tabs.addTab(self.vector_canvas, 'Selected Vector')
+        self.plot_tabs.addTab(self.field_canvas, 'Field Overview')
+        splitter.addWidget(self.plot_tabs)
+
+        # Lower: Summary vectors, Log diagnostics, Output artifacts
+        self.table_tabs = QTabWidget()
+        self.vectors_table = _make_tree([
+            'Vector', 'Scope', 'Quantity', 'Entity', 'Points',
+            't_min (d)', 't_max (d)', 'Min', 'Max', 'Last',
+        ])
+        self.log_table = _make_tree(['Field', 'Value'])
+        self.artifacts_table = _make_tree(['File', 'Type', 'Size (bytes)'])
+
+        self.table_tabs.addTab(self.vectors_table, 'Summary Vectors')
+        self.table_tabs.addTab(self.log_table, 'Log Diagnostics')
+        self.table_tabs.addTab(self.artifacts_table, 'Output Artifacts')
+        splitter.addWidget(self.table_tabs)
+
+    def set_theme(self, theme: str) -> None:
+        for canvas in self._all_canvases:
+            canvas.set_theme(theme)
+
+    def reset_zoom(self) -> None:
+        current = self.plot_tabs.currentWidget()
+        if isinstance(current, NativePlotCanvas):
+            current.reset_view()
+
+    def clear(self, message: str = 'No simulation run QA/QC dataset loaded.') -> None:
+        self._dataset = None
+        self.header_label.setText(message)
+        self.summary_label.setText('')
+        self.notice_label.setText('')
+        self.vector_combo.blockSignals(True)
+        self.vector_combo.clear()
+        self.vector_combo.blockSignals(False)
+        for canvas in self._all_canvases:
+            canvas.clear(message)
+        for tbl in (self.vectors_table, self.log_table, self.artifacts_table):
+            tbl.clear()
+
+    def set_dataset(self, dataset: dict) -> None:
+        self._dataset = dataset
+        run = dataset['run']
+        deck = dataset['deck']
+        counts = dataset['counts']
+        evq = dataset['execution_vs_qc']
+
+        self.header_label.setText(
+            f"Run #{run['id']} ({deck['name']}, origin: {deck.get('origin') or '—'}) · "
+            f"execution: {run['status']} (rc={_fmt(run.get('returncode'))}) · "
+            f"engine: {_fmt(run.get('engine'))} · "
+            f"models: fluid={deck.get('fluid_version_id')}, geo={deck.get('geo_version_id')}, "
+            f"well={deck.get('well_version_id')}, res={deck.get('res_version_id')}"
+        )
+
+        log_diag = dataset['log_diagnostics']
+        log_txt = (
+            f"{log_diag.get('state') or 'available'} "
+            f"(step {_fmt(log_diag.get('report_step'))}/{_fmt(log_diag.get('report_steps'))}, "
+            f"{counts.get('log_errors', 0)} errors)"
+            if log_diag['status'] == 'available'
+            else f"not available ({log_diag.get('reason') or log_diag['status']})"
+        )
+        self.summary_label.setText(
+            f"Vectors: {counts.get('vectors', 0)} "
+            f"({counts.get('field_vectors', 0)} field, {counts.get('well_vectors', 0)} well, "
+            f"{counts.get('group_vectors', 0)} group) · "
+            f"Points: {counts.get('total_points', 0)} · "
+            f"Outputs: {counts.get('output_files', 0)} files · "
+            f"Log: {log_txt}"
+        )
+
+        gaps = ', '.join(str(g) for g in dataset.get('scope_gaps') or []) or 'none'
+        qc_note = 'QC not evaluated (execution != engineering approval)' if not evq.get('qc_evaluated') else 'QC evaluated'
+        self.notice_label.setText(
+            f"Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
+            f"{qc_note} · scope gaps: {gaps}"
+        )
+
+        self._populate_tables(dataset)
+
+        f_fig = sd.field_overview_figure(dataset)
+        if f_fig is not None:
+            self.field_canvas.set_figure(f_fig)
+        else:
+            self.field_canvas.clear('No stored field summary vectors for overview plot.')
+
+        self._refresh_vector_combo()
+
+    def _populate_tables(self, dataset: dict) -> None:
+        self.vectors_table.clear()
+        for v in dataset.get('summary_vectors') or []:
+            QTreeWidgetItem(self.vectors_table, [
+                _fmt(v.get('vector')), _fmt(v.get('scope')), _fmt(v.get('quantity')),
+                _fmt(v.get('entity')), _fmt(v.get('point_count')),
+                _fmt(v.get('time_min_days')), _fmt(v.get('time_max_days')),
+                _fmt(v.get('value_min')), _fmt(v.get('value_max')), _fmt(v.get('value_last')),
+            ])
+
+        self.log_table.clear()
+        log_diag = dataset['log_diagnostics']
+        if log_diag['status'] != 'available':
+            QTreeWidgetItem(self.log_table, ['Status', f"{log_diag['status']} ({log_diag.get('reason') or 'unavailable'})"])
+        else:
+            for label, key in (
+                ('State', 'state'), ('Report step', 'report_step'), ('Total report steps', 'report_steps'),
+                ('Simulated date', 'date'), ('Total days', 'total_days'), ('Sim time (s)', 'sim_s'),
+            ):
+                QTreeWidgetItem(self.log_table, [label, _fmt(log_diag.get(key))])
+            errors = log_diag.get('errors') or []
+            if errors:
+                for i, err in enumerate(errors, 1):
+                    QTreeWidgetItem(self.log_table, [f'Error {i}', str(err)])
+            else:
+                QTreeWidgetItem(self.log_table, ['Errors', 'none recorded'])
+
+        self.artifacts_table.clear()
+        art = dataset['output_artifacts']
+        if art['status'] != 'available':
+            QTreeWidgetItem(self.artifacts_table, ['—', art['status'], str(art.get('reason') or 'unavailable')])
+        else:
+            files = art.get('files') or []
+            if not files:
+                QTreeWidgetItem(self.artifacts_table, ['—', 'none', 'No simulator output files found in out_dir'])
+            else:
+                for f in files:
+                    QTreeWidgetItem(self.artifacts_table, [
+                        _fmt(f.get('name')), _fmt(f.get('ext')), _fmt(f.get('size_bytes')),
+                    ])
+
+    def _refresh_vector_combo(self) -> None:
+        if self._dataset is None:
+            return
+        scope = self.scope_combo.currentText()
+        names = sd.vector_names(self._dataset, scope=scope)
+        self.vector_combo.blockSignals(True)
+        self.vector_combo.clear()
+        self.vector_combo.addItems(names)
+        self.vector_combo.blockSignals(False)
+        if names:
+            self._draw_vector(names[0])
+        else:
+            self.vector_canvas.clear(f'No stored summary vectors for scope "{scope}".')
+
+    def _on_scope_changed(self, _scope: str) -> None:
+        self._refresh_vector_combo()
+
+    def _on_vector_changed(self, vector: str) -> None:
+        if self._dataset is not None and vector:
+            self._draw_vector(vector)
+
+    def _draw_vector(self, vector: str) -> None:
+        assert self._dataset is not None
+        fig = sd.summary_figure(self._dataset, [vector])
+        if fig is not None:
+            self.vector_canvas.set_figure(fig)
+        else:
+            self.vector_canvas.clear(f'No stored data points for {vector}.')

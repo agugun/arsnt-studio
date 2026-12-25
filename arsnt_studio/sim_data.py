@@ -1,0 +1,178 @@
+"""Presentation-only reader and figure projection for Core's declared simulation QA/QC dataset v1 (#167).
+
+All run metadata, deck provenance, summary vectors, log diagnostics, and lazy output artifacts
+come from Core's ``arsnt results qc-data <run_id> --json`` transport (agugun/arsnt#518). This
+module validates the transport strictly and projects stored series onto NativePlotCanvas figures
+without duplicating engineering calculations or conflating execution success with QC approval.
+"""
+from __future__ import annotations
+
+import json
+import math
+
+SCHEMA = {'name': 'arsnt.sim_qc_dataset', 'version': 1}
+REQUIRED_FIELDS = frozenset({
+    'schema', 'run', 'deck', 'stored_source_fingerprint', 'summary_vectors',
+    'series', 'log_diagnostics', 'output_artifacts', 'counts', 'scope_gaps', 'execution_vs_qc',
+})
+TRACE_PALETTE = ('#1F77B4', '#2CA02C', '#D62728', '#FF7F0E', '#9467BD', '#8C564B')
+
+
+def _require(ok: bool, message: str) -> None:
+    if not ok:
+        raise ValueError(f'Invalid or unsupported simulation QA/QC: {message}')
+
+
+def _no_constant(token: str):
+    raise ValueError(f'non-finite JSON constant {token!r}')
+
+
+def _strict_float(token: str) -> float:
+    val = float(token)
+    if not math.isfinite(val):
+        raise ValueError(f'non-finite float {token!r}')
+    return val
+
+
+def _is_schema(value) -> bool:
+    return isinstance(value, dict) and value == SCHEMA and type(value.get('version')) is int
+
+
+def check_declaration(contract: dict) -> None:
+    """Verify Core declares the supported ``results qc-data`` command and v1 dataset schema."""
+    if not isinstance(contract, dict):
+        raise ValueError('Invalid or unsupported simulation QA/QC: contract is not a JSON object')
+    command = (contract.get('commands') or {}).get('results qc-data')
+    if not isinstance(command, dict):
+        raise ValueError(
+            'This Core does not declare stored simulation QA/QC (arsnt results qc-data). '
+            'Update Core to inspect simulation run datasets natively.'
+        )
+    fields = command.get('json')
+    _require(
+        _is_schema(command.get('dataset_schema'))
+        and command.get('args') == '<run_id> --json'
+        and isinstance(fields, list)
+        and all(isinstance(f, str) for f in fields)
+        and REQUIRED_FIELDS <= set(fields),
+        'command declaration',
+    )
+
+
+def parse_dataset(stdout: str, code: int, run_id: int, stderr: str = '') -> dict:
+    """Validate and return a parsed ``arsnt.sim_qc_dataset`` v1 payload from Core stdout."""
+    if code != 0:
+        diag = stderr.strip()[:1500] or 'no diagnostic returned'
+        raise ValueError(f'Core refused simulation QA/QC (exit {code}): {diag}')
+    try:
+        data = json.loads(stdout, parse_constant=_no_constant, parse_float=_strict_float)
+    except ValueError as exc:
+        raise ValueError(f'Invalid or unsupported simulation QA/QC: malformed JSON ({exc})') from None
+
+    _require(isinstance(data, dict), 'top-level JSON must be an object')
+    missing = sorted(REQUIRED_FIELDS - set(data))
+    _require(not missing, f'missing top-level fields: {", ".join(missing)}')
+    _require(_is_schema(data.get('schema')), 'unsupported schema or version')
+
+    run = data.get('run')
+    _require(isinstance(run, dict), 'run must be an object')
+    _require(type(run.get('id')) is int and run['id'] == run_id,
+             f'run id mismatch (expected {run_id})')
+    _require(isinstance(run.get('status'), str) and bool(run['status'].strip()), 'missing run status')
+
+    deck = data.get('deck')
+    _require(isinstance(deck, dict) and isinstance(deck.get('name'), str) and bool(deck['name'].strip()),
+             'deck must be an object with name')
+
+    fp = data.get('stored_source_fingerprint')
+    _require(isinstance(fp, str) and bool(fp.strip()), 'missing stored_source_fingerprint')
+
+    vecs = data.get('summary_vectors')
+    _require(isinstance(vecs, list) and all(isinstance(v, dict) for v in vecs),
+             'summary_vectors must be a list of objects')
+
+    series = data.get('series')
+    _require(isinstance(series, dict), 'series must be an object')
+    for k, s in series.items():
+        _require(
+            isinstance(k, str)
+            and isinstance(s, dict)
+            and isinstance(s.get('time_days'), list)
+            and isinstance(s.get('values'), list)
+            and len(s['time_days']) == len(s['values']),
+            f'series {k!r} must have equal-length time_days and values lists',
+        )
+
+    log_diag = data.get('log_diagnostics')
+    _require(isinstance(log_diag, dict) and isinstance(log_diag.get('status'), str),
+             'log_diagnostics must be an object with status')
+
+    artifacts = data.get('output_artifacts')
+    _require(isinstance(artifacts, dict) and isinstance(artifacts.get('status'), str)
+             and isinstance(artifacts.get('files'), list),
+             'output_artifacts must be an object with status and files')
+
+    _require(isinstance(data.get('counts'), dict), 'counts must be an object')
+    _require(isinstance(data.get('scope_gaps'), list), 'scope_gaps must be a list')
+    _require(isinstance(data.get('execution_vs_qc'), dict), 'execution_vs_qc must be an object')
+    return data
+
+
+def vector_names(dataset: dict, scope: str | None = None) -> list[str]:
+    """Return stored summary vector names, optionally filtered by scope ('field'|'well'|'group'|'other')."""
+    out = []
+    for v in dataset.get('summary_vectors') or []:
+        name = v.get('vector')
+        if not name:
+            continue
+        if scope and scope != 'all' and v.get('scope') != scope:
+            continue
+        out.append(str(name))
+    return out
+
+
+def summary_figure(dataset: dict, vectors: list[str], *, title: str | None = None) -> dict | None:
+    """Build a time-series figure (value vs time_days) for one or more stored summary vectors."""
+    series = dataset.get('series') or {}
+    traces = []
+    for idx, vec in enumerate(vectors):
+        s = series.get(vec)
+        if not isinstance(s, dict):
+            continue
+        xs = [float(t) for t in s.get('time_days') or []]
+        ys = [float(v) for v in s.get('values') or []]
+        if not xs:
+            continue
+        color = TRACE_PALETTE[idx % len(TRACE_PALETTE)]
+        traces.append({
+            'type': 'scatter',
+            'x': xs,
+            'y': ys,
+            'mode': 'lines+markers' if len(xs) <= 60 else 'lines',
+            'name': vec,
+            'line': {'color': color, 'width': 2.0},
+            'marker': {'color': color, 'size': 4},
+            'meta': {'role': 'sim_summary', 'vector': vec},
+        })
+    if not traces:
+        return None
+    run_id = (dataset.get('run') or {}).get('id', '')
+    fig_title = title or (f'Run #{run_id} — {traces[0]["name"]}' if len(traces) == 1 else f'Run #{run_id} summary vectors')
+    y_title = traces[0]['name'] if len(traces) == 1 else 'Stored summary value'
+    return {
+        'data': traces,
+        'layout': {
+            'title': {'text': fig_title},
+            'xaxis': {'title': {'text': 'Simulation time (days)'}},
+            'yaxis': {'title': {'text': y_title}},
+        },
+    }
+
+
+def field_overview_figure(dataset: dict, *, max_vectors: int = 6) -> dict | None:
+    """Build an overview figure of up to ``max_vectors`` stored field-level vectors."""
+    fvecs = vector_names(dataset, scope='field')[:max_vectors]
+    if not fvecs:
+        return None
+    run_id = (dataset.get('run') or {}).get('id', '')
+    return summary_figure(dataset, fvecs, title=f'Run #{run_id} field summary overview')
