@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add native well trajectory X–Y plan view (with equal aspect and surface/TD markers), BHP/THP pressure-vs-date plot, and field-wide X–Y well-head & trajectory map to `NativeWellQCView` (`well_data.py`, `well_view.py`) without touching `workbench.py` (#164)
+
 - Wire native stored well QA/QC into ARSNT Studio (`StudyReader.read_well_qc_data` in `backend.py`, async `ReadWell` loader and stored-view lifecycle in `well_view.py`, `Load well QA/QC` button and read-only session switching in `workbench.py`, and `launch_stored_well` in `app.py`) (#101)
 
 - Show Core's grid summary and cell property tables natively in the QC workbench (GT01/GT02): the summary as Core's rows, with "not recorded" said as Core says it; the cell table paged by Core (200 rows by default, 1 to 1,000), with its units, empty cells for Core's nulls, inactive cells greyed, keyword sources, "go to cell", the cell filter, and a row that pins its cell with a new "Layer map at this layer" action (#162)
