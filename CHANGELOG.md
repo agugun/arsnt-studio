@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Wire native simulation run QA/QC into ARSNT Studio (`StudyReader.read_sim_qc_data` in `backend.py`, async `ReadSim` loader and stored-view lifecycle in `sim_view.py`, `open_stored_sim` in `workbench.py`, and `launch_stored_sim` / `Inspect Run QA/QC` task-card actions in `app.py`) (#169)
+
 - Add native read-only simulation run QA/QC reader (`arsnt_studio/sim_data.py`) and Qt view (`arsnt_studio/sim_view.py`) for Core's declared `arsnt.sim_qc_dataset` v1 payload (`arsnt results qc-data <run_id> --json`), validating contract/JSON strictly and rendering scope-filtered summary vector plots, field overview, Flow log diagnostics, lazy output artifacts, and explicit `execution_vs_qc` / `scope_gaps` notices without touching `workbench.py` (#167)
 
 - Add native well trajectory X–Y plan view (with equal aspect and surface/TD markers), BHP/THP pressure-vs-date plot, and field-wide X–Y well-head & trajectory map to `NativeWellQCView` (`well_data.py`, `well_view.py`) without touching `workbench.py` (#164)

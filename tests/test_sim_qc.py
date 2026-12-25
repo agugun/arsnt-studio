@@ -274,3 +274,112 @@ def test_native_sim_qc_view_failed_run_and_unavailable_log_artifacts(qtbot):
     assert 'not_available' in view.log_table.topLevelItem(0).text(1)
     assert view.artifacts_table.topLevelItemCount() == 1
     assert view.artifacts_table.topLevelItem(0).text(1) == 'not_available'
+
+
+# --- Backend & Workbench wiring (M4.3 / #169) ---
+
+def _dummy_connection(tmp_path):
+    from arsnt_studio.backend import Connection
+    cfg = tmp_path / 'arsnt.toml'
+    cfg.write_text('dummy = true\n', encoding='utf-8')
+    return Connection(
+        config=cfg, database=tmp_path / 'study.db', file_store=tmp_path, working_dir=tmp_path,
+    )
+
+
+def test_read_sim_qc_data_validates_and_runs_cli(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from arsnt_studio.backend import Connection, StudyReader
+
+    conn = _dummy_connection(tmp_path)
+    reader = object.__new__(StudyReader)
+    reader.connection = conn
+    reader.contract = _valid_contract()
+    monkeypatch.setattr(reader, '_verified_cli', lambda: '/usr/bin/arsnt')
+    monkeypatch.setattr(Connection, 'load', classmethod(lambda cls, p: conn))
+
+    with pytest.raises(ValueError, match='positive integer'):
+        reader.read_sim_qc_data(0)
+    with pytest.raises(ValueError, match='positive integer'):
+        reader.read_sim_qc_data(True)  # type: ignore[arg-type]
+
+    ds = _done_dataset(7)
+    seen_cmd = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmd.extend(cmd)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(ds), stderr='')
+
+    monkeypatch.setattr('arsnt_studio.backend.subprocess.run', fake_run)
+    out = reader.read_sim_qc_data(7)
+    assert out == ds
+    assert seen_cmd == ['/usr/bin/arsnt', '--config', str(conn.config), 'results', 'qc-data', '7', '--json']
+
+
+def test_workbench_open_stored_sim_and_lifecycle(qtbot, monkeypatch, tmp_path):
+    from arsnt_studio.workbench import NativeQCWorkbench
+
+    wb = NativeQCWorkbench()
+    qtbot.addWidget(wb)
+    wb.set_active(True)
+    wb.set_study('SYNTH_STUDY')
+    wb.set_model_versions([
+        {'kind': 'fluid', 'model_name': 'PVT1', 'version': 1, 'status': 'draft', 'version_id': 10},
+    ])
+
+    conn = _dummy_connection(tmp_path)
+    loaded = []
+
+    def fake_load(c, rid):
+        loaded.append((c, rid))
+        wb.stored_sim.target = (c, rid)
+        wb.stored_sim.loading = False
+        wb.stored_sim.set_dataset(_done_dataset(rid))
+        wb.stored_sim.changed.emit()
+
+    monkeypatch.setattr(wb.stored_sim, 'load', fake_load)
+    wb.open_stored_sim(conn, 7)
+
+    assert loaded == [(conn, 7)]
+    assert wb._stored_visible
+    assert wb.session_stack.currentWidget() is wb.stored_sim
+    assert wb.decision_bar.isHidden()
+    assert 'Stored simulation QA/QC' in wb.context_label.text()
+
+    # Theme & zoom propagate; model selection change does not clobber stored_sim
+    wb.set_theme('dark')
+    wb.stored_sim.reset_zoom()
+    assert wb.select_model_version('fluid', 10)
+    assert wb._stored_visible
+    assert wb.session_stack.currentWidget() is wb.stored_sim
+
+    # Switching study leaves stored_sim cleanly
+    wb.set_study('OTHER_STUDY')
+    assert not wb._stored_visible
+    assert not wb.decision_bar.isHidden()
+
+
+def test_sim_view_finished_handles_stale_generation_and_errors(qtbot, monkeypatch, tmp_path):
+    from arsnt_studio.backend import Connection
+
+    view = NativeSimQCView()
+    qtbot.addWidget(view)
+    conn = _dummy_connection(tmp_path)
+    monkeypatch.setattr(Connection, 'load', classmethod(lambda cls, p: conn))
+
+    view.target = (conn, 7)
+    view.loading = True
+    gen = view._generation
+
+    view._finished(gen - 1, _done_dataset(7), '')
+    assert view.loading is True
+
+    view._finished(gen, None, 'Core refused')
+    assert view.loading is False
+    assert 'Core refused' in view.header_label.text()
+
+    view.loading = True
+    view._finished(gen, _done_dataset(7), '')
+    assert view.loading is False
+    assert 'Run #7 (SYNTH_DECK' in view.header_label.text()
+

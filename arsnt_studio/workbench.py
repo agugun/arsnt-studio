@@ -30,6 +30,7 @@ from .plot_canvas import NativePlotCanvas, TypedArrayError, decode_figure
 from .fluid_view import FluidStoredView
 from .rock_view import RockStoredView
 from .well_view import NativeWellQCView
+from .sim_view import NativeSimQCView
 from .backend import Connection
 from .review_client import ReviewClient, ReviewClientError
 from .theme import make_icon, status_colors
@@ -759,6 +760,9 @@ class NativeQCWorkbench(QWidget):
         self.stored_well = NativeWellQCView(self)
         self.stored_well.changed.connect(self._update_buttons)
         self.session_stack.addWidget(self.stored_well)
+        self.stored_sim = NativeSimQCView(self)
+        self.stored_sim.changed.connect(self._update_buttons)
+        self.session_stack.addWidget(self.stored_sim)
         root.addWidget(self.session_stack, 1)
         self.review_scroll.setWidget(content)
         outer.addWidget(self.review_scroll, 1)
@@ -774,6 +778,7 @@ class NativeQCWorkbench(QWidget):
         self.stored_fluid.set_theme(self._theme)
         self.stored_rock.set_theme(self._theme)
         self.stored_well.set_theme(self._theme)
+        self.stored_sim.set_theme(self._theme)
         if self._meta is not None:
             self._render_findings(self._meta.get('findings') or [])
 
@@ -791,6 +796,7 @@ class NativeQCWorkbench(QWidget):
             label = (
                 'Stored rock QA/QC' if active is self.stored_rock
                 else 'Stored well QA/QC' if active is self.stored_well
+                else 'Stored simulation QA/QC' if active is self.stored_sim
                 else 'Stored fluid QA/QC'
             )
             self.context_label.setText((f'Study {self._study} · ' if self._study else '') +
@@ -873,12 +879,13 @@ class NativeQCWorkbench(QWidget):
         row = self.selected_model_version()
         if self._stored_visible:
             view = self._active_stored()
-            target = view.target
-            kind = 'res' if view is self.stored_rock else 'well' if view is self.stored_well else 'fluid'
-            if row is None or row['kind'] != kind:
-                self._leave_stored_view()
-            elif target is not None and target[1] != row['version_id']:
-                view.invalidate('Selection changed. Load QA/QC for the selected revision.')
+            if view is not self.stored_sim:
+                target = view.target
+                kind = 'res' if view is self.stored_rock else 'well' if view is self.stored_well else 'fluid'
+                if row is None or row['kind'] != kind:
+                    self._leave_stored_view()
+                elif target is not None and target[1] != row['version_id']:
+                    view.invalidate('Selection changed. Load QA/QC for the selected revision.')
         self._update_buttons()
 
     def _emit_stored_fluid(self):
@@ -916,6 +923,11 @@ class NativeQCWorkbench(QWidget):
         if not self._active or row is None or row['kind'] != 'well' or row['version_id'] != version_id:
             return
         self._open_stored(self.stored_well, connection, version_id)
+
+    def open_stored_sim(self, connection: Connection, run_id: int):
+        if not self._active or type(run_id) is not int or run_id <= 0:
+            return
+        self._open_stored(self.stored_sim, connection, run_id)
 
     def _open_stored(self, view, connection, version_id):
         if self._stored_visible:

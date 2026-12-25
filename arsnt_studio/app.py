@@ -1754,6 +1754,8 @@ class Studio(QMainWindow):
                 actions.append(('Run Simulation (Flow)', 'workflow',
                                 lambda: self.run_workflow_action('run', 'run', 'Run OPM Flow simulation'), cli_idle))
             if rid is not None:
+                actions.append(('Inspect Run QA/QC', 'review',
+                                lambda r=rid: self.launch_stored_sim(r), cli_idle))
                 actions.append(('Open Run in ResInsight', 'grid',
                                 lambda r=rid: self.open_in_resinsight(run_id=r, label=f'run #{r}', from_board=True),
                                 viewer_idle))
@@ -1767,6 +1769,9 @@ class Studio(QMainWindow):
                                 lambda: self.run_workflow_action('view', 'report', 'Generate study report'), cli_idle))
             actions.append(('Open Artifacts', 'artifact', lambda: self.tabs.setCurrentWidget(self.artifact_page), active))
             if targets.get('run_id') is not None:
+                rid = targets['run_id']
+                actions.append(('Inspect Run QA/QC', 'review',
+                                lambda r=rid: self.launch_stored_sim(r), cli_idle))
                 actions.append(('Open Run in ResInsight', 'grid', self.open_study_run_in_resinsight, viewer_idle))
 
         elif task in ('match', 'forecast'):
@@ -2845,6 +2850,12 @@ class Studio(QMainWindow):
         if not self.board_fresh or self.reader is None or self.connection is None or self.process is not None:
             return
         self.workbench_page.open_stored_well(self.connection, version_id)
+
+    def launch_stored_sim(self, run_id: int):
+        if not self.board_fresh or self.reader is None or self.connection is None or self.process is not None:
+            return
+        self.tabs.setCurrentWidget(self.workbench_page)
+        self.workbench_page.open_stored_sim(self.connection, run_id)
 
     def launch_embedded_workbench(self, kind: str, version_id: int, label: str):
         if not self.board_fresh or self.reader is None or self.connection is None:
