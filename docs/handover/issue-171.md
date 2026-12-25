@@ -49,7 +49,7 @@ Environment: Linux container, Python 3.13.18, PySide6-Essentials 6.12.1, pytest 
 - **Live Core:** with the Core checkout at 6713b77 and its venv's site-packages on `PYTHONPATH`, and `JUPYTER_PATH`
   set to Core's venv `share/jupyter`, `-k live` over the geo test files gave 10 passed (M0D.1–M0D.10).
 - **Geo, workbench and canvas files:** 147 passed, 10 skipped.
-- **Regression,** file by file (`python -m pytest`, as CI runs it): FULL_COUNTS.
+- **Regression,** file by file (`python -m pytest`, as CI runs it), every file but `test_review_decision.py`: 649 passed, 18 skipped, 0 failed. That includes the new file's 8 passed and 1 `real_core` skip. `test_review_decision.py` (about 20 minutes) is left to CI; this slice doesn't touch the decision panel.
 
 ## Not verified
 
