@@ -31,6 +31,7 @@ from .fluid_view import FluidStoredView
 from .rock_view import RockStoredView
 from .well_view import NativeWellQCView
 from .sim_view import NativeSimQCView
+from .init_view import NativeInitQCView
 from .backend import Connection
 from .review_client import ReviewClient, ReviewClientError
 from .theme import make_icon, status_colors
@@ -767,6 +768,9 @@ class NativeQCWorkbench(QWidget):
         self.stored_sim = NativeSimQCView(self)
         self.stored_sim.changed.connect(self._update_buttons)
         self.session_stack.addWidget(self.stored_sim)
+        self.stored_init = NativeInitQCView(self)
+        self.stored_init.changed.connect(self._update_buttons)
+        self.session_stack.addWidget(self.stored_init)
         root.addWidget(self.session_stack, 1)
         self.review_scroll.setWidget(content)
         outer.addWidget(self.review_scroll, 1)
@@ -783,6 +787,7 @@ class NativeQCWorkbench(QWidget):
         self.stored_rock.set_theme(self._theme)
         self.stored_well.set_theme(self._theme)
         self.stored_sim.set_theme(self._theme)
+        self.stored_init.set_theme(self._theme)
         if self._meta is not None:
             self._render_findings(self._meta.get('findings') or [])
 
@@ -801,6 +806,7 @@ class NativeQCWorkbench(QWidget):
                 'Stored rock QA/QC' if active is self.stored_rock
                 else 'Stored well QA/QC' if active is self.stored_well
                 else 'Stored simulation QA/QC' if active is self.stored_sim
+                else 'Stored initialization & FIP QA/QC' if active is self.stored_init
                 else 'Stored fluid QA/QC'
             )
             self.context_label.setText((f'Study {self._study} · ' if self._study else '') +
@@ -883,7 +889,7 @@ class NativeQCWorkbench(QWidget):
         row = self.selected_model_version()
         if self._stored_visible:
             view = self._active_stored()
-            if view is not self.stored_sim:
+            if view not in (self.stored_sim, self.stored_init):
                 target = view.target
                 kind = 'res' if view is self.stored_rock else 'well' if view is self.stored_well else 'fluid'
                 if row is None or row['kind'] != kind:
@@ -932,6 +938,11 @@ class NativeQCWorkbench(QWidget):
         if not self._active or type(run_id) is not int or run_id <= 0:
             return
         self._open_stored(self.stored_sim, connection, run_id)
+
+    def open_stored_init(self, connection: Connection, deck_id: int):
+        if not self._active or type(deck_id) is not int or deck_id <= 0:
+            return
+        self._open_stored(self.stored_init, connection, deck_id)
 
     def _open_stored(self, view, connection, version_id):
         if self._stored_visible:

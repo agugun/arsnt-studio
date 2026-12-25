@@ -1738,6 +1738,8 @@ class Studio(QMainWindow):
                 actions.append(('Build Deck (Core)', 'workflow',
                                 lambda: self.run_workflow_action('deck', 'build', 'Build simulation deck'), cli_idle))
             if did is not None:
+                actions.append(('Inspect Init & FIP QA/QC', 'review',
+                                lambda d=did: self.launch_stored_init(d), cli_idle))
                 actions.append(('Initial State in ResInsight', 'grid',
                                 lambda d=did: self.open_in_resinsight(deck_id=d, label=f'initial state of deck #{d}',
                                                                        from_board=True),
@@ -2856,6 +2858,12 @@ class Studio(QMainWindow):
             return
         self.tabs.setCurrentWidget(self.workbench_page)
         self.workbench_page.open_stored_sim(self.connection, run_id)
+
+    def launch_stored_init(self, deck_id: int):
+        if not self.board_fresh or self.reader is None or self.connection is None or self.process is not None:
+            return
+        self.tabs.setCurrentWidget(self.workbench_page)
+        self.workbench_page.open_stored_init(self.connection, deck_id)
 
     def launch_embedded_workbench(self, kind: str, version_id: int, label: str):
         if not self.board_fresh or self.reader is None or self.connection is None:
