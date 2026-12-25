@@ -4,6 +4,8 @@
 
 - Add native read-only stored well QA/QC reader (`arsnt_studio/well_data.py`) and Qt view (`arsnt_studio/well_view.py`) for Core's declared `arsnt.well_qc_dataset` v1 payload (`arsnt well qc-data <version_id> --json`), validating contract/JSON strictly and rendering trajectory (TVD vs MD with MD completion overlays), per-well ISO-date rate events, field schedule, stored tables, and explicit unavailable QC / scope-gap notices without touching `workbench.py` (#158)
 
+- Add one geological cell filter across the statistics views with Core's numbers: choose layers, a zone and region IDs Core offers, kept while switching between the distributions, crossplot, volumes and grid quality views and greyed on views that take none; the statistics panel leads with Core's count of the active cells that pass, and comments, Core's echo and other revisions restore the filter, naming what a revision lacks (#157)
+
 - Support proportional ISO 8601 date/datetime axes in the native plot canvas (automatic detection and `type: "date"` axes, nice calendar date ticks, ISO date `range`/`tickvals`/`shapes`/`annotations`, ISO date hover formatting, and ISO date strings in click payloads), preparing for well history, cumulative and schedule views (#155)
 
 - Draw filled `rect` shapes (`fillcolor` with alpha, explicit `opacity`, `line` outline with `width: 0` meaning no outline, data/paper/domain references, and Plotly `layer` ordering above traces by default or `"below"` underneath) and `layout.annotations` (data/paper/domain references, `xanchor`/`yanchor`, `font` colour/size, `showarrow` plain text or leader line, clipped to the plot area) in the native plot canvas (#152)

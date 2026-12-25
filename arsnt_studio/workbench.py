@@ -20,7 +20,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
+    QHeaderView, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
     QFrame, QScrollArea, QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -342,6 +342,7 @@ class NativeQCWorkbench(QWidget):
         self._comments: list[dict] = []
         self._arg_widgets: dict[str, QWidget] = {}
         self._building_controls = False
+        self._building_filter = False                 # #157: setting the cell filter's controls
         # the last view drawn, {kind, model_name, spec}: offered again on another revision of the same model (M0D.1)
         self._carry: dict | None = None
         self._finding: dict | None = None            # the selected QC finding and what Core says it is about (M0D.3)
@@ -470,6 +471,7 @@ class NativeQCWorkbench(QWidget):
         ctrl_bar.addLayout(self.dynamic_controls)
         ctrl_bar.addStretch()
         left_layout.addLayout(ctrl_bar)
+        left_layout.addWidget(self._make_filter_group())            # #157: Core's cell filter, across views
         # what the axes are (Core's areal grid or grid indices), a selection notice, and the pinned Core cell with
         # its sections (M0D.1)
         self.basis_label = QLabel('')
@@ -975,6 +977,7 @@ class NativeQCWorkbench(QWidget):
         self._pinned = None
         self._comments = []
         self._clear_dynamic_controls()
+        self._rebuild_filter_controls({})
         self.view_combo.blockSignals(True)
         self.view_combo.clear()
         self.view_combo.blockSignals(False)
@@ -1065,6 +1068,8 @@ class NativeQCWorkbench(QWidget):
         prev_view = self.view_combo.currentText()
         prev_spec = self._build_spec() if prev_view else None        # the controls the engineer set
         prev_ranges = self.canvas.view_ranges()
+        prev_filter = self._filter_spec()                              # #157: the filter the engineer set
+        self._rebuild_filter_controls(meta)
         carried = False
         if prev_spec is None and self._carry and (self._carry['kind'], self._carry['model_name']) == (kind, mname):
             prev_view, prev_spec, carried = self._carry['spec']['fig'], dict(self._carry['spec']), True
@@ -1086,6 +1091,12 @@ class NativeQCWorkbench(QWidget):
             if same_view:
                 prev_spec = self._checked_selection(prev_spec, meta, carried)
                 self._restore_controls(prev_spec)
+            if not (same_view and prev_spec.get('fig') in self._filter_views()):
+                kept, notes = self._checked_filter(prev_filter, meta, 'this revision')   # #157: on a view without one
+                self._set_filter(kept)
+                if notes:                                  # after the view's own notice, which it would clear
+                    note = 'Previous cell filter not kept: ' + '; '.join(notes) + '.'
+                    self._notice(' '.join(t for t in (self.selection_notice.text(), note) if t))
             self._fetch_and_render_view()
             if same_view and not carried and self._build_spec() == prev_spec:
                 self.canvas.restore_ranges(prev_ranges)                 # the zoom and pan, kept (#32)
@@ -1141,6 +1152,8 @@ class NativeQCWorkbench(QWidget):
             elif isinstance(widget, QCheckBox):
                 widget.setChecked(bool(value))
         self._building_controls = False
+        if spec.get('fig') in self._filter_views():      # #157: the view's own filter, or none
+            self._set_filter(spec.get('filter') or {})
 
     def _render_spec_tree(self, meta: dict):
         self.spec_tree.clear()
@@ -1268,6 +1281,7 @@ class NativeQCWorkbench(QWidget):
                     self.dynamic_controls.addWidget(b_box)
                     self._arg_widgets['base_version_id'] = b_box
         self._building_controls = False
+        self._sync_filter_state()
 
     def _build_spec(self) -> dict:
         spec: dict = {'fig': self.view_combo.currentText(), 'version_id': self._version_id}
@@ -1294,6 +1308,8 @@ class NativeQCWorkbench(QWidget):
             spec.pop('color_by')
         if spec.get('fig') == 'volumes' and not spec.get('base_version_id'):   # "None": no comparison
             spec.pop('base_version_id', None)
+        if spec['fig'] in self._filter_views() and self._filter_spec():     # #157: only where Core takes one
+            spec['filter'] = self._filter_spec()
         return spec
 
     # ------------------------------------------------------------ geo distributions (M0D.4, #141)
@@ -1587,7 +1603,232 @@ class NativeQCWorkbench(QWidget):
     NOT_GIVEN = 'not given by Core'
 
     def _render_stats(self, fig: str, stats):
-        """Core's statistics for this view, row by row; a key Core didn't send says so, never a number of Studio's."""
+        """Core's statistics for this view, row by row; a key Core didn't send says so, never a number of Studio's.
+        With a cell filter, Core's own line on what it left comes first (#157)."""
+        self._render_stats_body(fig, stats)
+        f = stats.get('filter') if isinstance(stats, dict) else None
+        if not isinstance(f, dict) or not self.stats_table.isVisibleTo(self):
+            return
+        rows = [f"Cell filter: {f.get('text') or self.NOT_GIVEN}"]
+        if f.get('not_filtered'):
+            rows.append(f"Not filtered: {f['not_filtered']}")
+        for n, text in enumerate(rows):
+            item = QTreeWidgetItem([text])
+            self.stats_table.insertTopLevelItem(n, item)
+            item.setFirstColumnSpanned(True)
+            if f.get('empty'):                            # no active cell passes: said, not hidden
+                font = item.font(0)
+                font.setBold(True)
+                item.setFont(0, font)
+
+    # ------------------------------------------------------------ the cell filter (M0D.8, #157)
+    def _make_filter_group(self) -> QGroupBox:
+        """One cell filter for the statistics views Core lists in meta.filter (D1): layers, zone, region IDs."""
+        g = QGroupBox('Cell filter')
+        g.setAccessibleName('Cell filter')
+        row = QHBoxLayout(g)
+        row.setContentsMargins(8, 2, 8, 2)
+        row.setSpacing(6)
+        self.filter_layers_chk = QCheckBox('Layers')
+        self.filter_layers_chk.setToolTip('Only the layers from first to last (1-based, inclusive)')
+        self.filter_first = QSpinBox()
+        self.filter_last = QSpinBox()
+        self.filter_zone_label = QLabel('Zone:')
+        self.filter_zone = QComboBox()
+        self.filter_region_label = QLabel('Region:')
+        self.filter_region_kw = QComboBox()
+        self.filter_region_ids = QListWidget()
+        self.filter_region_ids.setFlow(QListView.LeftToRight)
+        self.filter_region_ids.setWrapping(False)
+        self.filter_region_ids.setMaximumHeight(30)
+        self.filter_region_ids.setMinimumWidth(120)
+        self.filter_region_ids.setToolTip("The IDs to keep: Core's IDs for this region keyword")
+        self.filter_clear_btn = QPushButton('Clear filter')
+        self.filter_note = QLabel('')
+        self.filter_note.setObjectName('sectionHint')
+        for w in (self.filter_layers_chk, self.filter_first, QLabel('to'), self.filter_last, self.filter_zone_label,
+                  self.filter_zone, self.filter_region_label, self.filter_region_kw, self.filter_region_ids,
+                  self.filter_clear_btn, self.filter_note):
+            row.addWidget(w)
+        row.addStretch()
+        self.filter_layers_chk.stateChanged.connect(self._on_filter_changed)
+        self.filter_first.valueChanged.connect(self._on_filter_first_changed)
+        self.filter_last.valueChanged.connect(self._on_filter_changed)
+        self.filter_zone.currentIndexChanged.connect(self._on_filter_changed)
+        self.filter_region_kw.currentIndexChanged.connect(self._on_filter_region_changed)
+        self.filter_region_ids.itemChanged.connect(self._on_filter_changed)
+        self.filter_clear_btn.clicked.connect(self.clear_filter)
+        self.filter_group = g
+        g.setVisible(False)
+        return g
+
+    def _filter_meta(self, meta: dict | None = None) -> dict | None:
+        f = ((self._meta if meta is None else meta) or {}).get('filter')
+        return f if isinstance(f, dict) else None
+
+    def _filter_views(self) -> list[str]:
+        return [str(v) for v in (self._filter_meta() or {}).get('views') or []]
+
+    def _rebuild_filter_controls(self, meta: dict):
+        """The filter's choices from this Core's meta.filter (D2), nothing set; hidden without one (an older Core)."""
+        fm = self._filter_meta(meta)
+        self._building_filter = True
+        nz = max(1, int((fm or {}).get('layers') or 1))
+        self.filter_layers_chk.setChecked(False)
+        for spin in (self.filter_first, self.filter_last):
+            spin.setRange(1, nz)
+            spin.setToolTip(f'1-based, 1..{nz}')
+        self.filter_first.setValue(1)
+        self.filter_last.setValue(nz)
+        zones = [str(z) for z in (fm or {}).get('zones') or []]
+        self.filter_zone.clear()
+        self.filter_zone.addItem('any', None)
+        for z in zones:
+            self.filter_zone.addItem(z, z)
+        regions = (fm or {}).get('region_ids') if isinstance((fm or {}).get('region_ids'), dict) else {}
+        self.filter_region_kw.clear()
+        self.filter_region_kw.addItem('any', None)
+        for kw in regions:
+            self.filter_region_kw.addItem(str(kw), str(kw))
+        self.filter_region_ids.clear()
+        for w in (self.filter_zone_label, self.filter_zone):
+            w.setVisible(bool(zones))
+        for w in (self.filter_region_label, self.filter_region_kw, self.filter_region_ids):
+            w.setVisible(bool(regions))
+        self._building_filter = False
+        self.filter_group.setVisible(bool(fm and fm.get('views')))
+        self._sync_filter_state()
+
+    def _fill_region_ids(self, kw: str | None, checked=()):
+        regions = (self._filter_meta() or {}).get('region_ids') or {}
+        self.filter_region_ids.clear()
+        for v in (regions.get(kw) or []) if kw else []:
+            it = QListWidgetItem(f'{v:g}' if isinstance(v, float) else str(v))
+            it.setData(Qt.UserRole, v)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if v in checked else Qt.Unchecked)
+            self.filter_region_ids.addItem(it)
+
+    def _checked_ids(self) -> list:
+        return [self.filter_region_ids.item(n).data(Qt.UserRole) for n in range(self.filter_region_ids.count())
+                if self.filter_region_ids.item(n).checkState() == Qt.Checked]
+
+    def _filter_spec(self) -> dict:
+        """The filter as Core takes it: only the fields set; {} for none. Nothing is filtered on Studio's side."""
+        if not hasattr(self, 'filter_group') or self.filter_group.isHidden():   # no filter from this Core
+            return {}
+        f: dict = {}
+        if self.filter_layers_chk.isChecked():
+            f['layers'] = [self.filter_first.value(), self.filter_last.value()]
+        if self.filter_zone.currentData() is not None:
+            f['zone'] = self.filter_zone.currentData()
+        ids = self._checked_ids()
+        if self.filter_region_kw.currentData() is not None and ids:
+            f['region'] = {'kw': self.filter_region_kw.currentData(), 'ids': ids}
+        return f
+
+    def _set_filter(self, f: dict):
+        """Set the controls to a (checked) filter: a comment's, Core's echo, or the one carried to a revision."""
+        f = f or {}
+        self._building_filter = True
+        ly = f.get('layers')
+        self.filter_layers_chk.setChecked(bool(ly))
+        if ly:
+            self.filter_first.setValue(int(ly[0]))
+            self.filter_last.setMinimum(int(ly[0]))
+            self.filter_last.setValue(int(ly[1]))
+        else:
+            self.filter_first.setValue(1)
+            self.filter_last.setMinimum(1)
+            self.filter_last.setValue(self.filter_last.maximum())
+        z = self.filter_zone.findData(f.get('zone')) if f.get('zone') is not None else 0
+        self.filter_zone.setCurrentIndex(max(0, z))
+        r = f.get('region') or {}
+        k = self.filter_region_kw.findData(r.get('kw')) if r.get('kw') else 0
+        self.filter_region_kw.setCurrentIndex(max(0, k))
+        self._fill_region_ids(r.get('kw') if k > 0 else None, r.get('ids') or [])
+        self._building_filter = False
+        self._sync_filter_state()
+
+    def clear_filter(self):
+        self._set_filter({})
+        self._on_filter_changed()
+
+    def _checked_filter(self, f: dict, meta: dict, where: str) -> tuple[dict, list[str]]:
+        """The filter as this revision's Core can take it, field by field: what it lacks is named and dropped."""
+        if not f:
+            return {}, []
+        fm = self._filter_meta(meta)
+        if fm is None:
+            return {}, [f'the cell filter is not available in {where} (this Core predates agugun/arsnt#514)']
+        out, notes = {}, []
+        nz = int(fm.get('layers') or 0)
+        ly = f.get('layers')
+        if ly:
+            if 1 <= int(ly[0]) <= int(ly[1]) <= nz:
+                out['layers'] = [int(ly[0]), int(ly[1])]
+            else:
+                notes.append(f'filter layers {ly[0]}-{ly[1]} are outside {where} (1..{nz})')
+        if f.get('zone') is not None:
+            if f['zone'] in [str(z) for z in fm.get('zones') or []]:
+                out['zone'] = f['zone']
+            else:
+                notes.append(f"filter zone {f['zone']} is not in {where}")
+        r = f.get('region') or {}
+        if r.get('kw'):
+            have = (fm.get('region_ids') or {}).get(r['kw'])
+            if have is None:
+                notes.append(f"filter region keyword {r['kw']} is not in {where}")
+            else:
+                ids = [v for v in r.get('ids') or [] if v in have]
+                gone = [v for v in r.get('ids') or [] if v not in have]
+                if gone:
+                    notes.append(f"{r['kw']} ID(s) {', '.join(str(v) for v in gone)} are not in {where}")
+                if ids:
+                    out['region'] = {'kw': r['kw'], 'ids': ids}
+        return out, notes
+
+    def _sync_filter_state(self):
+        """Greyed where the view takes no filter (D1); the layer spins only with Layers checked."""
+        if not hasattr(self, 'filter_group'):
+            return
+        takes = self.view_combo.currentText() in self._filter_views()
+        for w in (self.filter_layers_chk, self.filter_zone, self.filter_region_kw, self.filter_region_ids,
+                  self.filter_clear_btn):
+            w.setEnabled(takes)
+        for spin in (self.filter_first, self.filter_last):
+            spin.setEnabled(takes and self.filter_layers_chk.isChecked())
+        if not takes:
+            note = "The filter doesn't apply to this view"
+        elif self.filter_region_kw.currentData() is not None and not self._checked_ids():
+            note = 'No region ID chosen: the region is not applied'
+        else:
+            note = ''
+        self.filter_note.setText(note)
+
+    def _on_filter_first_changed(self):
+        if not self._building_filter:
+            self.filter_last.setMinimum(self.filter_first.value())    # first never below last: Core refuses it
+        self._on_filter_changed()
+
+    def _on_filter_region_changed(self):
+        if self._building_filter:
+            return
+        self._building_filter = True
+        self._fill_region_ids(self.filter_region_kw.currentData())
+        self._building_filter = False
+        self._on_filter_changed()
+
+    def _on_filter_changed(self, *_):
+        if self._building_filter:
+            return
+        self._sync_filter_state()
+        if self._building_controls or self._client is None:
+            return
+        if self.view_combo.currentText() in self._filter_views():
+            self._fetch_and_render_view()
+
+    def _render_stats_body(self, fig: str, stats):
         self.stats_table.clear()
         if fig not in ('distributions', 'poroperm', 'volumes', 'grid_quality', 'profile'):
             self.stats_table.setVisible(False)
@@ -1759,6 +2000,13 @@ class NativeQCWorkbench(QWidget):
         if spec.get('fig') == 'volumes' and spec.get('base_version_id') and spec['base_version_id'] not in \
                 [v.get('version_id') for v in meta.get('versions') or []]:
             notes.append(f"version id {spec.pop('base_version_id')} is not a version of this model")
+        if spec.get('filter'):                             # #157: field by field, never clamped
+            kept, fnotes = self._checked_filter(spec['filter'], meta, where)
+            notes += fnotes
+            if kept:
+                spec['filter'] = kept
+            else:
+                spec.pop('filter')
         self._notice(f'{lead}: ' + '; '.join(notes) + '. Showing the default instead.' if notes else '')
         return spec
 
