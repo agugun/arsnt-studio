@@ -1,0 +1,228 @@
+"""Tests for native stored initialization & FIP QA/QC reader and view (#173)."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from arsnt_studio import init_data as idata
+from arsnt_studio.init_view import NativeInitQCView
+
+
+def _valid_contract() -> dict:
+    return {
+        'commands': {
+            'deck qc-data': {
+                'args': '<deck_id> --json',
+                'dataset_schema': {'name': 'arsnt.init_qc_dataset', 'version': 1},
+                'json': sorted(idata.REQUIRED_FIELDS),
+            },
+        },
+    }
+
+
+def _accepted_dataset(deck_id: int = 5) -> dict:
+    return {
+        'schema': {'name': 'arsnt.init_qc_dataset', 'version': 1},
+        'deck': {
+            'id': deck_id,
+            'name': 'SYNTH_DECK',
+            'requirement_text': 'Base case',
+            'status': 'validated',
+            'origin': 'built',
+            'deck_file_id': 10,
+            'created_at': '2025-01-01T00:00:00',
+        },
+        'components': [
+            {'kind': 'fluid', 'version_id': 1, 'model_name': 'F1', 'version': 1, 'status': 'approved', 'unit_system': 'METRIC'},
+            {'kind': 'geo', 'version_id': 2, 'model_name': 'G1', 'version': 1, 'status': 'approved', 'unit_system': 'METRIC'},
+            {'kind': 'well', 'version_id': 3, 'model_name': 'W1', 'version': 1, 'status': 'approved', 'unit_system': 'METRIC'},
+            {'kind': 'res', 'version_id': 4, 'model_name': 'R1', 'version': 1, 'status': 'approved', 'unit_system': 'METRIC'},
+        ],
+        'stored_source_fingerprint': 'sha256:fedcba9876543210fedcba9876543210fedcba9876543210',
+        'init_view': {
+            'status': 'available',
+            'reason': None,
+            'view_sha256': 'aaa111',
+            'in_place': {'FOIP': 1250000.0, 'FGIP': 45000000.0, 'FWIP': 900000.0, 'FPR': 250.5},
+            'units': {'FOIP': 'SM3', 'FGIP': 'SM3', 'FWIP': 'SM3', 'FPR': 'BARSA'},
+            'regions': [
+                {'region': '1', 'ROIP': 750000.0, 'RWIP': 500000.0},
+                {'region': '2', 'ROIP': 500000.0, 'RWIP': 400000.0},
+            ],
+            'pressure': [240.0, 265.0],
+            'hydrocarbon_pv_fraction': 0.62,
+            'checks': [
+                {'check': 'owc_water_below', 'status': 'pass', 'detail': 'OK'},
+                {'check': 'goc_gas_above', 'status': 'warn', 'detail': 'Transition zone'},
+            ],
+            'made_from': {'deck_file_id': 10, 'deck_sha256': 'abc'},
+        },
+        'init_review': {
+            'state': 'accepted_current',
+            'review_count': 1,
+            'latest': {
+                'id': 1, 'decision': 'accepted', 'reviewer': 'lead_eng',
+                'comment': 'FIP verified', 'init_view_sha256': 'aaa111', 'decided_at': '2025-01-02T00:00:00',
+            },
+        },
+        'counts': {
+            'components': 4, 'approved_components': 4, 'regions': 2,
+            'checks': 2, 'warn_checks': 1, 'fail_checks': 0, 'reviews': 1,
+        },
+        'scope_gaps': ['independent_fip_reconciliation_not_evaluated'],
+        'acceptance_gate': {
+            'deck_status': 'validated',
+            'review_state': 'accepted_current',
+            'view_sha256': 'aaa111',
+            'accepted_sha256': 'aaa111',
+            'unit_systems': ['METRIC'],
+            'all_components_approved': True,
+            'human_acceptance_required': True,
+        },
+    }
+
+
+def _stale_missing_dataset(deck_id: int = 6) -> dict:
+    ds = _accepted_dataset(deck_id=deck_id)
+    ds['init_view'] = {
+        'status': 'not_available',
+        'reason': 'init_view.json not found',
+        'view_sha256': None,
+        'in_place': {},
+        'units': {},
+        'regions': [],
+        'pressure': None,
+        'hydrocarbon_pv_fraction': None,
+        'checks': [],
+        'made_from': None,
+    }
+    ds['init_review']['state'] = 'stale_acceptance'
+    ds['acceptance_gate']['review_state'] = 'stale_acceptance'
+    ds['acceptance_gate']['view_sha256'] = None
+    ds['counts']['regions'] = 0
+    ds['counts']['checks'] = 0
+    ds['counts']['warn_checks'] = 0
+    ds['scope_gaps'] = ['init_view_unavailable', 'stale_init_acceptance']
+    return ds
+
+
+# --- Contract declaration validation ---
+
+def test_check_declaration_accepts_valid_v1():
+    idata.check_declaration(_valid_contract())
+
+
+def test_check_declaration_rejects_missing_command():
+    with pytest.raises(ValueError, match='does not declare stored initialization QA/QC'):
+        idata.check_declaration({'commands': {}})
+
+
+@pytest.mark.parametrize('mutator', [
+    lambda c: c['commands']['deck qc-data'].update(dataset_schema={'name': 'arsnt.init_qc_dataset', 'version': 2}),
+    lambda c: c['commands']['deck qc-data'].update(dataset_schema={'name': 'arsnt.init_qc_dataset', 'version': True}),
+    lambda c: c['commands']['deck qc-data'].update(args='--json'),
+    lambda c: c['commands']['deck qc-data'].update(json=['schema', 'deck']),
+])
+def test_check_declaration_rejects_bad_schema_or_fields(mutator):
+    contract = _valid_contract()
+    mutator(contract)
+    with pytest.raises(ValueError, match='command declaration'):
+        idata.check_declaration(contract)
+
+
+# --- Dataset parsing & strict validation ---
+
+def test_parse_dataset_accepts_current_and_stale():
+    ds = _accepted_dataset(5)
+    assert idata.parse_dataset(json.dumps(ds), 0, 5) == ds
+
+    stale = _stale_missing_dataset(6)
+    assert idata.parse_dataset(json.dumps(stale), 0, 6) == stale
+
+
+def test_parse_dataset_rejects_nonzero_exit():
+    with pytest.raises(ValueError, match='Core refused initialization QA/QC \\(exit 1\\): deck not found'):
+        idata.parse_dataset('', 1, 5, stderr='deck not found\n')
+
+
+@pytest.mark.parametrize('bad_json', [
+    '{"schema": NaN}',
+    '{"schema": Infinity}',
+    '{"schema": -Infinity}',
+    'not-json',
+])
+def test_parse_dataset_rejects_malformed_or_nonfinite_json(bad_json):
+    with pytest.raises(ValueError, match='malformed JSON'):
+        idata.parse_dataset(bad_json, 0, 5)
+
+
+def test_parse_dataset_rejects_deck_id_mismatch():
+    ds = _accepted_dataset(5)
+    with pytest.raises(ValueError, match='deck id mismatch'):
+        idata.parse_dataset(json.dumps(ds), 0, 99)
+
+
+# --- Figure builders ---
+
+def test_fip_and_region_figures():
+    ds = _accepted_dataset(5)
+    fip_fig = idata.fip_bar_figure(ds)
+    assert fip_fig is not None
+    assert fip_fig['data'][0]['type'] == 'bar'
+    assert fip_fig['data'][0]['y'] == [1250000.0, 45000000.0, 900000.0]
+
+    reg_fig = idata.region_fip_figure(ds)
+    assert reg_fig is not None
+    assert reg_fig['layout']['barmode'] == 'group'
+    assert [t['name'] for t in reg_fig['data']] == ['Oil (ROIP)', 'Water (RWIP)']
+    assert reg_fig['data'][0]['y'] == [750000.0, 500000.0]
+
+    stale = _stale_missing_dataset(6)
+    assert idata.fip_bar_figure(stale) is None
+    assert idata.region_fip_figure(stale) is None
+
+
+# --- Native Qt view ---
+
+def test_native_init_qc_view_accepted_current_and_clear(qtbot):
+    view = NativeInitQCView()
+    qtbot.addWidget(view)
+    view.resize(900, 700)
+    view.show()
+
+    view.set_dataset(_accepted_dataset(5))
+    assert 'Deck #5 (SYNTH_DECK' in view.header_label.text()
+    assert 'components approved: 4/4' in view.header_label.text()
+    assert 'review state: accepted_current' in view.header_label.text()
+    assert 'FOIP: 1.25e+06 SM3' in view.summary_label.text()
+    assert 'STALE ACCEPTANCE' not in view.notice_label.text()
+
+    assert view.components_table.topLevelItemCount() == 4
+    assert view.fip_table.topLevelItemCount() == 8  # 4 field + 4 regional
+    assert view.checks_table.topLevelItemCount() == 2
+    assert view.gate_table.topLevelItemCount() == 11
+    assert view.fip_canvas._figure is not None
+    assert view.region_canvas._figure is not None
+
+    view.set_theme('dark')
+    view.reset_zoom()
+    view.clear('Cleared for test')
+    assert view.header_label.text() == 'Cleared for test'
+    assert view.components_table.topLevelItemCount() == 0
+    assert view.fip_canvas._figure is None
+    assert view.region_canvas._figure is None
+
+
+def test_native_init_qc_view_stale_acceptance_and_missing_init_view(qtbot):
+    view = NativeInitQCView()
+    qtbot.addWidget(view)
+    view.set_dataset(_stale_missing_dataset(6))
+
+    assert 'review state: stale_acceptance' in view.header_label.text()
+    assert 'STALE ACCEPTANCE' in view.notice_label.text()
+    assert 'init_view_unavailable' in view.notice_label.text()
+    assert view.fip_canvas._figure is None
+    assert view.region_canvas._figure is None
+    assert view.checks_table.topLevelItemCount() == 1
+    assert view.checks_table.topLevelItem(0).text(1) == 'not_available'
