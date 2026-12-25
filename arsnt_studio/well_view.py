@@ -89,14 +89,24 @@ class NativeWellQCView(QWidget):
         splitter = QSplitter(Qt.Vertical)
         root.addWidget(splitter, 1)
 
-        # Upper: Plot tabs (Trajectory, Events, Schedule)
+        # Upper: Plot tabs (Trajectory, Plan, Events, Pressures, Schedule, Field Map)
         self.plot_tabs = QTabWidget()
         self.trajectory_canvas = NativePlotCanvas()
+        self.plan_canvas = NativePlotCanvas()
         self.events_canvas = NativePlotCanvas()
+        self.pressure_canvas = NativePlotCanvas()
         self.schedule_canvas = NativePlotCanvas()
+        self.field_map_canvas = NativePlotCanvas()
+        self._all_canvases = (
+            self.trajectory_canvas, self.plan_canvas, self.events_canvas,
+            self.pressure_canvas, self.schedule_canvas, self.field_map_canvas,
+        )
         self.plot_tabs.addTab(self.trajectory_canvas, 'Trajectory (TVD vs MD)')
+        self.plot_tabs.addTab(self.plan_canvas, 'Trajectory Plan (X–Y)')
         self.plot_tabs.addTab(self.events_canvas, 'Well Events')
+        self.plot_tabs.addTab(self.pressure_canvas, 'Pressures (BHP / THP)')
         self.plot_tabs.addTab(self.schedule_canvas, 'Field Schedule')
+        self.plot_tabs.addTab(self.field_map_canvas, 'Field Map (X–Y)')
         splitter.addWidget(self.plot_tabs)
 
         # Lower: Stored source tables & QC findings
@@ -126,7 +136,7 @@ class NativeWellQCView(QWidget):
         splitter.addWidget(self.table_tabs)
 
     def set_theme(self, theme: str) -> None:
-        for canvas in (self.trajectory_canvas, self.events_canvas, self.schedule_canvas):
+        for canvas in self._all_canvases:
             canvas.set_theme(theme)
 
     def reset_zoom(self) -> None:
@@ -182,7 +192,7 @@ class NativeWellQCView(QWidget):
         self.well_combo.blockSignals(True)
         self.well_combo.clear()
         self.well_combo.blockSignals(False)
-        for canvas in (self.trajectory_canvas, self.events_canvas, self.schedule_canvas):
+        for canvas in self._all_canvases:
             canvas.clear(message)
         for tbl in (
             self.wells_table, self.completions_table, self.events_table,
@@ -232,6 +242,12 @@ class NativeWellQCView(QWidget):
         else:
             self.schedule_canvas.clear('No stored well events for schedule plot.')
 
+        fmap = wd.field_map_figure(dataset)
+        if fmap is not None:
+            self.field_map_canvas.set_figure(fmap)
+        else:
+            self.field_map_canvas.clear('No stored X–Y well coordinates for field map.')
+
         names = wd.well_names(dataset)
         self.well_combo.blockSignals(True)
         self.well_combo.clear()
@@ -241,7 +257,9 @@ class NativeWellQCView(QWidget):
             self._update_well_plots(names[0])
         else:
             self.trajectory_canvas.clear('No wells stored in this revision.')
+            self.plan_canvas.clear('No wells stored in this revision.')
             self.events_canvas.clear('No wells stored in this revision.')
+            self.pressure_canvas.clear('No wells stored in this revision.')
 
     def _populate_tables(self, dataset: dict) -> None:
         tables = dataset['tables']
@@ -323,8 +341,20 @@ class NativeWellQCView(QWidget):
         else:
             self.trajectory_canvas.clear(f'No stored trajectory stations for {well_name} (IJK-only well).')
 
+        plan = wd.trajectory_plan_figure(self._dataset, well_name)
+        if plan is not None:
+            self.plan_canvas.set_figure(plan)
+        else:
+            self.plan_canvas.clear(f'No stored X–Y coordinates for {well_name}.')
+
         ev = wd.events_figure(self._dataset, well_name)
         if ev is not None:
             self.events_canvas.set_figure(ev)
         else:
             self.events_canvas.clear(f'No stored rate events for {well_name}.')
+
+        pres = wd.pressure_figure(self._dataset, well_name)
+        if pres is not None:
+            self.pressure_canvas.set_figure(pres)
+        else:
+            self.pressure_canvas.clear(f'No stored BHP / THP pressures for {well_name}.')
