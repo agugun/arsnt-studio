@@ -263,3 +263,26 @@ link. Malformed optional evidence is refused by region, not treated as a
 failed stored snapshot. This is not a fitting or regeneration check and
 does not prove laboratory measurements, deck use or engineering acceptance.
 Refresh the selected snapshot to obtain updated spec-origin evidence.
+
+## Native stored well, simulation run, and initialization QA/QC (#158, #163, #164, #167, #169, #173, #175, #177, #181, #183)
+
+Under the existing Core contract revision 1 and database schemas 25/26, Studio
+supports three additional read-only declared v1 dataset commands. Each command
+is optional for existing review workflows: if an older Core omits a command,
+only that read-only view reports a clear recovery message while all other views
+remain available.
+
+| Command | Dataset schema | First Core merge | Studio view & wiring |
+| --- | --- | --- | --- |
+| `well qc-data <version_id> --json` | `arsnt.well_qc_dataset` v1 | `agugun/arsnt#513` (`8aa7898`) | `NativeWellQCView` (`well_data.py`, `well_view.py`, `Load well QA/QC` in workbench) |
+| `results qc-data <run_id> --json` | `arsnt.sim_qc_dataset` v1 | `agugun/arsnt#519` (`738bd86`) | `NativeSimQCView` (`sim_data.py`, `sim_view.py`, `Inspect Run QA/QC` on `run`/`view` cards, overlays + CSV export) |
+| `deck qc-data <deck_id> --json` | `arsnt.init_qc_dataset` v1 | `agugun/arsnt#523` (`3b23a04`) | `NativeInitQCView` (`init_data.py`, `init_view.py`, `Inspect Init & FIP QA/QC` on `deck` cards, FIP + components CSV export) |
+
+All five v1 dataset readers (`fluid_data`, `rock_data`, `well_data`, `sim_data`,
+`init_data`) and their `StudyReader.read_*_qc_data` entry points are verified
+together in `tests/test_cross_repo_contract.py` for canonical v1 acceptance,
+additive-field forward compatibility, graceful older-Core degradation, strict
+schema-version checks, and positive-integer ID validation prior to subprocess
+execution. None of these read-only views mutate the database, run Flow, or
+bypass human engineering approval gates.
+
