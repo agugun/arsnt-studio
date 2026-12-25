@@ -45,7 +45,9 @@ Other files:
   (`real_core`).
 - **Live Core:** `-k live` over the geo test files, with Core 6b00984 on `PYTHONPATH`, gave 11 passed (M0D.1–M0D.11).
 - **Geo, workbench and canvas files:** 152 passed, 11 skipped.
-- **Regression,** file by file (`python -m pytest`): FULL_COUNTS.
+- **Regression,** file by file (`python -m pytest`), every file but `test_review_decision.py`: 672 passed, 19 skipped,
+  0 failed, including the new file. `test_review_decision.py` (about 20 minutes) is left to CI; this slice doesn't
+  touch the decision panel.
 
 ## Observed in Core's answers
 
