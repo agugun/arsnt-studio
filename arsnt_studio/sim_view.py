@@ -1,9 +1,12 @@
 """Native read-only Simulation Run QA/QC view for Core's declared sim dataset v1 (#167)."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QHeaderView, QLabel, QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
+    QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .backend import Connection, StudyReader
@@ -59,6 +62,7 @@ class NativeSimQCView(QWidget):
         self.target: tuple[Connection, int] | None = None
         self.loading = False
         self._dataset: dict | None = None
+        self._overlay_vectors: list[str] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
@@ -76,7 +80,7 @@ class NativeSimQCView(QWidget):
         self.notice_label.setWordWrap(True)
         root.addWidget(self.notice_label)
 
-        # Scope & vector selector bar
+        # Scope, vector, overlay & CSV selector bar
         ctrl = QHBoxLayout()
         ctrl.addWidget(QLabel('Scope:'))
         self.scope_combo = QComboBox()
@@ -88,7 +92,28 @@ class NativeSimQCView(QWidget):
         self.vector_combo = QComboBox()
         self.vector_combo.currentTextChanged.connect(self._on_vector_changed)
         ctrl.addWidget(self.vector_combo, 1)
+
+        self.overlay_btn = QPushButton('+ Overlay')
+        self.overlay_btn.setToolTip('Pin the selected vector as an overlay curve for side-by-side comparison')
+        self.overlay_btn.clicked.connect(lambda: self.add_overlay())
+        self.overlay_btn.setEnabled(False)
+        ctrl.addWidget(self.overlay_btn)
+
+        self.clear_overlays_btn = QPushButton('Clear overlays')
+        self.clear_overlays_btn.clicked.connect(self.clear_overlays)
+        self.clear_overlays_btn.setEnabled(False)
+        ctrl.addWidget(self.clear_overlays_btn)
+
+        self.export_csv_btn = QPushButton('Export CSV…')
+        self.export_csv_btn.setToolTip('Export the plotted summary vector(s) as CSV without interpolation')
+        self.export_csv_btn.clicked.connect(self._export_csv_dialog)
+        self.export_csv_btn.setEnabled(False)
+        ctrl.addWidget(self.export_csv_btn)
         root.addLayout(ctrl)
+
+        self.overlay_label = QLabel('')
+        self.overlay_label.setWordWrap(True)
+        root.addWidget(self.overlay_label)
 
         splitter = QSplitter(Qt.Vertical)
         root.addWidget(splitter, 1)
@@ -167,6 +192,7 @@ class NativeSimQCView(QWidget):
 
     def clear(self, message: str = 'No simulation run QA/QC dataset loaded.') -> None:
         self._dataset = None
+        self._overlay_vectors.clear()
         self.header_label.setText(message)
         self.summary_label.setText('')
         self.notice_label.setText('')
@@ -177,9 +203,11 @@ class NativeSimQCView(QWidget):
             canvas.clear(message)
         for tbl in (self.vectors_table, self.log_table, self.artifacts_table):
             tbl.clear()
+        self._update_overlay_controls()
 
     def set_dataset(self, dataset: dict) -> None:
         self._dataset = dataset
+        self._overlay_vectors.clear()
         run = dataset['run']
         deck = dataset['deck']
         counts = dataset['counts']
@@ -279,8 +307,73 @@ class NativeSimQCView(QWidget):
         self.vector_combo.blockSignals(False)
         if names:
             self._draw_vector(names[0])
+        elif self._overlay_vectors:
+            self._draw_active()
         else:
             self.vector_canvas.clear(f'No stored summary vectors for scope "{scope}".')
+        self._update_overlay_controls()
+
+    def active_vectors(self) -> list[str]:
+        """Return currently selected primary vector plus unique overlay vectors (preserving order)."""
+        out: list[str] = []
+        primary = self.vector_combo.currentText().strip()
+        if primary:
+            out.append(primary)
+        for v in self._overlay_vectors:
+            if v and v not in out:
+                out.append(v)
+        return out
+
+    def add_overlay(self, vector: str | None = None) -> None:
+        if self._dataset is None:
+            return
+        vec = (vector if vector is not None else self.vector_combo.currentText()).strip()
+        if not vec or vec in self._overlay_vectors or len(self._overlay_vectors) >= 6:
+            return
+        self._overlay_vectors.append(vec)
+        self._draw_active()
+        self._update_overlay_controls()
+
+    def clear_overlays(self) -> None:
+        self._overlay_vectors.clear()
+        if self._dataset is not None:
+            self._draw_active()
+        self._update_overlay_controls()
+
+    def export_active_csv(self, path: str | Path) -> Path:
+        """Write active_vectors() stored summary points to CSV at ``path`` (no interpolation)."""
+        if self._dataset is None:
+            raise ValueError('No simulation dataset loaded for CSV export.')
+        csv_text = sd.export_vectors_csv(self._dataset, self.active_vectors())
+        dest = Path(path)
+        dest.write_text(csv_text, encoding='utf-8')
+        return dest
+
+    def _export_csv_dialog(self) -> None:
+        if self._dataset is None or not self.active_vectors():
+            return
+        run_id = (self._dataset.get('run') or {}).get('id', 'run')
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Export summary vectors as CSV', f'run_{run_id}_summary.csv', 'CSV files (*.csv)',
+        )
+        if not path:
+            return
+        try:
+            self.export_active_csv(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Could not export CSV', str(exc))
+
+    def _update_overlay_controls(self) -> None:
+        has_ds = self._dataset is not None
+        has_vec = bool(self.vector_combo.currentText().strip())
+        has_active = bool(self.active_vectors())
+        self.overlay_btn.setEnabled(has_ds and has_vec and len(self._overlay_vectors) < 6)
+        self.clear_overlays_btn.setEnabled(bool(self._overlay_vectors))
+        self.export_csv_btn.setEnabled(has_ds and has_active)
+        if self._overlay_vectors:
+            self.overlay_label.setText('Overlays: ' + ', '.join(self._overlay_vectors))
+        else:
+            self.overlay_label.setText('')
 
     def _on_scope_changed(self, _scope: str) -> None:
         self._refresh_vector_combo()
@@ -288,11 +381,25 @@ class NativeSimQCView(QWidget):
     def _on_vector_changed(self, vector: str) -> None:
         if self._dataset is not None and vector:
             self._draw_vector(vector)
+        self._update_overlay_controls()
 
     def _draw_vector(self, vector: str) -> None:
         assert self._dataset is not None
-        fig = sd.summary_figure(self._dataset, [vector])
+        vecs = [vector] + [v for v in self._overlay_vectors if v != vector]
+        fig = sd.summary_figure(self._dataset, vecs)
         if fig is not None:
             self.vector_canvas.set_figure(fig)
         else:
             self.vector_canvas.clear(f'No stored data points for {vector}.')
+
+    def _draw_active(self) -> None:
+        assert self._dataset is not None
+        vecs = self.active_vectors()
+        if not vecs:
+            self.vector_canvas.clear('No stored summary vectors selected.')
+            return
+        fig = sd.summary_figure(self._dataset, vecs)
+        if fig is not None:
+            self.vector_canvas.set_figure(fig)
+        else:
+            self.vector_canvas.clear('No stored data points for selected vectors.')

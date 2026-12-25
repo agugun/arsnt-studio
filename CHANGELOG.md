@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add multi-vector overlay comparison (`+ Overlay`, `Clear overlays`, `active_vectors()`) and non-interpolated CSV export (`export_vectors_csv`, `Export CSV…`) to `NativeSimQCView` (`sim_data.py`, `sim_view.py`) without touching `workbench.py` or `plot_canvas.py` (#175)
+
 - Add native read-only initialization and fluid-in-place QA/QC reader (`arsnt_studio/init_data.py`) and Qt view (`arsnt_studio/init_view.py`) for Core's declared `arsnt.init_qc_dataset` v1 payload (`arsnt deck qc-data <deck_id> --json`), rendering component approval/unit tables, field & regional FIP bar charts, init checks, and hash-bound `accepted_current`/`stale_acceptance` banners without touching `workbench.py` or `plot_canvas.py` (#173)
 
 - Wire native simulation run QA/QC into ARSNT Studio (`StudyReader.read_sim_qc_data` in `backend.py`, async `ReadSim` loader and stored-view lifecycle in `sim_view.py`, `open_stored_sim` in `workbench.py`, and `launch_stored_sim` / `Inspect Run QA/QC` task-card actions in `app.py`) (#169)
