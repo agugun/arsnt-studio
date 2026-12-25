@@ -115,6 +115,16 @@ def _parse_rgb(spec) -> tuple[int, int, int] | None:
     return (c.red(), c.green(), c.blue())
 
 
+def _static_hover_text(tr: dict) -> str:
+    """The fixed words of a trace's plotly hovertemplate (the parts with no %{...} field), e.g. Core's "left out by
+    the cell filter"; '' when it has none."""
+    t = tr.get('hovertemplate')
+    if not isinstance(t, str):
+        return ''
+    t = re.sub(r'<extra>.*?</extra>', '', t)
+    return ' · '.join(p.strip() for p in t.split('<br>') if p.strip() and '%{' not in p)
+
+
 def _parse_colorscale_stops(spec) -> list[tuple[float, tuple[int, int, int]]] | None:
     """Parse a plotly list colour scale [[pos, colour], ...] with positions in 0..1 in non-decreasing order."""
     if not isinstance(spec, (list, tuple)) or len(spec) < 2:
@@ -618,9 +628,11 @@ class NativePlotCanvas(QWidget):
                     xs_all.extend(f for f in (_to_float(v) for v in tx) if f is not None)
                     ys_all.extend(f for f in (_to_float(v) for v in ty) if f is not None)
                     zvals = [f for r in z if isinstance(r, (list, tuple)) for v in r if (f := _to_float(v)) is not None]
-                    if zvals and self._colorbar is None:
-                        zmin = _to_float(tr.get('zmin'))
-                        zmax = _to_float(tr.get('zmax'))
+                    zmin = _to_float(tr.get('zmin'))
+                    zmax = _to_float(tr.get('zmax'))
+                    ranged = zvals or (zmin is not None and zmax is not None)     # a set range with no cell drawn
+                    if ranged and self._colorbar is None and tr.get('showscale') is not False:   # #171: a trace
+                        # without a scale (Core's left-out cells) never sets the colour bar
                         lut, stops = _resolve_colorscale(tr.get('colorscale'))
                         cb = tr.get('colorbar') if isinstance(tr.get('colorbar'), dict) else {}
                         cb_title = cb.get('title')
@@ -1442,10 +1454,14 @@ class NativePlotCanvas(QWidget):
             return
         _, sp = hit
         x, y = self._px_to_data(sp, event.position())
-        z_part = self._sample_heatmap_z(sp, x, y)
+        z_part, z_tr = self._sample_heatmap(sp, x, y)
         x_txt = _format_date_day(x, sp.x_max - sp.x_min) if sp.x_date else _fmt_num(x)
         y_txt = _format_date_day(y, sp.y_max - sp.y_min) if sp.y_date else _fmt_num(y)
-        msg = f'X: {x_txt}   Y: {y_txt}' + (f'   Z: {_fmt_num(z_part)}' if z_part is not None else '')
+        if z_part is not None and z_tr is not None and z_tr.get('showscale') is False:
+            note = _static_hover_text(z_tr)                 # #171: a trace of one state says what it is, not a Z
+            msg = f'X: {x_txt}   Y: {y_txt}' + (f'   {note}' if note else '')
+        else:
+            msg = f'X: {x_txt}   Y: {y_txt}' + (f'   Z: {_fmt_num(z_part)}' if z_part is not None else '')
         self.hover_changed.emit(msg)
 
     def mouseReleaseEvent(self, event):
@@ -1457,7 +1473,12 @@ class NativePlotCanvas(QWidget):
             event.accept()
 
     def _sample_heatmap_z(self, sp: _Subplot, x: float, y: float) -> float | None:
-        for _, tr in sp.traces:
+        return self._sample_heatmap(sp, x, y)[0]
+
+    def _sample_heatmap(self, sp: _Subplot, x: float, y: float) -> tuple[float | None, dict | None]:
+        """The value under (x, y) of the topmost heatmap drawn there, and that heatmap (#171): where several overlap,
+        the last one drawn with a value at that cell."""
+        for _, tr in reversed(sp.traces):
             if (tr.get('type') or '').lower() != 'heatmap':
                 continue
             z = tr.get('z') or []
@@ -1472,8 +1493,10 @@ class NativePlotCanvas(QWidget):
             ci = min(range(len(tx)), key=lambda i: abs(tx[i] - x))
             ri = min(range(len(ty)), key=lambda i: abs(ty[i] - y))
             if ri < len(z) and isinstance(z[ri], (list, tuple)) and ci < len(z[ri]):
-                return _to_float(z[ri][ci])
-        return None
+                v = _to_float(z[ri][ci])
+                if v is not None:
+                    return v, tr
+        return None, None
 
     def _emit_click_anchor(self, sp: _Subplot, pos: QPointF):
         # Prefer nearest scatter/pin marker within 14px; else fall back to heatmap/axes click
