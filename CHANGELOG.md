@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add multi-vector overlay comparison (`+ Overlay`, `Clear overlays`, `active_vectors()`) and non-interpolated CSV export (`export_vectors_csv`, `Export CSV…`) to `NativeSimQCView` (`sim_data.py`, `sim_view.py`) without touching `workbench.py` or `plot_canvas.py` (#175)
+
 - Add native read-only initialization and fluid-in-place QA/QC reader (`arsnt_studio/init_data.py`) and Qt view (`arsnt_studio/init_view.py`) for Core's declared `arsnt.init_qc_dataset` v1 payload (`arsnt deck qc-data <deck_id> --json`), rendering component approval/unit tables, field & regional FIP bar charts, init checks, and hash-bound `accepted_current`/`stale_acceptance` banners without touching `workbench.py` or `plot_canvas.py` (#173)
 
 - Draw Core's cell filter on layer maps, sections and profiles: the left-out cells' grey trace never sets the colour bar and is named in the hover, a profile shows Core's "left out by the cell filter" state and count, a clicked cell says when it is outside the filter, and Core's filter line sits above the picture (#171)

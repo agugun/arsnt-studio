@@ -176,3 +176,46 @@ def field_overview_figure(dataset: dict, *, max_vectors: int = 6) -> dict | None
         return None
     run_id = (dataset.get('run') or {}).get('id', '')
     return summary_figure(dataset, fvecs, title=f'Run #{run_id} field summary overview')
+
+
+def export_vectors_csv(dataset: dict, vectors: list[str]) -> str:
+    """Export one or more stored summary vectors as deterministic CSV (no interpolation).
+
+    Rows are ordered by the sorted union of stored ``time_days`` across the selected vectors;
+    missing timestamps for a vector are written as empty cells.
+    """
+    import csv
+    import io
+
+    series = dataset.get('series') or {}
+    valid: list[tuple[str, dict[float, float]]] = []
+    all_times: set[float] = set()
+    seen: set[str] = set()
+    for vec in vectors:
+        if vec in seen:
+            continue
+        seen.add(vec)
+        s = series.get(vec)
+        if not isinstance(s, dict):
+            continue
+        ts = s.get('time_days') or []
+        vs = s.get('values') or []
+        if not ts:
+            continue
+        mapping = {float(t): float(v) for t, v in zip(ts, vs)}
+        valid.append((vec, mapping))
+        all_times.update(mapping.keys())
+
+    if not valid:
+        raise ValueError('No stored summary vectors with data points selected for CSV export.')
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator='\n')
+    writer.writerow(['time_days', *[v for v, _ in valid]])
+    for t in sorted(all_times):
+        row = [f'{t:.12g}']
+        for _, mapping in valid:
+            val = mapping.get(t)
+            row.append('' if val is None else f'{val:.12g}')
+        writer.writerow(row)
+    return buf.getvalue()

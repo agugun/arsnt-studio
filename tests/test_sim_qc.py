@@ -383,3 +383,60 @@ def test_sim_view_finished_handles_stale_generation_and_errors(qtbot, monkeypatc
     assert view.loading is False
     assert 'Run #7 (SYNTH_DECK' in view.header_label.text()
 
+
+# --- M4.4: Multi-vector overlay and CSV export (#175) ---
+
+def test_export_vectors_csv_aligns_timestamps_without_interpolation():
+    ds = _done_dataset(7)
+    # FOPR has [0, 30, 60]; WBHP:P1 has [30, 60] -> t=0 must have empty cell for WBHP:P1
+    csv_text = sd.export_vectors_csv(ds, ['FOPR', 'WBHP:P1', 'FOPR'])
+    lines = csv_text.splitlines()
+    assert lines[0] == 'time_days,FOPR,WBHP:P1'
+    assert lines[1] == '0,0,'
+    assert lines[2] == '30,500,180'
+    assert lines[3] == '60,480,172.5'
+
+    with pytest.raises(ValueError, match='No stored summary vectors'):
+        sd.export_vectors_csv(ds, ['NONEXISTENT'])
+
+
+def test_native_sim_qc_view_overlay_and_csv_export(qtbot, tmp_path):
+    view = NativeSimQCView()
+    qtbot.addWidget(view)
+    view.set_dataset(_done_dataset(7))
+
+    assert view.overlay_btn.isEnabled()
+    assert not view.clear_overlays_btn.isEnabled()
+    assert view.export_csv_btn.isEnabled()
+    assert view.active_vectors() == ['FOPR']
+
+    # Pin FOPR as overlay, then switch primary vector to WBHP:P1 -> 2 traces plotted
+    view.overlay_btn.click()
+    assert view.clear_overlays_btn.isEnabled()
+    assert 'FOPR' in view.overlay_label.text()
+
+    view.vector_combo.setCurrentText('WBHP:P1')
+    assert view.active_vectors() == ['WBHP:P1', 'FOPR']
+    trace_names = [t['name'] for t in view.vector_canvas._figure['data']]
+    assert trace_names == ['WBHP:P1', 'FOPR']
+
+    # Export active overlay vectors to CSV
+    out_csv = view.export_active_csv(tmp_path / 'overlay.csv')
+    content = out_csv.read_text(encoding='utf-8').splitlines()
+    assert content[0] == 'time_days,WBHP:P1,FOPR'
+    assert content[1] == '0,,0'
+    assert content[2] == '30,180,500'
+
+    # Clear overlays reverts to single primary vector
+    view.clear_overlays_btn.click()
+    assert not view.clear_overlays_btn.isEnabled()
+    assert view.active_vectors() == ['WBHP:P1']
+    assert [t['name'] for t in view.vector_canvas._figure['data']] == ['WBHP:P1']
+
+    # Clear disables all controls
+    view.clear('Reset')
+    assert not view.overlay_btn.isEnabled()
+    assert not view.clear_overlays_btn.isEnabled()
+    assert not view.export_csv_btn.isEnabled()
+
+
