@@ -1,11 +1,13 @@
 """Native read-only Simulation Run QA/QC view for Core's declared sim dataset v1 (#167)."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox, QHBoxLayout, QHeaderView, QLabel, QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from .backend import Connection, StudyReader
+from .fluid_view import _Signals
 from . import sim_data as sd
 from .plot_canvas import NativePlotCanvas
 
@@ -31,11 +33,31 @@ def _make_tree(headers: list[str]) -> QTreeWidget:
     return tree
 
 
+class ReadSim(QRunnable):
+    def __init__(self, generation: int, connection: Connection, run_id: int):
+        super().__init__()
+        self.generation, self.connection, self.run_id = generation, connection, run_id
+        self.signals = _Signals()
+
+    def run(self):
+        try:
+            data = StudyReader(self.connection).read_sim_qc_data(self.run_id)
+        except Exception as exc:
+            self.signals.finished.emit(self.generation, None, str(exc))
+        else:
+            self.signals.finished.emit(self.generation, data, '')
+
+
 class NativeSimQCView(QWidget):
     """Read-only native Qt view for Core's ``arsnt.sim_qc_dataset`` v1 payload."""
 
+    changed = Signal()
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self._generation = 0
+        self.target: tuple[Connection, int] | None = None
+        self.loading = False
         self._dataset: dict | None = None
 
         root = QVBoxLayout(self)
@@ -102,6 +124,46 @@ class NativeSimQCView(QWidget):
         current = self.plot_tabs.currentWidget()
         if isinstance(current, NativePlotCanvas):
             current.reset_view()
+
+    def invalidate(self, message: str = 'No stored simulation run loaded.') -> None:
+        self._generation += 1
+        self.target = None
+        self.loading = False
+        self.clear(message)
+        self.changed.emit()
+
+    def load(self, connection: Connection, run_id: int) -> None:
+        self.invalidate()
+        self.target = (connection, run_id)
+        self.loading = True
+        self.header_label.setText(f'Simulation run #{run_id} — loading stored QA/QC dataset…')
+        self.notice_label.setText('Read-only inspection; execution status is separate from engineering QC.')
+        job = ReadSim(self._generation, connection, run_id)
+        job.signals.finished.connect(self._finished, Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
+        self.changed.emit()
+
+    def refresh(self) -> None:
+        if self.target and not self.loading:
+            self.load(*self.target)
+
+    def _finished(self, generation: int, data: dict | None, error: str) -> None:
+        if generation != self._generation or self.target is None:
+            return
+        connection, run_id = self.target
+        self.loading = False
+        try:
+            if Connection.load(connection.config) != connection:
+                raise ValueError('Workspace storage paths changed. Reopen the configuration.')
+            if error:
+                raise ValueError(error)
+            if not isinstance(data, dict) or (data.get('run') or {}).get('id') != run_id:
+                raise ValueError('Core returned another simulation run.')
+            self.set_dataset(data)
+        except Exception as exc:
+            self.clear(f'Could not load stored simulation QA/QC: {exc}')
+            self.notice_label.setText('Read-only inspection; execution status is separate from engineering QC.')
+        self.changed.emit()
 
     def clear(self, message: str = 'No simulation run QA/QC dataset loaded.') -> None:
         self._dataset = None
