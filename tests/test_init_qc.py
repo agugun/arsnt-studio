@@ -335,3 +335,53 @@ def test_init_view_finished_handles_stale_generation_and_errors(qtbot, monkeypat
     assert view.loading is False
     assert 'Deck #5 (SYNTH_DECK' in view.header_label.text()
 
+
+# --- M3.4: FIP and components CSV export (#181) ---
+
+def test_export_fip_and_components_csv():
+    ds = _accepted_dataset(5)
+    fip_lines = idata.export_fip_csv(ds).splitlines()
+    assert fip_lines[0] == 'scope,quantity,value,unit'
+    assert 'Field,FOIP,1250000,SM3' in fip_lines
+    assert 'Field,FPR,250.5,BARSA' in fip_lines
+    assert 'Region 1,ROIP,750000,' in fip_lines
+    assert 'Region 2,RWIP,400000,' in fip_lines
+
+    comp_lines = idata.export_components_csv(ds).splitlines()
+    assert comp_lines[0] == 'deck_id,deck_name,kind,model_name,version,version_id,status,unit_system'
+    assert comp_lines[1] == '5,SYNTH_DECK,fluid,F1,1,1,approved,METRIC'
+    assert len(comp_lines) == 5
+
+    # Missing init_view raises on FIP export, but components export still works
+    stale = _stale_missing_dataset(6)
+    with pytest.raises(ValueError, match='not available'):
+        idata.export_fip_csv(stale)
+    assert len(idata.export_components_csv(stale).splitlines()) == 5
+
+
+def test_native_init_qc_view_csv_export_buttons_and_files(qtbot, tmp_path):
+    view = NativeInitQCView()
+    qtbot.addWidget(view)
+
+    assert not view.export_fip_btn.isEnabled()
+    assert not view.export_components_btn.isEnabled()
+
+    view.set_dataset(_accepted_dataset(5))
+    assert view.export_fip_btn.isEnabled()
+    assert view.export_components_btn.isEnabled()
+
+    fip_out = view.export_fip_csv(tmp_path / 'fip.csv')
+    comp_out = view.export_components_csv(tmp_path / 'comps.csv')
+    assert 'Field,FOIP,1250000,SM3' in fip_out.read_text(encoding='utf-8')
+    assert '5,SYNTH_DECK,geo,G1,1,2,approved,METRIC' in comp_out.read_text(encoding='utf-8')
+
+    # Missing init_view disables FIP export while keeping components export enabled
+    view.set_dataset(_stale_missing_dataset(6))
+    assert not view.export_fip_btn.isEnabled()
+    assert view.export_components_btn.isEnabled()
+
+    view.clear('Cleared')
+    assert not view.export_fip_btn.isEnabled()
+    assert not view.export_components_btn.isEnabled()
+
+

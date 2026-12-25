@@ -192,3 +192,68 @@ def region_fip_figure(dataset: dict) -> dict | None:
             'yaxis': {'title': {'text': 'Stored regional volume'}},
         },
     }
+
+
+def export_fip_csv(dataset: dict) -> str:
+    """Export stored field & regional Fluids-in-Place from init_view as deterministic CSV."""
+    import csv
+    import io
+
+    iv = dataset.get('init_view') or {}
+    if iv.get('status') != 'available':
+        raise ValueError('Stored init_view is not available for FIP CSV export.')
+
+    units = iv.get('units') or {}
+    rows: list[list[str]] = []
+    for k, v in sorted((iv.get('in_place') or {}).items()):
+        val_str = '' if v is None else (f'{float(v):.12g}' if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v))
+        rows.append(['Field', str(k), val_str, str(units.get(k) or '')])
+
+    for i, reg in enumerate(iv.get('regions') or [], 1):
+        if not isinstance(reg, dict):
+            continue
+        rlabel = f"Region {reg.get('region', i)}"
+        for k, v in sorted(reg.items()):
+            if k == 'region':
+                continue
+            val_str = '' if v is None else (f'{float(v):.12g}' if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v))
+            rows.append([rlabel, str(k), val_str, str(units.get(k) or '')])
+
+    if not rows:
+        raise ValueError('No stored Fluids-in-Place quantities available for CSV export.')
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator='\n')
+    writer.writerow(['scope', 'quantity', 'value', 'unit'])
+    writer.writerows(rows)
+    return buf.getvalue()
+
+
+def export_components_csv(dataset: dict) -> str:
+    """Export linked deck component revisions as deterministic CSV."""
+    import csv
+    import io
+
+    comps = [c for c in (dataset.get('components') or []) if isinstance(c, dict)]
+    if not comps:
+        raise ValueError('No linked component revisions available for CSV export.')
+
+    deck = dataset.get('deck') or {}
+    deck_id = str(deck.get('id') or '')
+    deck_name = str(deck.get('name') or '')
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator='\n')
+    writer.writerow(['deck_id', 'deck_name', 'kind', 'model_name', 'version', 'version_id', 'status', 'unit_system'])
+    for c in comps:
+        writer.writerow([
+            deck_id,
+            deck_name,
+            str(c.get('kind') or ''),
+            str(c.get('model_name') or ''),
+            '' if c.get('version') is None else str(c.get('version')),
+            '' if c.get('version_id') is None else str(c.get('version_id')),
+            str(c.get('status') or ''),
+            str(c.get('unit_system') or ''),
+        ])
+    return buf.getvalue()

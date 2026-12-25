@@ -1,9 +1,12 @@
 """Native read-only Initialization & FIP QA/QC view for Core's declared init dataset v1 (#173)."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtWidgets import (
-    QHeaderView, QLabel, QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
+    QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .backend import Connection, StudyReader
@@ -75,6 +78,21 @@ class NativeInitQCView(QWidget):
         self.notice_label = QLabel('')
         self.notice_label.setWordWrap(True)
         root.addWidget(self.notice_label)
+
+        ctrl = QHBoxLayout()
+        self.export_fip_btn = QPushButton('Export FIP CSV…')
+        self.export_fip_btn.setToolTip('Export stored field and regional Fluids-in-Place as CSV')
+        self.export_fip_btn.clicked.connect(self._export_fip_dialog)
+        self.export_fip_btn.setEnabled(False)
+        ctrl.addWidget(self.export_fip_btn)
+
+        self.export_components_btn = QPushButton('Export Components CSV…')
+        self.export_components_btn.setToolTip('Export linked deck component revisions as CSV')
+        self.export_components_btn.clicked.connect(self._export_components_dialog)
+        self.export_components_btn.setEnabled(False)
+        ctrl.addWidget(self.export_components_btn)
+        ctrl.addStretch(1)
+        root.addLayout(ctrl)
 
         splitter = QSplitter(Qt.Vertical)
         root.addWidget(splitter, 1)
@@ -150,6 +168,59 @@ class NativeInitQCView(QWidget):
             self.notice_label.setText('Read-only inspection; human acceptance required.')
         self.changed.emit()
 
+    def _update_export_controls(self) -> None:
+        has_ds = self._dataset is not None
+        iv_ok = has_ds and (self._dataset.get('init_view') or {}).get('status') == 'available'
+        has_fip = iv_ok and bool((self._dataset.get('init_view') or {}).get('in_place')
+                                 or (self._dataset.get('init_view') or {}).get('regions'))
+        has_comps = has_ds and bool(self._dataset.get('components'))
+        self.export_fip_btn.setEnabled(bool(has_fip))
+        self.export_components_btn.setEnabled(bool(has_comps))
+
+    def export_fip_csv(self, path: str | Path) -> Path:
+        """Write stored field & regional Fluids-in-Place to CSV at ``path``."""
+        if self._dataset is None:
+            raise ValueError('No initialization dataset loaded for FIP CSV export.')
+        dest = Path(path)
+        dest.write_text(idata.export_fip_csv(self._dataset), encoding='utf-8')
+        return dest
+
+    def export_components_csv(self, path: str | Path) -> Path:
+        """Write linked component revisions to CSV at ``path``."""
+        if self._dataset is None:
+            raise ValueError('No initialization dataset loaded for components CSV export.')
+        dest = Path(path)
+        dest.write_text(idata.export_components_csv(self._dataset), encoding='utf-8')
+        return dest
+
+    def _export_fip_dialog(self) -> None:
+        if self._dataset is None:
+            return
+        deck_id = (self._dataset.get('deck') or {}).get('id', 'deck')
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Export Fluids-in-Place as CSV', f'deck_{deck_id}_fip.csv', 'CSV files (*.csv)',
+        )
+        if not path:
+            return
+        try:
+            self.export_fip_csv(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Could not export FIP CSV', str(exc))
+
+    def _export_components_dialog(self) -> None:
+        if self._dataset is None:
+            return
+        deck_id = (self._dataset.get('deck') or {}).get('id', 'deck')
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Export deck components as CSV', f'deck_{deck_id}_components.csv', 'CSV files (*.csv)',
+        )
+        if not path:
+            return
+        try:
+            self.export_components_csv(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Could not export components CSV', str(exc))
+
     def clear(self, message: str = 'No initialization / FIP QA/QC dataset loaded.') -> None:
         self._dataset = None
         self.header_label.setText(message)
@@ -159,6 +230,7 @@ class NativeInitQCView(QWidget):
             canvas.clear(message)
         for tbl in (self.components_table, self.fip_table, self.checks_table, self.gate_table):
             tbl.clear()
+        self._update_export_controls()
 
     def set_dataset(self, dataset: dict) -> None:
         self._dataset = dataset
@@ -166,6 +238,7 @@ class NativeInitQCView(QWidget):
         counts = dataset['counts']
         gate = dataset['acceptance_gate']
         iv = dataset['init_view']
+        self._update_export_controls()
 
         units_txt = ', '.join(gate.get('unit_systems') or []) or 'not recorded'
         self.header_label.setText(
