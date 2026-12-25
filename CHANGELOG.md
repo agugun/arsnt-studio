@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add native well trajectory X–Y plan view (with equal aspect and surface/TD markers), BHP/THP pressure-vs-date plot, and field-wide X–Y well-head & trajectory map to `NativeWellQCView` (`well_data.py`, `well_view.py`) without touching `workbench.py` (#164)
+
 - Wire native stored well QA/QC into ARSNT Studio (`StudyReader.read_well_qc_data` in `backend.py`, async `ReadWell` loader and stored-view lifecycle in `well_view.py`, `Load well QA/QC` button and read-only session switching in `workbench.py`, and `launch_stored_well` in `app.py`) (#101)
 
 - Add native read-only stored well QA/QC reader (`arsnt_studio/well_data.py`) and Qt view (`arsnt_studio/well_view.py`) for Core's declared `arsnt.well_qc_dataset` v1 payload (`arsnt well qc-data <version_id> --json`), validating contract/JSON strictly and rendering trajectory (TVD vs MD with MD completion overlays), per-well ISO-date rate events, field schedule, stored tables, and explicit unavailable QC / scope-gap notices without touching `workbench.py` (#158)

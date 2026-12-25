@@ -248,3 +248,160 @@ def schedule_figure(dataset: dict) -> dict | None:
             'yaxis': {'title': {'text': 'Well'}},
         },
     }
+
+
+PRESSURE_SERIES = (
+    ('bhp', 'BHP', '#1F77B4'),
+    ('thp', 'THP', '#FF7F0E'),
+)
+WELL_TYPE_COLORS = {'PRODUCER': '#2CA02C', 'INJECTOR': '#1F77B4'}
+
+
+def _pressure_unit(dataset: dict) -> str:
+    us = str((dataset.get('revision') or {}).get('unit_system') or '').upper()
+    return 'psia' if us == 'FIELD' else 'bara' if us == 'METRIC' else 'unit not recorded'
+
+
+def trajectory_plan_figure(dataset: dict, well_name: str) -> dict | None:
+    """Build an X–Y plan-view trajectory figure for one well's stored X/Y stations, or None if absent."""
+    rows = [
+        r for r in (dataset.get('tables') or {}).get('well_trajectory') or []
+        if r.get('well_name') == well_name and r.get('x') is not None and r.get('y') is not None
+    ]
+    if not rows:
+        return None
+    unit = _length_unit(dataset)
+    xs = [float(r['x']) for r in rows]
+    ys = [float(r['y']) for r in rows]
+    traces = [
+        {
+            'type': 'scatter',
+            'x': xs,
+            'y': ys,
+            'mode': 'lines+markers',
+            'name': f'{well_name} path',
+            'line': {'color': '#1F77B4', 'width': 2.0},
+            'marker': {'color': '#1F77B4', 'size': 5},
+            'meta': {'role': 'trajectory_plan', 'well': well_name},
+        },
+        {
+            'type': 'scatter',
+            'x': [xs[0]],
+            'y': [ys[0]],
+            'mode': 'markers',
+            'name': 'Surface / first station',
+            'marker': {'color': '#2CA02C', 'size': 9},
+            'meta': {'role': 'trajectory_surface', 'well': well_name},
+        },
+        {
+            'type': 'scatter',
+            'x': [xs[-1]],
+            'y': [ys[-1]],
+            'mode': 'markers',
+            'name': 'TD / last station',
+            'marker': {'color': '#D62728', 'size': 9},
+            'meta': {'role': 'trajectory_td', 'well': well_name},
+        },
+    ]
+    return {
+        'data': traces,
+        'layout': {
+            'title': {'text': f'{well_name} trajectory plan view (X–Y)'},
+            'xaxis': {'title': {'text': f'X ({unit})'}},
+            'yaxis': {'title': {'text': f'Y ({unit})'}, 'scaleanchor': 'x', 'scaleratio': 1},
+        },
+    }
+
+
+def pressure_figure(dataset: dict, well_name: str) -> dict | None:
+    """Build a BHP / THP vs ISO date figure for one well's stored well_events, or None if absent."""
+    rows = [
+        r for r in (dataset.get('tables') or {}).get('well_events') or []
+        if r.get('well_name') == well_name and isinstance(r.get('event_date'), str) and r['event_date'].strip()
+    ]
+    if not rows:
+        return None
+    traces = []
+    for key, label, color in PRESSURE_SERIES:
+        xs: list[str] = []
+        ys: list[float] = []
+        for r in rows:
+            val = r.get(key)
+            if val is not None:
+                xs.append(str(r['event_date']))
+                ys.append(float(val))
+        if xs:
+            traces.append({
+                'type': 'scatter',
+                'x': xs,
+                'y': ys,
+                'mode': 'lines+markers',
+                'name': label,
+                'line': {'color': color, 'width': 1.8},
+                'marker': {'color': color, 'size': 5},
+                'meta': {'role': 'well_pressure', 'well': well_name, 'quantity': key},
+            })
+    if not traces:
+        return None
+    unit = _pressure_unit(dataset)
+    return {
+        'data': traces,
+        'layout': {
+            'title': {'text': f'{well_name} stored BHP / THP pressures'},
+            'xaxis': {'type': 'date', 'title': {'text': 'Event date'}},
+            'yaxis': {'title': {'text': f'Pressure ({unit})'}},
+        },
+    }
+
+
+def field_map_figure(dataset: dict) -> dict | None:
+    """Build a field-wide X–Y well-head & trajectory map from stored trajectory stations, or None if absent."""
+    by_well: dict[str, tuple[list[float], list[float]]] = {}
+    for r in (dataset.get('tables') or {}).get('well_trajectory') or []:
+        wname = r.get('well_name')
+        if wname and r.get('x') is not None and r.get('y') is not None:
+            xs, ys = by_well.setdefault(str(wname), ([], []))
+            xs.append(float(r['x']))
+            ys.append(float(r['y']))
+    if not by_well:
+        return None
+
+    wtypes = {
+        str(w['well_name']): str(w.get('well_type') or 'OTHER').upper()
+        for w in (dataset.get('tables') or {}).get('wells') or []
+        if w.get('well_name')
+    }
+    unit = _length_unit(dataset)
+    traces = []
+    annotations = []
+    for wname, (xs, ys) in by_well.items():
+        wtype = wtypes.get(wname, 'OTHER')
+        color = WELL_TYPE_COLORS.get(wtype, '#7F7F7F')
+        traces.append({
+            'type': 'scatter',
+            'x': xs,
+            'y': ys,
+            'mode': 'lines+markers',
+            'name': f'{wname} ({wtype})',
+            'line': {'color': color, 'width': 1.8},
+            'marker': {'color': color, 'size': 6},
+            'meta': {'role': 'field_well', 'well': wname, 'well_type': wtype},
+        })
+        annotations.append({
+            'x': xs[0],
+            'y': ys[0],
+            'text': wname,
+            'showarrow': False,
+            'yanchor': 'bottom',
+            'font': {'size': 10, 'color': color},
+        })
+    return {
+        'data': traces,
+        'layout': {
+            'title': {'text': 'Field well-head & trajectory map (X–Y)'},
+            'xaxis': {'title': {'text': f'X ({unit})'}},
+            'yaxis': {'title': {'text': f'Y ({unit})'}, 'scaleanchor': 'x', 'scaleratio': 1},
+            'annotations': annotations,
+        },
+    }
+

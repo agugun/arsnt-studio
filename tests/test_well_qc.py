@@ -453,3 +453,80 @@ def test_well_view_finished_handles_stale_generation_and_errors(qtbot, monkeypat
     assert view.loading is False
     assert 'SYNTH_WELLS v2' in view.header_label.text()
 
+
+# --- M0E.4: Trajectory plan view, BHP/THP pressures, and field X–Y map (#164) ---
+
+def test_trajectory_plan_figure_populated_and_absent():
+    ds = _populated_dataset()
+    fig = wd.trajectory_plan_figure(ds, 'P-1')
+    assert fig is not None
+    assert fig['layout']['yaxis']['scaleanchor'] == 'x'
+    assert fig['layout']['yaxis']['scaleratio'] == 1
+    assert 'X (m)' in fig['layout']['xaxis']['title']['text']
+    assert 'Y (m)' in fig['layout']['yaxis']['title']['text']
+    # Path trace + Surface marker + TD marker
+    assert len(fig['data']) == 3
+    assert fig['data'][0]['x'] == [100.0, 120.0, 300.0]
+    assert fig['data'][1]['x'] == [100.0]
+    assert fig['data'][2]['x'] == [300.0]
+
+    # I-1 has no trajectory stations -> None
+    assert wd.trajectory_plan_figure(ds, 'I-1') is None
+
+
+def test_pressure_figure_bhp_thp_and_absent():
+    ds = _populated_dataset()
+    fig_p1 = wd.pressure_figure(ds, 'P-1')
+    assert fig_p1 is not None
+    assert fig_p1['layout']['xaxis']['type'] == 'date'
+    assert 'bara' in fig_p1['layout']['yaxis']['title']['text']
+    assert [t['name'] for t in fig_p1['data']] == ['BHP', 'THP']
+    assert fig_p1['data'][0]['y'] == [180.0, 170.0]
+    assert fig_p1['data'][1]['y'] == [40.0, 38.0]
+
+    # I-1 has BHP only (THP is None)
+    fig_i1 = wd.pressure_figure(ds, 'I-1')
+    assert fig_i1 is not None
+    assert [t['name'] for t in fig_i1['data']] == ['BHP']
+
+    # IJK-only dataset has no events -> None
+    assert wd.pressure_figure(_ijk_only_dataset(), 'I-1') is None
+
+
+def test_field_map_figure_populated_and_absent():
+    ds = _populated_dataset()
+    fig = wd.field_map_figure(ds)
+    assert fig is not None
+    assert fig['layout']['yaxis']['scaleanchor'] == 'x'
+    assert len(fig['data']) == 1
+    assert fig['data'][0]['name'] == 'P-1 (PRODUCER)'
+    assert fig['layout']['annotations'][0]['text'] == 'P-1'
+
+    assert wd.field_map_figure(_ijk_only_dataset()) is None
+
+
+def test_well_view_renders_plan_pressure_and_field_map_tabs(qtbot):
+    view = NativeWellQCView()
+    qtbot.addWidget(view)
+    view.resize(900, 700)
+    view.show()
+
+    view.set_dataset(_populated_dataset(42))
+    assert view.plot_tabs.count() == 6
+    assert view.plan_canvas._figure is not None
+    assert view.pressure_canvas._figure is not None
+    assert view.field_map_canvas._figure is not None
+
+    # Switch to I-1: no plan view, BHP pressure exists, field map stays populated
+    view.well_combo.setCurrentText('I-1')
+    assert view.plan_canvas._figure is None
+    assert view.pressure_canvas._figure is not None
+    assert view.field_map_canvas._figure is not None
+
+    # Theme and clear cover all 6 canvases
+    view.set_theme('dark')
+    view.clear('Cleared')
+    for canvas in view._all_canvases:
+        assert canvas._figure is None
+
+
