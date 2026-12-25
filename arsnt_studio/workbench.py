@@ -1336,6 +1336,18 @@ class NativeQCWorkbench(QWidget):
                     b_box.currentIndexChanged.connect(self._on_control_changed)
                     self.dynamic_controls.addWidget(b_box)
                     self._arg_widgets['base_version_id'] = b_box
+        if fig == 'revision_compare':                     # #179: against another version of this model
+            others = [v for v in (self._meta.get('versions') or []) if v.get('version_id') != self._version_id]
+            self.dynamic_controls.addWidget(QLabel('Compare with:'))
+            b_box = QComboBox()
+            for v in others:
+                b_box.addItem(f"v{v['version']}", v['version_id'])
+            b_box.setEnabled(bool(others))
+            b_box.setToolTip('Another version of this model: Core compares the cells one for one' if others
+                             else self.NO_OTHER_VERSION)
+            b_box.currentIndexChanged.connect(self._on_control_changed)
+            self.dynamic_controls.addWidget(b_box)
+            self._arg_widgets['base_version_id'] = b_box
         if fig == 'cells':                                # #162: a new cell table starts at its first page
             self._cells_offset, self._cells_goto = 0, None
             for spin, n in zip((self.cells_go_i, self.cells_go_j, self.cells_go_k), (self._meta.get('grid') or [])[:3]):
@@ -1677,6 +1689,9 @@ class NativeQCWorkbench(QWidget):
     def _render_picture_filter(self, fig: str, stats):
         """Core's line on what the cell filter left in a map, section or profile (#171, agugun/arsnt#520): the
         title's text, readable without zooming; bold when no active cell passes."""
+        if fig == 'diff_map':
+            self._render_diff_line(stats)
+            return
         f = stats.get('filter') if isinstance(stats, dict) else None
         if fig not in self.PICTURE_VIEWS or not isinstance(f, dict):
             self.picture_filter_label.setVisible(False)
@@ -1685,8 +1700,35 @@ class NativeQCWorkbench(QWidget):
         if f.get('not_filtered'):
             text += f" · Not filtered: {f['not_filtered']}"
         self.picture_filter_label.setText(text)
+        self.picture_filter_label.setToolTip('')
         font = self.picture_filter_label.font()
         font.setBold(bool(f.get('empty')))
+        self.picture_filter_label.setFont(font)
+        self.picture_filter_label.setVisible(True)
+
+    def _render_diff_line(self, stats):
+        """Core's diff map numbers above the canvas (#179 D3, agugun/arsnt#524), with Core's rule as the tooltip;
+        hidden when this Core sends none."""
+        ch = stats.get('changed') if isinstance(stats, dict) else None
+        if not isinstance(ch, dict):
+            self.picture_filter_label.setVisible(False)
+            return
+        fmt = self._fmt_core
+        of = ch.get('of') or 'cells'
+        where = 'cells active in both versions' if of == 'cells' else 'columns with an active cell in the zone in ' \
+            'both versions'
+        parts = [f"Changed: {fmt(ch.get('count'))} of {fmt(ch.get('compared'))} {where}"]
+        ac = stats.get('activity_changed') if isinstance(stats.get('activity_changed'), dict) else None
+        if ac is not None:
+            parts.append(f"active in one version only: {fmt(ac.get('count'))}")
+        rg = stats.get('range') if isinstance(stats.get('range'), dict) else None
+        parts.append(f"Δ min {fmt(rg.get('min'))}, mean {fmt(rg.get('mean'))}, max {fmt(rg.get('max'))}" if rg
+                     else 'Δ: no cell compared')
+        self.picture_filter_label.setText(' · '.join(parts))
+        b = stats.get('basis') if isinstance(stats.get('basis'), dict) else {}
+        self.picture_filter_label.setToolTip('\n'.join(f'{k}: {v}' for k, v in b.items()) or self.NOT_GIVEN)
+        font = self.picture_filter_label.font()
+        font.setBold(False)
         self.picture_filter_label.setFont(font)
         self.picture_filter_label.setVisible(True)
 
@@ -2098,7 +2140,8 @@ class NativeQCWorkbench(QWidget):
         vol = meta.get('volumes') if isinstance(meta.get('volumes'), dict) else {}
         if spec.get('fig') == 'volumes' and spec.get('by') and spec['by'] not in (vol.get('by') or []):
             notes.append(f"volumes by {spec.pop('by')} are not available in {where}")
-        if spec.get('fig') == 'volumes' and spec.get('base_version_id') and spec['base_version_id'] not in \
+        if spec.get('fig') in ('volumes', 'revision_compare') and spec.get('base_version_id') and \
+                spec['base_version_id'] not in \
                 [v.get('version_id') for v in meta.get('versions') or []]:
             notes.append(f"version id {spec.pop('base_version_id')} is not a version of this model")
         if spec.get('filter'):                             # #157: field by field, never clamped
@@ -2167,6 +2210,9 @@ class NativeQCWorkbench(QWidget):
             parts.append('active')
         if info.get('passes_filter') is False:             # #171: Core says the cell is outside the filter
             parts.append('outside the cell filter')
+        ai = info.get('active_in') if isinstance(info.get('active_in'), dict) else None
+        if ai is not None and ai.get('this') != ai.get('base'):     # #179 D4: Core's activity in the two versions
+            parts.append('active only in this version' if ai.get('this') else 'active only in the base')
         kw = anchor.get('kw')
         values = info.get('values')
         geometry = [str(k) for k in (self._meta or {}).get('geometry_keywords') or []]
@@ -2209,6 +2255,12 @@ class NativeQCWorkbench(QWidget):
         if self._client is None or not self.view_combo.currentText():
             return
         spec = self._build_spec()
+        if spec['fig'] == 'revision_compare' and not spec.get('base_version_id'):    # #179 D1: nothing to send
+            self._current_spec = None
+            self._core_figure = None
+            self._render_table('revision_compare', None, self.NO_OTHER_VERSION)
+            self._render_stats('', None)
+            return
         try:
             res = self._client.view(spec)
         except ReviewClientError as exc:
@@ -2255,7 +2307,7 @@ class NativeQCWorkbench(QWidget):
 
     # ------------------------------------------------------------ QC & anchoring
     # ------------------------------------------------------------ geo tables (M0D.9, #162)
-    TABLE_VIEWS = ('grid_summary', 'cells')
+    TABLE_VIEWS = ('grid_summary', 'cells', 'revision_compare')     # #162, #179
     CELLS_DEFAULT_LIMIT, CELLS_MAX_LIMIT = 200, 1000     # Core's page size and cap (D2 on agugun/arsnt#516)
     NO_VALUE = 'no value (Core)'
 
@@ -2306,8 +2358,24 @@ class NativeQCWorkbench(QWidget):
         self.geo_table.setAlternatingRowColors(True)
         self.geo_table.cellClicked.connect(self._on_geo_table_clicked)      # the engineer's click pins the cell
         lay.addWidget(self.geo_table, 1)
+        self.revision_bar = QWidget()                     # #179 D2: from a property row to its diff map
+        rbar = QHBoxLayout(self.revision_bar)
+        rbar.setContentsMargins(0, 0, 0, 0)
+        self.diff_map_btn = QPushButton('Diff map of this property')
+        self.diff_map_btn.setToolTip("Core's diff map of the selected property against the same base, at layer 1")
+        self.diff_map_btn.clicked.connect(self.open_diff_map_of_row)
+        rbar.addWidget(self.diff_map_btn)
+        rbar.addStretch(1)
+        self.revision_bar.setVisible(False)
+        lay.addWidget(self.revision_bar)
+        self.table_notes = QLabel('')                     # #179: Core's activity counts and basis
+        self.table_notes.setWordWrap(True)
+        self.table_notes.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.table_notes.setVisible(False)
+        lay.addWidget(self.table_notes)
         self.table_page = page
         self._table_rows: list[dict] = []
+        self._revision_row: dict | None = None
         self._cells_offset, self._cells_goto = 0, None
         return page
 
@@ -2316,23 +2384,84 @@ class NativeQCWorkbench(QWidget):
         self.geo_table.setRowCount(0)
         self.geo_table.setColumnCount(0)
         self._table_rows = []
+        self._revision_row = None
         self.table_title.setText('')
         self.table_filter_label.setVisible(False)
+        self.table_notes.setVisible(False)
+        self.revision_bar.setVisible(False)
 
-    def _render_table(self, fig: str, stats):
+    NO_OTHER_VERSION = 'This model has no other version'
+
+    def _render_table(self, fig: str, stats, why: str | None = None):
         """Core's rows as Core gives them: no value of Studio's, no sorting, a missing value left empty."""
         self.viz_stack.setCurrentWidget(self.table_page)
         self._clear_table()
         self.cells_bar.setVisible(fig == 'cells')
-        name = 'Grid summary' if fig == 'grid_summary' else 'Cell properties'
+        name = {'grid_summary': 'Grid summary', 'cells': 'Cell properties',
+                'revision_compare': 'Revision comparison'}[fig]
         if not isinstance(stats, dict):
-            self.table_title.setText(f'{name} (Core): {self.NOT_GIVEN} (this Core predates agugun/arsnt#516)')
+            since = 'agugun/arsnt#524' if fig == 'revision_compare' else 'agugun/arsnt#516'
+            self.table_title.setText(f'{name} (Core): {why}' if why else
+                                     f'{name} (Core): {self.NOT_GIVEN} (this Core predates {since})')
             self.cells_bar.setVisible(False)
             return
         if fig == 'grid_summary':
             self._render_grid_summary(stats)
+        elif fig == 'revision_compare':
+            self._render_revision_compare(stats)
         else:
             self._render_cells(stats)
+
+    REVISION_HEADS = ['Keyword', 'Kind', 'Compared', 'Changed', 'Unchanged', 'Value in one version only',
+                      'Δ count', 'Δ min', 'Δ mean', 'Δ max']
+
+    def _render_revision_compare(self, stats: dict):
+        """Core's revision comparison (#179 D1, agugun/arsnt#524): a row per keyword, a keyword in one version only
+        on one line, then Core's activity counts and basis, as Core words them."""
+        def ver(v):
+            return f"v{v.get('version')}" if isinstance(v, dict) and v.get('version') is not None else \
+                (f"version id {v.get('version_id')}" if isinstance(v, dict) and v.get('version_id') else 'this preview')
+        self.table_title.setText(f"Revision comparison (Core): {ver(stats.get('this'))} against "
+                                 f"{ver(stats.get('base'))}, cell for cell")
+        rows = [r for r in stats.get('rows') or [] if isinstance(r, dict)]
+        fmt = self._fmt_core
+        self.geo_table.setColumnCount(len(self.REVISION_HEADS))
+        self.geo_table.setHorizontalHeaderLabels(self.REVISION_HEADS)
+        self.geo_table.setRowCount(len(rows))
+        for n, r in enumerate(rows):
+            kw = str(r.get('keyword') or '')
+            self.geo_table.setItem(n, 0, self._table_item(kw))
+            self.geo_table.setItem(n, 1, self._table_item(str(r.get('kind') or '')))
+            if r.get('presence') in ('this', 'base'):
+                only = 'only in this version' if r['presence'] == 'this' else 'only in the base'
+                self.geo_table.setItem(n, 2, self._table_item(only))
+                self.geo_table.setSpan(n, 2, 1, len(self.REVISION_HEADS) - 2)
+                continue
+            d = r.get('delta') if isinstance(r.get('delta'), dict) else None
+            vals = [r.get('compared'), r.get('changed'), r.get('unchanged'), r.get('missing_in_one')]
+            vals += [d.get(k) for k in ('count', 'min', 'mean', 'max')] if d else [None] * 4
+            for c, v in enumerate(vals, start=2):
+                tip = None
+                if c >= 6 and d is None:
+                    tip = 'no Δ: a region keyword (IDs are categories)' if r.get('kind') == 'region' \
+                        else 'no changed cell with a value in both versions'
+                self.geo_table.setItem(n, c, self._table_item('' if v is None else fmt(v), tip))
+        self.geo_table.resizeColumnsToContents()
+        self._table_rows = rows
+        a = stats.get('activity') if isinstance(stats.get('activity'), dict) else {}
+        b = stats.get('basis') if isinstance(stats.get('basis'), dict) else {}
+        lines = [f"Active cells: in both {fmt(a.get('active_both'))} · only in this version "
+                 f"{fmt(a.get('active_only_this'))} · only in the base {fmt(a.get('active_only_base'))} · in neither "
+                 f"{fmt(a.get('inactive_both'))}"]
+        for key, label in (('changed', 'Changed'), ('compared_over', 'Compared over'), ('delta', 'Δ'),
+                           ('unit', 'Unit')):
+            lines.append(f"{label}: {b.get(key) or self.NOT_GIVEN}")
+        if stats.get('grid_identity'):
+            lines.append(f"Grid: {stats['grid_identity']}")
+        self.table_notes.setText('\n'.join(lines))
+        self.table_notes.setVisible(True)
+        self.revision_bar.setVisible(True)
+        self.diff_map_btn.setEnabled(False)
 
     def _table_item(self, text: str, tooltip: str | None = None) -> QTableWidgetItem:
         item = QTableWidgetItem(text)
@@ -2452,7 +2581,13 @@ class NativeQCWorkbench(QWidget):
         self._fetch_and_render_view()
 
     def _on_geo_table_clicked(self, row: int, _col: int):
-        """A cell table row pins its cell, as Core gave it (IJK, active, values)."""
+        """A cell table row pins its cell, as Core gave it (IJK, active, values). A revision comparison row of a
+        property in both versions offers its diff map (#179 D2)."""
+        if self.view_combo.currentText() == 'revision_compare' and 0 <= row < len(self._table_rows):
+            self._revision_row = self._table_rows[row]
+            self.diff_map_btn.setEnabled(self._revision_row.get('presence') == 'both' and
+                                         'diff_map' in ((self._meta or {}).get('views') or []))
+            return
         if self.view_combo.currentText() != 'cells' or not 0 <= row < len(self._table_rows):
             return
         r = self._table_rows[row]
@@ -2465,6 +2600,21 @@ class NativeQCWorkbench(QWidget):
                         'source': 'ARSNT review workbench (Core cell table row)'}
         self._show_cell_actions(anchor, {'cell': {'ijk': [i, j, k], 'active': r.get('active'),
                                                   'values': r.get('values')}})
+
+    def open_diff_map_of_row(self):
+        """Core's diff map of the selected revision comparison row's keyword, against the same base, at layer 1
+        (#179 D2)."""
+        r = getattr(self, '_revision_row', None) or {}
+        base = (self._current_spec or {}).get('base_version_id')
+        if self._client is None or r.get('presence') != 'both' or not base or self.view_combo.findText('diff_map') < 0:
+            return
+        self._building_controls = True
+        self.view_combo.setCurrentText('diff_map')
+        self._building_controls = False
+        self._rebuild_view_controls()
+        spec = {'fig': 'diff_map', 'kw': r['keyword'], 'layer': 1, 'base_version_id': base}
+        self._restore_controls(self._checked_selection(spec, self._meta or {}, False))
+        self._fetch_and_render_view()
 
     def open_layer_map_through_anchor(self):
         """Core's layer map at the pinned cell's layer, with the pinned keyword where the revision has it."""
