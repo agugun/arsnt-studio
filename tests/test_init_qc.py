@@ -226,3 +226,112 @@ def test_native_init_qc_view_stale_acceptance_and_missing_init_view(qtbot):
     assert view.region_canvas._figure is None
     assert view.checks_table.topLevelItemCount() == 1
     assert view.checks_table.topLevelItem(0).text(1) == 'not_available'
+
+
+# --- Backend & Workbench wiring (M3.3 / #177) ---
+
+def _dummy_connection(tmp_path):
+    from arsnt_studio.backend import Connection
+    cfg = tmp_path / 'arsnt.toml'
+    cfg.write_text('dummy = true\n', encoding='utf-8')
+    return Connection(
+        config=cfg, database=tmp_path / 'study.db', file_store=tmp_path, working_dir=tmp_path,
+    )
+
+
+def test_read_init_qc_data_validates_and_runs_cli(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from arsnt_studio.backend import Connection, StudyReader
+
+    conn = _dummy_connection(tmp_path)
+    reader = object.__new__(StudyReader)
+    reader.connection = conn
+    reader.contract = _valid_contract()
+    monkeypatch.setattr(reader, '_verified_cli', lambda: '/usr/bin/arsnt')
+    monkeypatch.setattr(Connection, 'load', classmethod(lambda cls, p: conn))
+
+    with pytest.raises(ValueError, match='positive integer'):
+        reader.read_init_qc_data(0)
+    with pytest.raises(ValueError, match='positive integer'):
+        reader.read_init_qc_data(True)  # type: ignore[arg-type]
+
+    ds = _accepted_dataset(5)
+    seen_cmd = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmd.extend(cmd)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(ds), stderr='')
+
+    monkeypatch.setattr('arsnt_studio.backend.subprocess.run', fake_run)
+    out = reader.read_init_qc_data(5)
+    assert out == ds
+    assert seen_cmd == ['/usr/bin/arsnt', '--config', str(conn.config), 'deck', 'qc-data', '5', '--json']
+
+
+def test_workbench_open_stored_init_and_lifecycle(qtbot, monkeypatch, tmp_path):
+    from arsnt_studio.workbench import NativeQCWorkbench
+
+    wb = NativeQCWorkbench()
+    qtbot.addWidget(wb)
+    wb.set_active(True)
+    wb.set_study('SYNTH_STUDY')
+    wb.set_model_versions([
+        {'kind': 'fluid', 'model_name': 'PVT1', 'version': 1, 'status': 'draft', 'version_id': 10},
+    ])
+
+    conn = _dummy_connection(tmp_path)
+    loaded = []
+
+    def fake_load(c, did):
+        loaded.append((c, did))
+        wb.stored_init.target = (c, did)
+        wb.stored_init.loading = False
+        wb.stored_init.set_dataset(_accepted_dataset(did))
+        wb.stored_init.changed.emit()
+
+    monkeypatch.setattr(wb.stored_init, 'load', fake_load)
+    wb.open_stored_init(conn, 5)
+
+    assert loaded == [(conn, 5)]
+    assert wb._stored_visible
+    assert wb.session_stack.currentWidget() is wb.stored_init
+    assert wb.decision_bar.isHidden()
+    assert 'Stored initialization & FIP QA/QC' in wb.context_label.text()
+
+    # Theme & zoom propagate; model selection change does not clobber stored_init
+    wb.set_theme('dark')
+    wb.stored_init.reset_zoom()
+    assert wb.select_model_version('fluid', 10)
+    assert wb._stored_visible
+    assert wb.session_stack.currentWidget() is wb.stored_init
+
+    # Switching study leaves stored_init cleanly
+    wb.set_study('OTHER_STUDY')
+    assert not wb._stored_visible
+    assert not wb.decision_bar.isHidden()
+
+
+def test_init_view_finished_handles_stale_generation_and_errors(qtbot, monkeypatch, tmp_path):
+    from arsnt_studio.backend import Connection
+
+    view = NativeInitQCView()
+    qtbot.addWidget(view)
+    conn = _dummy_connection(tmp_path)
+    monkeypatch.setattr(Connection, 'load', classmethod(lambda cls, p: conn))
+
+    view.target = (conn, 5)
+    view.loading = True
+    gen = view._generation
+
+    view._finished(gen - 1, _accepted_dataset(5), '')
+    assert view.loading is True
+
+    view._finished(gen, None, 'Core refused')
+    assert view.loading is False
+    assert 'Core refused' in view.header_label.text()
+
+    view.loading = True
+    view._finished(gen, _accepted_dataset(5), '')
+    assert view.loading is False
+    assert 'Deck #5 (SYNTH_DECK' in view.header_label.text()
+

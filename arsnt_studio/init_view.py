@@ -1,11 +1,13 @@
 """Native read-only Initialization & FIP QA/QC view for Core's declared init dataset v1 (#173)."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtWidgets import (
     QHeaderView, QLabel, QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from .backend import Connection, StudyReader
+from .fluid_view import _Signals
 from . import init_data as idata
 from .plot_canvas import NativePlotCanvas
 
@@ -31,11 +33,31 @@ def _make_tree(headers: list[str]) -> QTreeWidget:
     return tree
 
 
+class ReadInit(QRunnable):
+    def __init__(self, generation: int, connection: Connection, deck_id: int):
+        super().__init__()
+        self.generation, self.connection, self.deck_id = generation, connection, deck_id
+        self.signals = _Signals()
+
+    def run(self):
+        try:
+            data = StudyReader(self.connection).read_init_qc_data(self.deck_id)
+        except Exception as exc:
+            self.signals.finished.emit(self.generation, None, str(exc))
+        else:
+            self.signals.finished.emit(self.generation, data, '')
+
+
 class NativeInitQCView(QWidget):
     """Read-only native Qt view for Core's ``arsnt.init_qc_dataset`` v1 payload."""
 
+    changed = Signal()
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self._generation = 0
+        self.target: tuple[Connection, int] | None = None
+        self.loading = False
         self._dataset: dict | None = None
 
         root = QVBoxLayout(self)
@@ -87,6 +109,46 @@ class NativeInitQCView(QWidget):
         current = self.plot_tabs.currentWidget()
         if isinstance(current, NativePlotCanvas):
             current.reset_view()
+
+    def invalidate(self, message: str = 'No stored initialization / FIP deck loaded.') -> None:
+        self._generation += 1
+        self.target = None
+        self.loading = False
+        self.clear(message)
+        self.changed.emit()
+
+    def load(self, connection: Connection, deck_id: int) -> None:
+        self.invalidate()
+        self.target = (connection, deck_id)
+        self.loading = True
+        self.header_label.setText(f'Deck #{deck_id} — loading stored initialization & FIP QA/QC…')
+        self.notice_label.setText('Read-only inspection; human acceptance required.')
+        job = ReadInit(self._generation, connection, deck_id)
+        job.signals.finished.connect(self._finished, Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
+        self.changed.emit()
+
+    def refresh(self) -> None:
+        if self.target and not self.loading:
+            self.load(*self.target)
+
+    def _finished(self, generation: int, data: dict | None, error: str) -> None:
+        if generation != self._generation or self.target is None:
+            return
+        connection, deck_id = self.target
+        self.loading = False
+        try:
+            if Connection.load(connection.config) != connection:
+                raise ValueError('Workspace storage paths changed. Reopen the configuration.')
+            if error:
+                raise ValueError(error)
+            if not isinstance(data, dict) or (data.get('deck') or {}).get('id') != deck_id:
+                raise ValueError('Core returned another deck.')
+            self.set_dataset(data)
+        except Exception as exc:
+            self.clear(f'Could not load stored initialization QA/QC: {exc}')
+            self.notice_label.setText('Read-only inspection; human acceptance required.')
+        self.changed.emit()
 
     def clear(self, message: str = 'No initialization / FIP QA/QC dataset loaded.') -> None:
         self._dataset = None
