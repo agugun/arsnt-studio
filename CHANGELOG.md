@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Wire native stored well QA/QC into ARSNT Studio (`StudyReader.read_well_qc_data` in `backend.py`, async `ReadWell` loader and stored-view lifecycle in `well_view.py`, `Load well QA/QC` button and read-only session switching in `workbench.py`, and `launch_stored_well` in `app.py`) (#101)
+
 - Add native read-only stored well QA/QC reader (`arsnt_studio/well_data.py`) and Qt view (`arsnt_studio/well_view.py`) for Core's declared `arsnt.well_qc_dataset` v1 payload (`arsnt well qc-data <version_id> --json`), validating contract/JSON strictly and rendering trajectory (TVD vs MD with MD completion overlays), per-well ISO-date rate events, field schedule, stored tables, and explicit unavailable QC / scope-gap notices without touching `workbench.py` (#158)
 
 - Add one geological cell filter across the statistics views with Core's numbers: choose layers, a zone and region IDs Core offers, kept while switching between the distributions, crossplot, volumes and grid quality views and greyed on views that take none; the statistics panel leads with Core's count of the active cells that pass, and comments, Core's echo and other revisions restore the filter, naming what a revision lacks (#157)

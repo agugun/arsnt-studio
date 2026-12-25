@@ -564,6 +564,7 @@ class Studio(QMainWindow):
         self.workbench_page.open_requested.connect(self.launch_embedded_workbench)
         self.workbench_page.stored_fluid_requested.connect(self.launch_stored_fluid)
         self.workbench_page.stored_rock_requested.connect(self.launch_stored_rock)
+        self.workbench_page.stored_well_requested.connect(self.launch_stored_well)
         self.workbench_page.resinsight_requested.connect(
             lambda _kind, vid: self.open_in_resinsight(geo_version_id=vid, label=f'geo static view (ID {vid})')
         )
@@ -2839,6 +2840,11 @@ class Studio(QMainWindow):
         if not self.board_fresh or self.reader is None or self.connection is None or self.process is not None:
             return
         self.workbench_page.open_stored_fluid(self.connection, version_id)
+
+    def launch_stored_well(self, version_id: int):
+        if not self.board_fresh or self.reader is None or self.connection is None or self.process is not None:
+            return
+        self.workbench_page.open_stored_well(self.connection, version_id)
 
     def launch_embedded_workbench(self, kind: str, version_id: int, label: str):
         if not self.board_fresh or self.reader is None or self.connection is None:

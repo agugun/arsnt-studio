@@ -1,11 +1,13 @@
 """Native read-only Well Modeling QA/QC view for Core's declared well dataset v1 (#158)."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox, QHBoxLayout, QHeaderView, QLabel, QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from .backend import Connection, StudyReader
+from .fluid_view import _Signals
 from . import well_data as wd
 from .plot_canvas import NativePlotCanvas
 
@@ -31,11 +33,31 @@ def _make_tree(headers: list[str]) -> QTreeWidget:
     return tree
 
 
+class ReadWell(QRunnable):
+    def __init__(self, generation: int, connection: Connection, version: int):
+        super().__init__()
+        self.generation, self.connection, self.version = generation, connection, version
+        self.signals = _Signals()
+
+    def run(self):
+        try:
+            data = StudyReader(self.connection).read_well_qc_data(self.version)
+        except Exception as exc:
+            self.signals.finished.emit(self.generation, None, str(exc))
+        else:
+            self.signals.finished.emit(self.generation, data, '')
+
+
 class NativeWellQCView(QWidget):
     """Read-only native Qt view for Core's ``arsnt.well_qc_dataset`` v1 payload."""
 
+    changed = Signal()
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self._generation = 0
+        self.target: tuple[Connection, int] | None = None
+        self.loading = False
         self._dataset: dict | None = None
 
         root = QVBoxLayout(self)
@@ -102,6 +124,55 @@ class NativeWellQCView(QWidget):
         self.table_tabs.addTab(self.econ_table, 'Econ Limits')
         self.table_tabs.addTab(self.findings_table, 'QC Findings')
         splitter.addWidget(self.table_tabs)
+
+    def set_theme(self, theme: str) -> None:
+        for canvas in (self.trajectory_canvas, self.events_canvas, self.schedule_canvas):
+            canvas.set_theme(theme)
+
+    def reset_zoom(self) -> None:
+        current = self.plot_tabs.currentWidget()
+        if isinstance(current, NativePlotCanvas):
+            current.reset_view()
+
+    def invalidate(self, message: str = 'No stored well revision loaded.') -> None:
+        self._generation += 1
+        self.target = None
+        self.loading = False
+        self.clear(message)
+        self.changed.emit()
+
+    def load(self, connection: Connection, version_id: int) -> None:
+        self.invalidate()
+        self.target = (connection, version_id)
+        self.loading = True
+        self.header_label.setText(f'Well revision ID {version_id} — loading stored well QA/QC…')
+        self.notice_label.setText('Read-only inspection; human approval still required.')
+        job = ReadWell(self._generation, connection, version_id)
+        job.signals.finished.connect(self._finished, Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
+        self.changed.emit()
+
+    def refresh(self) -> None:
+        if self.target and not self.loading:
+            self.load(*self.target)
+
+    def _finished(self, generation: int, data: dict | None, error: str) -> None:
+        if generation != self._generation or self.target is None:
+            return
+        connection, version_id = self.target
+        self.loading = False
+        try:
+            if Connection.load(connection.config) != connection:
+                raise ValueError('Workspace storage paths changed. Reopen the configuration.')
+            if error:
+                raise ValueError(error)
+            if not isinstance(data, dict) or (data.get('revision') or {}).get('version_id') != version_id:
+                raise ValueError('Core returned another well revision.')
+            self.set_dataset(data)
+        except Exception as exc:
+            self.clear(f'Could not load stored well QA/QC: {exc}')
+            self.notice_label.setText('Read-only inspection; human approval still required.')
+        self.changed.emit()
 
     def clear(self, message: str = 'No well QA/QC dataset loaded.') -> None:
         self._dataset = None
