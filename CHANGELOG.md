@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add deterministic CSV export for stored field & regional Fluids-in-Place (`export_fip_csv`, `Export FIP CSV…`) and linked deck component revisions (`export_components_csv`, `Export Components CSV…`) to `NativeInitQCView` (`init_data.py`, `init_view.py`) without touching `workbench.py` or `plot_canvas.py` (#181)
+
 - Wire native initialization and fluid-in-place QA/QC into ARSNT Studio (`StudyReader.read_init_qc_data` in `backend.py`, async `ReadInit` loader and stored-view lifecycle in `init_view.py`, `open_stored_init` in `workbench.py`, and `launch_stored_init` / `Inspect Init & FIP QA/QC` task-card action in `app.py`) (#177)
 
 - Add multi-vector overlay comparison (`+ Overlay`, `Clear overlays`, `active_vectors()`) and non-interpolated CSV export (`export_vectors_csv`, `Export CSV…`) to `NativeSimQCView` (`sim_data.py`, `sim_view.py`) without touching `workbench.py` or `plot_canvas.py` (#175)
