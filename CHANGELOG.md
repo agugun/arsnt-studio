@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add native read-only stored well QA/QC reader (`arsnt_studio/well_data.py`) and Qt view (`arsnt_studio/well_view.py`) for Core's declared `arsnt.well_qc_dataset` v1 payload (`arsnt well qc-data <version_id> --json`), validating contract/JSON strictly and rendering trajectory (TVD vs MD with MD completion overlays), per-well ISO-date rate events, field schedule, stored tables, and explicit unavailable QC / scope-gap notices without touching `workbench.py` (#158)
+
 - Add one geological cell filter across the statistics views with Core's numbers: choose layers, a zone and region IDs Core offers, kept while switching between the distributions, crossplot, volumes and grid quality views and greyed on views that take none; the statistics panel leads with Core's count of the active cells that pass, and comments, Core's echo and other revisions restore the filter, naming what a revision lacks (#157)
 
 - Support proportional ISO 8601 date/datetime axes in the native plot canvas (automatic detection and `type: "date"` axes, nice calendar date ticks, ISO date `range`/`tickvals`/`shapes`/`annotations`, ISO date hover formatting, and ISO date strings in click payloads), preparing for well history, cumulative and schedule views (#155)
@@ -23,6 +25,8 @@
 - Link geological review comments and views both ways: open a comment on the view it was made on with its anchor pinned, show another revision's comment here with what this revision lacks or load its own revision, select a comment from its pin on the map or section, and say when a comment has no view to open (#135)
 
 - Add native geological I/J cross-sections through a Core-confirmed cell or a well, opening a layer-map cell's sections from its pin with Core's own IJK identity, active state and values, labelling physical-coordinate and grid-index views, carrying the selection across revisions with what each lacks reported rather than clamped, and drawing Core's plotly typed-array figures, which the native canvas previously left empty (#133)
+
+- Add native per-SATNUM SCAL table provenance and given/defaulted Corey parameters, exact blank-Pc stored-row links and separate zero-placeholder markers; keep missing and malformed evidence distinct from stored data (#131)
 
 - Add native Core ROCK selector provenance, regional coverage and source-row evidence; retain older rock datasets, distinguish stored selection from actual deck behaviour, and support matching Core database schemas 25 and 26 without migrations or new engineering rules (#129)
 

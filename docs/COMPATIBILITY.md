@@ -248,3 +248,18 @@ selection page consumes the latter when declared. It displays Core evidence
 and navigates to exact ROCK source rows. PVTNUM coverage and actual deck
 behaviour are explicitly not determined, and no acceptance is implied.
 See [the #129 handover](handover/issue-129.md) for the tested pairs and scope.
+
+## Native SCAL table provenance (#131)
+
+Core #492 (`8accf1a`) declares optional `rock_table_origin` in the existing
+rock dataset v1. Studio consumes it only when declared; older Core remains
+supported under the existing schema 25/26 and fingerprint v1/v2 checks.
+The SCAL provenance tab shows origin by SATNUM, source labels, Core-recorded
+Corey values/defaults, and exact stored SWOF/SGOF rows for omitted Pc.
+The original zero remains in the table and is plotted separately (orange
+diamond, no line through the placeholder). Explicit zero supplied in a
+table remains table-supplied. Unmatched spec coordinates have no navigation
+link. Malformed optional evidence is refused by region, not treated as a
+failed stored snapshot. This is not a fitting or regeneration check and
+does not prove laboratory measurements, deck use or engineering acceptance.
+Refresh the selected snapshot to obtain updated spec-origin evidence.
