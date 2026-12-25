@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
@@ -499,6 +500,10 @@ class NativeQCWorkbench(QWidget):
         self.profile_btn.setToolTip("Core's vertical profile down the pinned cell's column, with its property")
         self.profile_btn.clicked.connect(self.open_profile_through_anchor)
         cell_row.addWidget(self.profile_btn)
+        self.layer_map_btn = QPushButton('Layer map at this layer')        # #162
+        self.layer_map_btn.setToolTip("Core's layer map at the pinned cell's layer (K)")
+        self.layer_map_btn.clicked.connect(self.open_layer_map_through_anchor)
+        cell_row.addWidget(self.layer_map_btn)
         left_layout.addLayout(cell_row)
         self._show_cell_actions(None)
 
@@ -522,6 +527,7 @@ class NativeQCWorkbench(QWidget):
         self.spec_tree.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.spec_tree.header().setStretchLastSection(True)
         self.viz_stack.addWidget(self.spec_tree)
+        self.viz_stack.addWidget(self._make_table_page())          # Core's table views (#162)
         plot_layout.addWidget(self.viz_stack, 1)
 
         # Core's numbers for a distributions or crossplot view (M0D.4, #141): shown as Core gives them
@@ -986,6 +992,7 @@ class NativeQCWorkbench(QWidget):
         self._notice('')
         self.viz_stack.setCurrentWidget(self.canvas)
         self.spec_tree.clear()
+        self._clear_table()
         self.findings_table.setRowCount(0)
         self.select_finding(None, redraw=False)
         self._core_figure = None
@@ -1151,6 +1158,12 @@ class NativeQCWorkbench(QWidget):
                 widget.setValue(int(value))
             elif isinstance(widget, QCheckBox):
                 widget.setChecked(bool(value))
+        if spec.get('fig') == 'cells':                    # #162: the page, its size and the cell gone to
+            self.cells_limit.setValue(int(spec.get('limit') or self.CELLS_DEFAULT_LIMIT))
+            self._cells_goto = [int(c) for c in spec['cell']] if spec.get('cell') else None
+            self._cells_offset = int(spec.get('offset') or 0)
+            for spin, c in zip((self.cells_go_i, self.cells_go_j, self.cells_go_k), self._cells_goto or []):
+                spin.setValue(c)
         self._building_controls = False
         if spec.get('fig') in self._filter_views():      # #157: the view's own filter, or none
             self._set_filter(spec.get('filter') or {})
@@ -1280,6 +1293,10 @@ class NativeQCWorkbench(QWidget):
                     b_box.currentIndexChanged.connect(self._on_control_changed)
                     self.dynamic_controls.addWidget(b_box)
                     self._arg_widgets['base_version_id'] = b_box
+        if fig == 'cells':                                # #162: a new cell table starts at its first page
+            self._cells_offset, self._cells_goto = 0, None
+            for spin, n in zip((self.cells_go_i, self.cells_go_j, self.cells_go_k), (self._meta.get('grid') or [])[:3]):
+                spin.setRange(1, max(1, int(n)))
         self._building_controls = False
         self._sync_filter_state()
 
@@ -1308,6 +1325,12 @@ class NativeQCWorkbench(QWidget):
             spec.pop('color_by')
         if spec.get('fig') == 'volumes' and not spec.get('base_version_id'):   # "None": no comparison
             spec.pop('base_version_id', None)
+        if spec['fig'] == 'cells':                        # #162: Core's page, or the page holding a cell
+            spec['limit'] = self.cells_limit.value()
+            if self._cells_goto:
+                spec['cell'] = list(self._cells_goto)
+            else:
+                spec['offset'] = self._cells_offset
         if spec['fig'] in self._filter_views() and self._filter_spec():     # #157: only where Core takes one
             spec['filter'] = self._filter_spec()
         return spec
@@ -1826,6 +1849,8 @@ class NativeQCWorkbench(QWidget):
         if self._building_controls or self._client is None:
             return
         if self.view_combo.currentText() in self._filter_views():
+            if self.view_combo.currentText() == 'cells':  # #162: another set of cells, from its first page
+                self._cells_offset, self._cells_goto = 0, None
             self._fetch_and_render_view()
 
     def _render_stats_body(self, fig: str, stats):
@@ -1980,6 +2005,15 @@ class NativeQCWorkbench(QWidget):
         if col and len(grid) >= 2 and not (1 <= int(col[0]) <= int(grid[0]) and 1 <= int(col[1]) <= int(grid[1])):
             notes.append(f'column ({col[0]}, {col[1]}) is outside the grid of {where} ({grid[0]} x {grid[1]})')
             spec.pop('column')
+        cell = spec.get('cell')
+        if spec.get('fig') == 'cells' and cell and len(cell) == 3 and len(grid) >= 3 and \
+                not 1 <= int(cell[2]) <= int(grid[2]):     # #162: a cell table's cell has its layer too
+            notes.append(f'cell ({cell[0]}, {cell[1]}, {cell[2]}) is outside the layers of {where} (1..{grid[2]})')
+            spec.pop('cell')
+        if spec.get('fig') == 'cells' and spec.get('offset') and len(grid) >= 3 and \
+                int(spec['offset']) >= int(grid[0]) * int(grid[1]) * int(grid[2]):
+            n = int(grid[0]) * int(grid[1]) * int(grid[2])
+            notes.append(f"row {int(spec.pop('offset')) + 1:,} is beyond the {n:,} cells of {where}")
         if 'layer' in spec and len(grid) >= 3 and not 1 <= int(spec['layer']) <= int(grid[2]):
             notes.append(f"layer {spec.pop('layer')} is outside {where} (1..{grid[2]})")
         if spec.get('well') and spec['well'] not in [str(w) for w in meta.get('wells') or []]:
@@ -2051,6 +2085,8 @@ class NativeQCWorkbench(QWidget):
         for btn in (self.section_i_btn, self.section_j_btn):
             btn.setVisible(bool(cell) and has_section)
         self.profile_btn.setVisible(bool(cell) and 'profile' in ((self._meta or {}).get('views') or []))
+        self.layer_map_btn.setVisible(bool(cell) and len(cell) == 3 and self.view_combo.currentText() != 'layer_map'
+                                      and 'layer_map' in ((self._meta or {}).get('views') or []))
         if not cell:
             self.cell_info_label.setText('')
             return
@@ -2107,6 +2143,7 @@ class NativeQCWorkbench(QWidget):
         try:
             res = self._client.view(spec)
         except ReviewClientError as exc:
+            self.viz_stack.setCurrentWidget(self.canvas)
             self.canvas.clear(f'Core could not render view "{spec["fig"]}":\n{exc}')
             self._render_stats('', None)
             return
@@ -2115,10 +2152,23 @@ class NativeQCWorkbench(QWidget):
         if mismatch:
             self._current_spec = None
             self._render_stats('', None)
+            self.viz_stack.setCurrentWidget(self.canvas)
             self.canvas.clear(mismatch)
             self._notice(mismatch)
             return
         self._current_spec = echoed
+        meta = self._meta or {}
+        if echoed.get('fig') in self.TABLE_VIEWS and res.get('figure') is None:     # #162: Core's rows, no plot
+            self._core_figure = None
+            if echoed['fig'] == 'cells':
+                self._cells_offset = int(echoed.get('offset') or 0)
+            self._render_table(echoed['fig'], res.get('stats'))
+            self.basis_label.setText('Table view: rows as Core gives them (no plot)')
+            self._render_stats('', None)
+            self._carry = {'kind': meta.get('kind', ''), 'model_name': meta.get('model_name', ''),
+                           'spec': {k: v for k, v in echoed.items() if k not in ('version_id', 'preview_id')}}
+            return
+        self.viz_stack.setCurrentWidget(self.canvas)
         try:
             self._core_figure = decode_figure(res.get('figure'))
         except TypedArrayError:
@@ -2134,6 +2184,233 @@ class NativeQCWorkbench(QWidget):
                        'spec': {k: v for k, v in echoed.items() if k not in ('version_id', 'preview_id')}}
 
     # ------------------------------------------------------------ QC & anchoring
+    # ------------------------------------------------------------ geo tables (M0D.9, #162)
+    TABLE_VIEWS = ('grid_summary', 'cells')
+    CELLS_DEFAULT_LIMIT, CELLS_MAX_LIMIT = 200, 1000     # Core's page size and cap (D2 on agugun/arsnt#516)
+    NO_VALUE = 'no value (Core)'
+
+    def _make_table_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(3)
+        self.table_title = QLabel('')
+        self.table_title.setWordWrap(True)
+        lay.addWidget(self.table_title)
+        self.table_filter_label = QLabel('')
+        self.table_filter_label.setWordWrap(True)
+        self.table_filter_label.setVisible(False)
+        lay.addWidget(self.table_filter_label)
+        self.cells_bar = QWidget()
+        bar = QHBoxLayout(self.cells_bar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        self.cells_prev_btn = QPushButton('Previous')
+        self.cells_prev_btn.clicked.connect(lambda: self.cells_page(-1))
+        bar.addWidget(self.cells_prev_btn)
+        self.cells_next_btn = QPushButton('Next')
+        self.cells_next_btn.clicked.connect(lambda: self.cells_page(1))
+        bar.addWidget(self.cells_next_btn)
+        self.cells_rows_label = QLabel('')
+        bar.addWidget(self.cells_rows_label, 1)
+        bar.addWidget(QLabel('Rows per page:'))
+        self.cells_limit = QSpinBox()
+        self.cells_limit.setRange(1, self.CELLS_MAX_LIMIT)
+        self.cells_limit.setValue(self.CELLS_DEFAULT_LIMIT)
+        self.cells_limit.setToolTip("Core's page size: 1 to 1,000 rows, 200 by default")
+        self.cells_limit.valueChanged.connect(self._on_cells_limit_changed)
+        bar.addWidget(self.cells_limit)
+        bar.addWidget(QLabel('Go to cell I, J, K:'))
+        self.cells_go_i, self.cells_go_j, self.cells_go_k = QSpinBox(), QSpinBox(), QSpinBox()
+        for spin in (self.cells_go_i, self.cells_go_j, self.cells_go_k):
+            spin.setRange(1, 1)
+            bar.addWidget(spin)
+        self.cells_go_btn = QPushButton('Go')
+        self.cells_go_btn.setToolTip("Core's page holding this cell, with its row selected")
+        self.cells_go_btn.clicked.connect(self.go_to_cell)
+        bar.addWidget(self.cells_go_btn)
+        lay.addWidget(self.cells_bar)
+        self.geo_table = QTableWidget(0, 0)
+        self.geo_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.geo_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.geo_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.geo_table.setAlternatingRowColors(True)
+        self.geo_table.cellClicked.connect(self._on_geo_table_clicked)      # the engineer's click pins the cell
+        lay.addWidget(self.geo_table, 1)
+        self.table_page = page
+        self._table_rows: list[dict] = []
+        self._cells_offset, self._cells_goto = 0, None
+        return page
+
+    def _clear_table(self):
+        self.geo_table.clear()
+        self.geo_table.setRowCount(0)
+        self.geo_table.setColumnCount(0)
+        self._table_rows = []
+        self.table_title.setText('')
+        self.table_filter_label.setVisible(False)
+
+    def _render_table(self, fig: str, stats):
+        """Core's rows as Core gives them: no value of Studio's, no sorting, a missing value left empty."""
+        self.viz_stack.setCurrentWidget(self.table_page)
+        self._clear_table()
+        self.cells_bar.setVisible(fig == 'cells')
+        name = 'Grid summary' if fig == 'grid_summary' else 'Cell properties'
+        if not isinstance(stats, dict):
+            self.table_title.setText(f'{name} (Core): {self.NOT_GIVEN} (this Core predates agugun/arsnt#516)')
+            self.cells_bar.setVisible(False)
+            return
+        if fig == 'grid_summary':
+            self._render_grid_summary(stats)
+        else:
+            self._render_cells(stats)
+
+    def _table_item(self, text: str, tooltip: str | None = None) -> QTableWidgetItem:
+        item = QTableWidgetItem(text)
+        if tooltip:
+            item.setToolTip(tooltip)
+        return item
+
+    def _render_grid_summary(self, stats: dict):
+        self.table_title.setText('Grid summary (Core)')
+        rows = [r for r in stats.get('rows') or [] if isinstance(r, dict)]
+        self.geo_table.setColumnCount(4)
+        self.geo_table.setHorizontalHeaderLabels(['Item', 'Value', 'Unit', 'Source'])
+        self.geo_table.setRowCount(len(rows))
+        for n, r in enumerate(rows):
+            value = self._table_item(self._fmt_core(r.get('value')))
+            if r.get('value') == 'not recorded':          # Core records none: said as Core says it
+                font = value.font()
+                font.setItalic(True)
+                value.setFont(font)
+            for col, item in enumerate((self._table_item(str(r.get('label') or r.get('key') or '')), value,
+                                        self._table_item(str(r.get('unit') or '')),
+                                        self._table_item(str(r.get('source') or '')))):
+                self.geo_table.setItem(n, col, item)
+        self.geo_table.resizeColumnsToContents()
+
+    @staticmethod
+    def _source_tooltip(s) -> str:
+        """Where Core holds a keyword, from Core's `sources` record."""
+        if not isinstance(s, dict):
+            return 'source not recorded (Core)'
+        if s.get('kind') == 'constant':
+            return f"constant {s.get('value')} (Core)"
+        what = {'imported': 'imported file', 'built': 'file written by the build'}.get(s.get('kind'), 'stored file')
+        text = f"{what} {s.get('file', '')}" + (f" ({s['in']})" if s.get('in') else '')
+        return text + ('' if s.get('sha256_matches', True) else
+                       ', changed since it was registered (sha256 differs): not read') + ' (Core)'
+
+    def _render_cells(self, stats: dict):
+        units = stats.get('units') if isinstance(stats.get('units'), dict) else {}
+
+        def head(label, key):
+            return f'{label} ({units[key]})' if units.get(key) else f'{label} (unit not recorded)'
+        keywords = [str(k) for k in stats.get('keywords') or []]
+        heads = ['I', 'J', 'K', 'Global index', 'Active index', 'Active', head('Depth', 'depth'),
+                 head('Bulk volume', 'bulk_volume'), head('Pore volume', 'pore_volume'), *keywords]
+        self.geo_table.setColumnCount(len(heads))
+        self.geo_table.setHorizontalHeaderLabels(heads)
+        tips = {3: stats.get('global_index'), 4: stats.get('active_index')}
+        sources = stats.get('sources') if isinstance(stats.get('sources'), dict) else {}
+        for n, kw in enumerate(keywords):
+            tips[9 + n] = self._source_tooltip(sources.get(kw))
+        for col, tip in tips.items():
+            if tip:
+                self.geo_table.horizontalHeaderItem(col).setToolTip(str(tip))
+        rows = [r for r in stats.get('rows') or [] if isinstance(r, dict)]
+        self._table_rows = rows
+        self.geo_table.setRowCount(len(rows))
+        grey = self.palette().brush(QPalette.Disabled, QPalette.Text)
+        for n, r in enumerate(rows):
+            ijk = r.get('ijk') or [None, None, None]
+            values = r.get('values') if isinstance(r.get('values'), dict) else {}
+            cells = [*ijk, r.get('global_index'), r.get('active_index'),
+                     'yes' if r.get('active') else 'no (ACTNUM 0)', r.get('depth'), r.get('bulk_volume'),
+                     r.get('pore_volume'), *[values.get(kw) for kw in keywords]]
+            for col, v in enumerate(cells):
+                if v is None:                             # Core's null: empty, never 0
+                    item = self._table_item('', self.NO_VALUE)
+                else:
+                    item = self._table_item(v if isinstance(v, str) else self._fmt_core(v))
+                if r.get('active') is False:              # inactive: greyed, its stored values shown
+                    item.setForeground(grey)
+                self.geo_table.setItem(n, col, item)
+        self.geo_table.resizeColumnsToContents()
+        total, off = int(stats.get('total') or 0), int(stats.get('offset') or 0)
+        self.table_title.setText('Cell properties (Core)' + ('' if stats.get('geometry', True) else
+                                 ': no cell geometry in this revision, so no depth or volumes'))
+        self.cells_rows_label.setText(f'Rows {off + 1:,}–{off + len(rows):,} of {total:,} (Core)' if rows else
+                                      f'No rows (Core: {total:,} cells)')
+        self.cells_prev_btn.setEnabled(off > 0)
+        self.cells_next_btn.setEnabled(off + len(rows) < total)
+        if stats.get('limit'):
+            self._building_controls, was = True, self._building_controls
+            self.cells_limit.setValue(int(stats['limit']))
+            self._building_controls = was
+        f = stats.get('filter')
+        if isinstance(f, dict):                           # Core's own line on what the filter left (#157)
+            self.table_filter_label.setText(f"Cell filter: {f.get('text') or self.NOT_GIVEN}")
+            font = self.table_filter_label.font()
+            font.setBold(bool(f.get('empty')))
+            self.table_filter_label.setFont(font)
+            self.table_filter_label.setVisible(True)
+        cell = stats.get('cell')
+        if cell:                                          # the cell gone to: its row selected, not pinned
+            row = next((n for n, r in enumerate(rows) if list(r.get('ijk') or []) == list(cell)), None)
+            if row is not None:
+                self.geo_table.selectRow(row)
+                self.geo_table.scrollToItem(self.geo_table.item(row, 0))
+
+    def cells_page(self, step: int):
+        if self._client is None or self.view_combo.currentText() != 'cells':
+            return
+        self._cells_goto = None
+        self._cells_offset = max(0, self._cells_offset + step * self.cells_limit.value())
+        self._fetch_and_render_view()
+
+    def _on_cells_limit_changed(self):
+        if self._building_controls or self._client is None or self.view_combo.currentText() != 'cells':
+            return
+        self._cells_goto = None
+        self._fetch_and_render_view()
+
+    def go_to_cell(self):
+        if self._client is None or self.view_combo.currentText() != 'cells':
+            return
+        self._cells_goto = [self.cells_go_i.value(), self.cells_go_j.value(), self.cells_go_k.value()]
+        self._notice('')
+        self._fetch_and_render_view()
+
+    def _on_geo_table_clicked(self, row: int, _col: int):
+        """A cell table row pins its cell, as Core gave it (IJK, active, values)."""
+        if self.view_combo.currentText() != 'cells' or not 0 <= row < len(self._table_rows):
+            return
+        r = self._table_rows[row]
+        if not isinstance(r.get('ijk'), list) or len(r['ijk']) != 3:
+            return
+        i, j, k = (int(c) for c in r['ijk'])
+        anchor, label = {'cell': [i, j, k]}, f'cell {i},{j},{k}'
+        self._set_anchor(anchor, label)
+        self._pinned = {'label': label, 'anchor': anchor, 'figure': 'cells',
+                        'source': 'ARSNT review workbench (Core cell table row)'}
+        self._show_cell_actions(anchor, {'cell': {'ijk': [i, j, k], 'active': r.get('active'),
+                                                  'values': r.get('values')}})
+
+    def open_layer_map_through_anchor(self):
+        """Core's layer map at the pinned cell's layer, with the pinned keyword where the revision has it."""
+        cell = (self._active_anchor or {}).get('cell')
+        if self._client is None or not cell or len(cell) != 3 or self.view_combo.findText('layer_map') < 0:
+            return
+        kw = self._active_anchor.get('kw')
+        self._building_controls = True
+        self.view_combo.setCurrentText('layer_map')
+        self._building_controls = False
+        self._rebuild_view_controls()
+        spec = {'fig': 'layer_map', 'layer': int(cell[2]), **({'kw': kw} if kw else {})}
+        self._restore_controls(self._checked_selection(spec, self._meta or {}, False))
+        self._fetch_and_render_view()
+        self._show_cell_actions(self._active_anchor)
+
     def _render_findings(self, findings: list[dict]):
         self.findings_table.setRowCount(len(findings))
         counts = {'pass': 0, 'warn': 0, 'fail': 0}
