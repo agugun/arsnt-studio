@@ -1,9 +1,12 @@
 """Native read-only Well Modeling QA/QC view for Core's declared well dataset v1 (#158)."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QHeaderView, QLabel, QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
+    QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .backend import Connection, StudyReader
@@ -77,12 +80,33 @@ class NativeWellQCView(QWidget):
         self.notice_label.setWordWrap(True)
         root.addWidget(self.notice_label)
 
-        # Well selector bar
+        # Well selector & CSV export bar
         ctrl = QHBoxLayout()
         ctrl.addWidget(QLabel('Well:'))
         self.well_combo = QComboBox()
         self.well_combo.currentTextChanged.connect(self._on_well_changed)
         ctrl.addWidget(self.well_combo)
+
+        self.export_wells_btn = QPushButton('Export Wells CSV…')
+        self.export_wells_btn.setEnabled(False)
+        self.export_wells_btn.clicked.connect(
+            lambda: self._export_dialog('Export well summaries as CSV', 'wells_summary.csv', self.export_wells_csv),
+        )
+        ctrl.addWidget(self.export_wells_btn)
+
+        self.export_completions_btn = QPushButton('Export Completions CSV…')
+        self.export_completions_btn.setEnabled(False)
+        self.export_completions_btn.clicked.connect(
+            lambda: self._export_dialog('Export well completions as CSV', 'well_completions.csv', self.export_completions_csv),
+        )
+        ctrl.addWidget(self.export_completions_btn)
+
+        self.export_events_btn = QPushButton('Export Events CSV…')
+        self.export_events_btn.setEnabled(False)
+        self.export_events_btn.clicked.connect(
+            lambda: self._export_dialog('Export well events as CSV', 'well_events.csv', self.export_events_csv),
+        )
+        ctrl.addWidget(self.export_events_btn)
         ctrl.addStretch(1)
         root.addLayout(ctrl)
 
@@ -184,6 +208,45 @@ class NativeWellQCView(QWidget):
             self.notice_label.setText('Read-only inspection; human approval still required.')
         self.changed.emit()
 
+    def _update_export_controls(self) -> None:
+        has_ds = self._dataset is not None
+        tables = (self._dataset.get('tables') or {}) if has_ds else {}
+        self.export_wells_btn.setEnabled(bool(has_ds and self._dataset.get('well_summaries')))
+        self.export_completions_btn.setEnabled(bool(has_ds and tables.get('well_completions')))
+        self.export_events_btn.setEnabled(bool(has_ds and tables.get('well_events')))
+
+    def export_wells_csv(self, path: str | Path) -> Path:
+        if self._dataset is None:
+            raise ValueError('No well dataset loaded for CSV export.')
+        dest = Path(path)
+        dest.write_text(wd.export_wells_csv(self._dataset), encoding='utf-8')
+        return dest
+
+    def export_completions_csv(self, path: str | Path, well_name: str | None = None) -> Path:
+        if self._dataset is None:
+            raise ValueError('No well dataset loaded for CSV export.')
+        dest = Path(path)
+        dest.write_text(wd.export_completions_csv(self._dataset, well_name=well_name), encoding='utf-8')
+        return dest
+
+    def export_events_csv(self, path: str | Path, well_name: str | None = None) -> Path:
+        if self._dataset is None:
+            raise ValueError('No well dataset loaded for CSV export.')
+        dest = Path(path)
+        dest.write_text(wd.export_events_csv(self._dataset, well_name=well_name), encoding='utf-8')
+        return dest
+
+    def _export_dialog(self, title: str, default_name: str, writer_fn) -> None:
+        if self._dataset is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, title, default_name, 'CSV files (*.csv)')
+        if not path:
+            return
+        try:
+            writer_fn(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Could not export CSV', str(exc))
+
     def clear(self, message: str = 'No well QA/QC dataset loaded.') -> None:
         self._dataset = None
         self.header_label.setText(message)
@@ -199,9 +262,11 @@ class NativeWellQCView(QWidget):
             self.trajectory_table, self.groups_table, self.econ_table, self.findings_table,
         ):
             tbl.clear()
+        self._update_export_controls()
 
     def set_dataset(self, dataset: dict) -> None:
         self._dataset = dataset
+        self._update_export_controls()
         rev = dataset['revision']
         counts = dataset['counts']
         geo = rev.get('geo_revision')

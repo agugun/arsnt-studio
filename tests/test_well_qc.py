@@ -530,3 +530,63 @@ def test_well_view_renders_plan_pressure_and_field_map_tabs(qtbot):
         assert canvas._figure is None
 
 
+# --- M0E.5: Well summaries, completions, and events CSV export (#185) ---
+
+def test_well_data_csv_exporters_and_filtering():
+    ds = _populated_dataset(42)
+
+    wells_lines = wd.export_wells_csv(ds).splitlines()
+    assert wells_lines[0].startswith('well_name,well_type,preferred_phase,')
+    assert len(wells_lines) == 3
+    assert wells_lines[1].startswith('P-1,PRODUCER,OIL,G_PROD,md_trajectory,3,1,1,1,1,true')
+
+    comp_all = wd.export_completions_csv(ds).splitlines()
+    assert len(comp_all) == 3
+    comp_p1 = wd.export_completions_csv(ds, well_name='P-1').splitlines()
+    assert len(comp_p1) == 2
+    assert comp_p1[1].startswith('P-1,2025-01-01,OPEN,5,6,1,3,2000,2400')
+
+    ev_all = wd.export_events_csv(ds).splitlines()
+    assert len(ev_all) == 4
+    ev_i1 = wd.export_events_csv(ds, well_name='I-1').splitlines()
+    assert len(ev_i1) == 2
+    assert 'I-1,2025-01-01,history,OPEN,RATE,,,,,600,260,' == ev_i1[1]
+
+    ijk = _ijk_only_dataset(99)
+    with pytest.raises(ValueError, match='No stored well events'):
+        wd.export_events_csv(ijk)
+
+
+def test_native_well_qc_view_csv_export_buttons_and_files(qtbot, tmp_path):
+    view = NativeWellQCView()
+    qtbot.addWidget(view)
+
+    assert not view.export_wells_btn.isEnabled()
+    assert not view.export_completions_btn.isEnabled()
+    assert not view.export_events_btn.isEnabled()
+
+    view.set_dataset(_populated_dataset(42))
+    assert view.export_wells_btn.isEnabled()
+    assert view.export_completions_btn.isEnabled()
+    assert view.export_events_btn.isEnabled()
+
+    w_out = view.export_wells_csv(tmp_path / 'wells.csv')
+    c_out = view.export_completions_csv(tmp_path / 'comps.csv', well_name='P-1')
+    e_out = view.export_events_csv(tmp_path / 'events.csv')
+    assert 'P-1,PRODUCER' in w_out.read_text(encoding='utf-8')
+    assert len(c_out.read_text(encoding='utf-8').splitlines()) == 2
+    assert len(e_out.read_text(encoding='utf-8').splitlines()) == 4
+
+    # IJK-only dataset has no events -> export_events_btn disabled, others enabled
+    view.set_dataset(_ijk_only_dataset(99))
+    assert view.export_wells_btn.isEnabled()
+    assert view.export_completions_btn.isEnabled()
+    assert not view.export_events_btn.isEnabled()
+
+    view.clear('Cleared')
+    assert not view.export_wells_btn.isEnabled()
+    assert not view.export_completions_btn.isEnabled()
+    assert not view.export_events_btn.isEnabled()
+
+
+
