@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Accept matching Core contract 1 and database schema 27 (additive laboratory SCAL storage), retain schema 25/26 and strict future/mismatch/pending-upgrade refusal, and verify all five native QC dataset readers with actual fresh and Core-upgraded schema-27 workspaces (#188)
+
 - Workbench: a property statistics table from Core with every property's count, missing values, range, mean, spread, P10/P50/P90 and values outside existing QC limits, for the whole version or by region ID, by cell or pore volume, with the cell filter, and a row's histogram one click away (#187)
 
 - Add deterministic CSV export for stored well summaries (`export_wells_csv`, `Export Wells CSV…`), completions (`export_completions_csv`, `Export Completions CSV…`), and events (`export_events_csv`, `Export Events CSV…`) to `NativeWellQCView` (`well_data.py`, `well_view.py`) (#185)

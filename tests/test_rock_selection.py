@@ -110,10 +110,10 @@ def test_native_navigation_and_invalidation(qtbot):
     assert not s.details.toPlainText()
 
 
-@pytest.mark.parametrize('schema', [25, 26])
+@pytest.mark.parametrize('schema', [25, 26, 27])
 def test_database_supported_and_contract_matches(workspace, monkeypatch, schema):
     with sqlite3.connect(workspace.database) as con:
-        if schema == 26:
+        if schema >= 26:
             con.execute("ALTER TABLE res_model_versions ADD COLUMN rock_selector TEXT NOT NULL DEFAULT 'PVTNUM' CHECK(rock_selector IN ('PVTNUM','ROCKNUM'))")
         con.execute(f'PRAGMA user_version={schema}')
     before = workspace.database.read_bytes()
@@ -124,7 +124,7 @@ def test_database_supported_and_contract_matches(workspace, monkeypatch, schema)
     assert workspace.database.read_bytes() == before
 
 
-@pytest.mark.parametrize('db_schema,reported', [(25, 26), (26, 25)])
+@pytest.mark.parametrize('db_schema,reported', [(25, 26), (26, 25), (26, 27), (27, 26), (25, 27), (27, 25)])
 def test_schema_disagreement_refused(workspace, monkeypatch, db_schema, reported):
     with sqlite3.connect(workspace.database) as con:
         con.execute(f'PRAGMA user_version={db_schema}')
