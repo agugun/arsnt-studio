@@ -405,3 +405,68 @@ def field_map_figure(dataset: dict) -> dict | None:
         },
     }
 
+
+def _csv_cell(val) -> str:
+    if val is None:
+        return ''
+    if isinstance(val, bool):
+        return 'true' if val else 'false'
+    if isinstance(val, float):
+        return f'{val:.12g}'
+    return str(val)
+
+
+def _write_csv(headers: list[str], rows: list[list[str]]) -> str:
+    import csv
+    import io
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator='\n')
+    writer.writerow(headers)
+    writer.writerows(rows)
+    return buf.getvalue()
+
+
+def export_wells_csv(dataset: dict) -> str:
+    """Export stored per-well summaries as deterministic CSV."""
+    summaries = [s for s in (dataset.get('well_summaries') or []) if isinstance(s, dict)]
+    if not summaries:
+        raise ValueError('No stored well summaries available for CSV export.')
+    cols = [
+        'well_name', 'well_type', 'preferred_phase', 'group_name', 'coordinate_mode',
+        'trajectory_station_count', 'completion_count', 'open_completion_count',
+        'history_event_count', 'prediction_event_count', 'has_econ_limits',
+    ]
+    rows = [[_csv_cell(s.get(c)) for c in cols] for s in summaries]
+    return _write_csv(cols, rows)
+
+
+def export_completions_csv(dataset: dict, well_name: str | None = None) -> str:
+    """Export stored well completions as deterministic CSV, optionally filtered to one well."""
+    all_rows = [c for c in ((dataset.get('tables') or {}).get('well_completions') or []) if isinstance(c, dict)]
+    if well_name:
+        all_rows = [c for c in all_rows if c.get('well_name') == well_name]
+    if not all_rows:
+        raise ValueError('No stored well completions available for CSV export.')
+    cols = [
+        'well_name', 'event_date', 'state', 'i', 'j', 'k1', 'k2',
+        'top_md', 'bottom_md', 'diameter', 'skin', 'conn_factor', 'kh',
+    ]
+    rows = [[_csv_cell(c.get(k)) for k in cols] for c in all_rows]
+    return _write_csv(cols, rows)
+
+
+def export_events_csv(dataset: dict, well_name: str | None = None) -> str:
+    """Export stored well events as deterministic CSV, optionally filtered to one well."""
+    all_rows = [e for e in ((dataset.get('tables') or {}).get('well_events') or []) if isinstance(e, dict)]
+    if well_name:
+        all_rows = [e for e in all_rows if e.get('well_name') == well_name]
+    if not all_rows:
+        raise ValueError('No stored well events available for CSV export.')
+    cols = [
+        'well_name', 'event_date', 'mode', 'status', 'control',
+        'oil_rate', 'water_rate', 'gas_rate', 'liquid_rate', 'inj_rate', 'bhp', 'thp',
+    ]
+    rows = [[_csv_cell(e.get(k)) for k in cols] for e in all_rows]
+    return _write_csv(cols, rows)
+
