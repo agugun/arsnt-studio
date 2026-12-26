@@ -91,6 +91,12 @@ class NativeInitQCView(QWidget):
         self.export_components_btn.clicked.connect(self._export_components_dialog)
         self.export_components_btn.setEnabled(False)
         ctrl.addWidget(self.export_components_btn)
+
+        self.export_fip_closure_btn = QPushButton('Export FIP Closure CSV…')
+        self.export_fip_closure_btn.setToolTip('Export regional-vs-field FIP closure reconciliation as CSV')
+        self.export_fip_closure_btn.clicked.connect(self._export_fip_closure_dialog)
+        self.export_fip_closure_btn.setEnabled(False)
+        ctrl.addWidget(self.export_fip_closure_btn)
         ctrl.addStretch(1)
         root.addLayout(ctrl)
 
@@ -178,8 +184,15 @@ class NativeInitQCView(QWidget):
         has_fip = iv_ok and bool((self._dataset.get('init_view') or {}).get('in_place')
                                  or (self._dataset.get('init_view') or {}).get('regions'))
         has_comps = has_ds and bool(self._dataset.get('components'))
+        fip_rec = self._dataset.get('fip_reconciliation') if has_ds else None
+        has_closure = (
+            isinstance(fip_rec, dict)
+            and fip_rec.get('status') == 'available'
+            and any(isinstance(p, dict) for p in (fip_rec.get('phases') or []))
+        )
         self.export_fip_btn.setEnabled(bool(has_fip))
         self.export_components_btn.setEnabled(bool(has_comps))
+        self.export_fip_closure_btn.setEnabled(bool(has_closure))
 
     def export_fip_csv(self, path: str | Path) -> Path:
         """Write stored field & regional Fluids-in-Place to CSV at ``path``."""
@@ -195,6 +208,14 @@ class NativeInitQCView(QWidget):
             raise ValueError('No initialization dataset loaded for components CSV export.')
         dest = Path(path)
         dest.write_text(idata.export_components_csv(self._dataset), encoding='utf-8')
+        return dest
+
+    def export_fip_closure_csv(self, path: str | Path) -> Path:
+        """Write regional-vs-field FIP closure reconciliation to CSV at ``path``."""
+        if self._dataset is None:
+            raise ValueError('No initialization dataset loaded for FIP closure CSV export.')
+        dest = Path(path)
+        dest.write_text(idata.export_fip_closure_csv(self._dataset), encoding='utf-8')
         return dest
 
     def _export_fip_dialog(self) -> None:
@@ -224,6 +245,20 @@ class NativeInitQCView(QWidget):
             self.export_components_csv(path)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, 'Could not export components CSV', str(exc))
+
+    def _export_fip_closure_dialog(self) -> None:
+        if self._dataset is None:
+            return
+        deck_id = (self._dataset.get('deck') or {}).get('id', 'deck')
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Export regional FIP closure as CSV', f'deck_{deck_id}_fip_closure.csv', 'CSV files (*.csv)',
+        )
+        if not path:
+            return
+        try:
+            self.export_fip_closure_csv(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Could not export FIP closure CSV', str(exc))
 
     def clear(self, message: str = 'No initialization / FIP QA/QC dataset loaded.') -> None:
         self._dataset = None

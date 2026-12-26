@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add deterministic CSV export for Core's numerical convergence diagnostics (`export_numerical_csv`, `Export Numerical CSV…` in `sim_data.py`/`sim_view.py`) and regional-vs-field FIP closure reconciliation (`export_fip_closure_csv`, `Export FIP Closure CSV…` in `init_data.py`/`init_view.py`) (#195)
+
 - Display Core's additive numerical convergence diagnostics (`Numerical Convergence` tab in `NativeSimQCView`) and regional-vs-field FIP closure reconciliation (`FIP Closure` tab and mismatch banner in `NativeInitQCView`), degrading gracefully when omitted by older Core versions (#192)
 
 - Accept matching Core contract 1 and database schema 27 (additive laboratory SCAL storage), retain schema 25/26 and strict future/mismatch/pending-upgrade refusal, and verify all five native QC dataset readers with actual fresh and Core-upgraded schema-27 workspaces (#188)

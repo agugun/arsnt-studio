@@ -109,6 +109,12 @@ class NativeSimQCView(QWidget):
         self.export_csv_btn.clicked.connect(self._export_csv_dialog)
         self.export_csv_btn.setEnabled(False)
         ctrl.addWidget(self.export_csv_btn)
+
+        self.export_numerical_btn = QPushButton('Export Numerical CSV…')
+        self.export_numerical_btn.setToolTip('Export Core numerical convergence diagnostics as CSV')
+        self.export_numerical_btn.clicked.connect(self._export_numerical_dialog)
+        self.export_numerical_btn.setEnabled(False)
+        ctrl.addWidget(self.export_numerical_btn)
         root.addLayout(ctrl)
 
         self.overlay_label = QLabel('')
@@ -399,13 +405,39 @@ class NativeSimQCView(QWidget):
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, 'Could not export CSV', str(exc))
 
+    def export_numerical_csv(self, path: str | Path) -> Path:
+        """Write Core numerical convergence diagnostics to CSV at ``path``."""
+        if self._dataset is None:
+            raise ValueError('No simulation dataset loaded for numerical CSV export.')
+        csv_text = sd.export_numerical_csv(self._dataset)
+        dest = Path(path)
+        dest.write_text(csv_text, encoding='utf-8')
+        return dest
+
+    def _export_numerical_dialog(self) -> None:
+        if self._dataset is None:
+            return
+        run_id = (self._dataset.get('run') or {}).get('id', 'run')
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Export numerical convergence diagnostics as CSV', f'run_{run_id}_numerical.csv', 'CSV files (*.csv)',
+        )
+        if not path:
+            return
+        try:
+            self.export_numerical_csv(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Could not export numerical CSV', str(exc))
+
     def _update_overlay_controls(self) -> None:
         has_ds = self._dataset is not None
         has_vec = bool(self.vector_combo.currentText().strip())
         has_active = bool(self.active_vectors())
+        num_diag = self._dataset.get('numerical_diagnostics') if has_ds else None
+        has_num = isinstance(num_diag, dict) and str(num_diag.get('status') or 'not_available') != 'not_available'
         self.overlay_btn.setEnabled(has_ds and has_vec and len(self._overlay_vectors) < 6)
         self.clear_overlays_btn.setEnabled(bool(self._overlay_vectors))
         self.export_csv_btn.setEnabled(has_ds and has_active)
+        self.export_numerical_btn.setEnabled(has_num)
         if self._overlay_vectors:
             self.overlay_label.setText('Overlays: ' + ', '.join(self._overlay_vectors))
         else:

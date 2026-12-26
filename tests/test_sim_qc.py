@@ -532,4 +532,59 @@ def test_native_sim_qc_view_numerical_diagnostics_partial_unavailable_and_older_
     assert rows_partial['Convergence warnings'] == 'none recorded'
 
 
+# --- M4.7: Numerical convergence diagnostics CSV export (#195) ---
+
+def test_export_numerical_csv_and_view_button(qtbot, tmp_path):
+    view = NativeSimQCView()
+    qtbot.addWidget(view)
+    assert not view.export_numerical_btn.isEnabled()
+
+    # Older Core omits numerical_diagnostics -> disabled & raises
+    ds_old = _done_dataset(7)
+    ds_old.pop('numerical_diagnostics', None)
+    view.set_dataset(ds_old)
+    assert not view.export_numerical_btn.isEnabled()
+    with pytest.raises(ValueError, match='not provided'):
+        sd.export_numerical_csv(ds_old)
+
+    # not_available -> disabled & raises
+    ds_unavail = _done_dataset(7)
+    ds_unavail['numerical_diagnostics'] = {
+        'status': 'not_available',
+        'reason': 'log file not found',
+    }
+    view.set_dataset(ds_unavail)
+    assert not view.export_numerical_btn.isEnabled()
+    with pytest.raises(ValueError, match='not available'):
+        sd.export_numerical_csv(ds_unavail)
+
+    # available -> enabled & deterministic CSV
+    ds_ok = _done_dataset(7)
+    ds_ok['numerical_diagnostics'] = {
+        'status': 'available',
+        'reason': None,
+        'total_time_steps': 124,
+        'nonlinear_iterations': 412,
+        'linear_iterations': 1980,
+        'failed_time_steps': 3,
+        'timestep_cuts': 5,
+        'solver_time_s': 42.75,
+        'convergence_warnings': ['Timestep chopped at report step 4'],
+    }
+    view.set_dataset(ds_ok)
+    assert view.export_numerical_btn.isEnabled()
+
+    out = view.export_numerical_csv(tmp_path / 'numerical.csv')
+    lines = out.read_text(encoding='utf-8').splitlines()
+    assert lines[0] == 'metric,value'
+    assert 'status,available' in lines
+    assert 'total_time_steps,124' in lines
+    assert 'solver_time_s,42.75' in lines
+    assert 'warning_1,Timestep chopped at report step 4' in lines
+
+    view.clear('Cleared')
+    assert not view.export_numerical_btn.isEnabled()
+
+
+
 
