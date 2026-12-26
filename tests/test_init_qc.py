@@ -385,3 +385,107 @@ def test_native_init_qc_view_csv_export_buttons_and_files(qtbot, tmp_path):
     assert not view.export_components_btn.isEnabled()
 
 
+# --- M3.6: Regional FIP closure diagnostics tab & banner (#192) ---
+
+def _init_tree_rows(tree):
+    return [
+        [tree.topLevelItem(i).text(c) for c in range(tree.columnCount())]
+        for i in range(tree.topLevelItemCount())
+    ]
+
+
+def test_native_init_qc_view_fip_closure_closed_and_mismatch_banner(qtbot):
+    view = NativeInitQCView()
+    qtbot.addWidget(view)
+
+    # All phases closed -> no mismatch banner
+    ds_closed = _accepted_dataset(5)
+    ds_closed['fip_reconciliation'] = {
+        'status': 'available',
+        'reason': None,
+        'basis': 'stored_region_sum_vs_field_total',
+        'relative_tolerance': 1e-4,
+        'phases': [
+            {
+                'phase': 'oil',
+                'field_key': 'FOIP',
+                'region_key': 'ROIP',
+                'region_count': 2,
+                'field_value': 1250000.0,
+                'region_sum': 1250000.0,
+                'abs_delta': 0.0,
+                'rel_delta': 0.0,
+                'unit': 'SM3',
+                'closed': True,
+            },
+        ],
+        'all_closed': True,
+    }
+    view.set_dataset(ds_closed)
+    assert 'REGIONAL FIP CLOSURE MISMATCH' not in view.notice_label.text()
+    rows = _init_tree_rows(view.fip_closure_table)
+    assert rows == [['oil', 'FOIP', '1.25e+06', '1.25e+06', '0', '0', 'SM3', 'YES']]
+
+    # Mismatched phase -> prominent banner + NO row
+    ds_mismatch = _accepted_dataset(5)
+    ds_mismatch['fip_reconciliation'] = {
+        'status': 'available',
+        'reason': None,
+        'basis': 'stored_region_sum_vs_field_total',
+        'relative_tolerance': 1e-4,
+        'phases': [
+            {
+                'phase': 'oil',
+                'field_key': 'FOIP',
+                'region_key': 'ROIP',
+                'region_count': 2,
+                'field_value': 1250000.0,
+                'region_sum': 1200000.0,
+                'abs_delta': 50000.0,
+                'rel_delta': 0.04,
+                'unit': 'SM3',
+                'closed': False,
+            },
+        ],
+        'all_closed': False,
+    }
+    view.set_dataset(ds_mismatch)
+    assert 'REGIONAL FIP CLOSURE MISMATCH · ' in view.notice_label.text()
+    rows_m = _init_tree_rows(view.fip_closure_table)
+    assert rows_m == [['oil', 'FOIP', '1.25e+06', '1.2e+06', '50000', '0.04', 'SM3', 'NO']]
+
+    view.clear('Cleared')
+    assert view.fip_closure_table.topLevelItemCount() == 0
+
+
+def test_native_init_qc_view_fip_closure_unavailable_and_older_core(qtbot):
+    view = NativeInitQCView()
+    qtbot.addWidget(view)
+
+    # Older Core omits fip_reconciliation completely
+    ds_old = _accepted_dataset(5)
+    ds_old.pop('fip_reconciliation', None)
+    view.set_dataset(ds_old)
+    assert 'REGIONAL FIP CLOSURE MISMATCH' not in view.notice_label.text()
+    rows_old = _init_tree_rows(view.fip_closure_table)
+    assert rows_old == [['Status', 'not provided by this Core version', '—', '—', '—', '—', '—', '—']]
+
+    # Core reports not_available with reason
+    ds_unavail = _accepted_dataset(5)
+    ds_unavail['fip_reconciliation'] = {
+        'status': 'not_available',
+        'reason': 'no regional FIP breakdown stored',
+        'basis': 'stored_region_sum_vs_field_total',
+        'relative_tolerance': 1e-4,
+        'phases': [],
+        'all_closed': None,
+    }
+    view.set_dataset(ds_unavail)
+    assert 'REGIONAL FIP CLOSURE MISMATCH' not in view.notice_label.text()
+    rows_unavail = _init_tree_rows(view.fip_closure_table)
+    assert rows_unavail == [
+        ['Status', 'not_available (no regional FIP breakdown stored)', '—', '—', '—', '—', '—', '—'],
+    ]
+
+
+

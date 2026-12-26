@@ -127,17 +127,19 @@ class NativeSimQCView(QWidget):
         self.plot_tabs.addTab(self.field_canvas, 'Field Overview')
         splitter.addWidget(self.plot_tabs)
 
-        # Lower: Summary vectors, Log diagnostics, Output artifacts
+        # Lower: Summary vectors, Log diagnostics, Numerical convergence, Output artifacts
         self.table_tabs = QTabWidget()
         self.vectors_table = _make_tree([
             'Vector', 'Scope', 'Quantity', 'Entity', 'Points',
             't_min (d)', 't_max (d)', 'Min', 'Max', 'Last',
         ])
         self.log_table = _make_tree(['Field', 'Value'])
+        self.numerical_table = _make_tree(['Metric', 'Value'])
         self.artifacts_table = _make_tree(['File', 'Type', 'Size (bytes)'])
 
         self.table_tabs.addTab(self.vectors_table, 'Summary Vectors')
         self.table_tabs.addTab(self.log_table, 'Log Diagnostics')
+        self.table_tabs.addTab(self.numerical_table, 'Numerical Convergence')
         self.table_tabs.addTab(self.artifacts_table, 'Output Artifacts')
         splitter.addWidget(self.table_tabs)
 
@@ -201,7 +203,7 @@ class NativeSimQCView(QWidget):
         self.vector_combo.blockSignals(False)
         for canvas in self._all_canvases:
             canvas.clear(message)
-        for tbl in (self.vectors_table, self.log_table, self.artifacts_table):
+        for tbl in (self.vectors_table, self.log_table, self.numerical_table, self.artifacts_table):
             tbl.clear()
         self._update_overlay_controls()
 
@@ -281,6 +283,40 @@ class NativeSimQCView(QWidget):
                     QTreeWidgetItem(self.log_table, [f'Error {i}', str(err)])
             else:
                 QTreeWidgetItem(self.log_table, ['Errors', 'none recorded'])
+
+        self.numerical_table.clear()
+        num_diag = dataset.get('numerical_diagnostics')
+        if not isinstance(num_diag, dict):
+            QTreeWidgetItem(self.numerical_table, ['Status', 'not provided by this Core version'])
+        else:
+            status = str(num_diag.get('status') or 'not_available')
+            reason = num_diag.get('reason')
+            if status == 'not_available':
+                QTreeWidgetItem(
+                    self.numerical_table,
+                    ['Status', f"{status} ({reason or 'unavailable'})"],
+                )
+            else:
+                if status != 'available':
+                    QTreeWidgetItem(
+                        self.numerical_table,
+                        ['Status', f"{status} ({reason})" if reason else status],
+                    )
+                for label, key in (
+                    ('Total time steps', 'total_time_steps'),
+                    ('Nonlinear iterations', 'nonlinear_iterations'),
+                    ('Linear iterations', 'linear_iterations'),
+                    ('Failed time steps', 'failed_time_steps'),
+                    ('Timestep cuts', 'timestep_cuts'),
+                    ('Solver time (s)', 'solver_time_s'),
+                ):
+                    QTreeWidgetItem(self.numerical_table, [label, _fmt(num_diag.get(key))])
+                warnings = num_diag.get('convergence_warnings') or []
+                if warnings:
+                    for i, warn in enumerate(warnings, 1):
+                        QTreeWidgetItem(self.numerical_table, [f'Warning {i}', str(warn)])
+                else:
+                    QTreeWidgetItem(self.numerical_table, ['Convergence warnings', 'none recorded'])
 
         self.artifacts_table.clear()
         art = dataset['output_artifacts']

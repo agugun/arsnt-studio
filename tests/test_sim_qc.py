@@ -440,3 +440,96 @@ def test_native_sim_qc_view_overlay_and_csv_export(qtbot, tmp_path):
     assert not view.export_csv_btn.isEnabled()
 
 
+# --- M4.6: Numerical convergence diagnostics tab (#192) ---
+
+def _tree_rows(tree):
+    return [
+        [tree.topLevelItem(i).text(c) for c in range(tree.columnCount())]
+        for i in range(tree.topLevelItemCount())
+    ]
+
+
+def test_native_sim_qc_view_numerical_diagnostics_available_and_warnings(qtbot):
+    ds = _done_dataset(7)
+    ds['numerical_diagnostics'] = {
+        'status': 'available',
+        'reason': None,
+        'total_time_steps': 124,
+        'nonlinear_iterations': 412,
+        'linear_iterations': 1980,
+        'failed_time_steps': 3,
+        'timestep_cuts': 5,
+        'solver_time_s': 42.75,
+        'convergence_warnings': [
+            'Timestep chopped at report step 4',
+            'Convergence failure near well P1',
+        ],
+    }
+
+    view = NativeSimQCView()
+    qtbot.addWidget(view)
+    view.set_dataset(ds)
+
+    rows = dict(_tree_rows(view.numerical_table))
+    assert rows['Total time steps'] == '124'
+    assert rows['Nonlinear iterations'] == '412'
+    assert rows['Linear iterations'] == '1980'
+    assert rows['Failed time steps'] == '3'
+    assert rows['Timestep cuts'] == '5'
+    assert rows['Solver time (s)'] == '42.75'
+    assert rows['Warning 1'] == 'Timestep chopped at report step 4'
+    assert rows['Warning 2'] == 'Convergence failure near well P1'
+
+    view.clear('Cleared')
+    assert view.numerical_table.topLevelItemCount() == 0
+
+
+def test_native_sim_qc_view_numerical_diagnostics_partial_unavailable_and_older_core(qtbot):
+    view = NativeSimQCView()
+    qtbot.addWidget(view)
+
+    # Older Core omits numerical_diagnostics completely
+    ds_old = _done_dataset(7)
+    ds_old.pop('numerical_diagnostics', None)
+    view.set_dataset(ds_old)
+    rows_old = _tree_rows(view.numerical_table)
+    assert rows_old == [['Status', 'not provided by this Core version']]
+
+    # Core reports not_available with reason
+    ds_unavail = _done_dataset(7)
+    ds_unavail['numerical_diagnostics'] = {
+        'status': 'not_available',
+        'reason': 'log file not found',
+        'total_time_steps': None,
+        'nonlinear_iterations': None,
+        'linear_iterations': None,
+        'failed_time_steps': None,
+        'timestep_cuts': 0,
+        'solver_time_s': None,
+        'convergence_warnings': [],
+    }
+    view.set_dataset(ds_unavail)
+    rows_unavail = _tree_rows(view.numerical_table)
+    assert rows_unavail == [['Status', 'not_available (log file not found)']]
+
+    # Core reports partial (e.g. timestep cuts found without summary block)
+    ds_partial = _done_dataset(7)
+    ds_partial['numerical_diagnostics'] = {
+        'status': 'partial',
+        'reason': 'summary block missing',
+        'total_time_steps': None,
+        'nonlinear_iterations': None,
+        'linear_iterations': None,
+        'failed_time_steps': None,
+        'timestep_cuts': 2,
+        'solver_time_s': None,
+        'convergence_warnings': [],
+    }
+    view.set_dataset(ds_partial)
+    rows_partial = dict(_tree_rows(view.numerical_table))
+    assert rows_partial['Status'] == 'partial (summary block missing)'
+    assert rows_partial['Timestep cuts'] == '2'
+    assert rows_partial['Convergence warnings'] == 'none recorded'
+
+
+

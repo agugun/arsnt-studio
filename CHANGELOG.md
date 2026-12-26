@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Display Core's additive numerical convergence diagnostics (`Numerical Convergence` tab in `NativeSimQCView`) and regional-vs-field FIP closure reconciliation (`FIP Closure` tab and mismatch banner in `NativeInitQCView`), degrading gracefully when omitted by older Core versions (#192)
+
 - Workbench: the QC findings table shows Core's observed value and limits for each geo finding, with Core's evidence (where each limit is set and why) as the tooltip, and keeps them with a pinned finding (#194)
 
 - Accept matching Core contract 1 and database schema 27 (additive laboratory SCAL storage), retain schema 25/26 and strict future/mismatch/pending-upgrade refusal, and verify all five native QC dataset readers with actual fresh and Core-upgraded schema-27 workspaces (#188)
