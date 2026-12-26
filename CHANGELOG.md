@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Display Core's additive numerical convergence diagnostics (`Numerical Convergence` tab in `NativeSimQCView`) and regional-vs-field FIP closure reconciliation (`FIP Closure` tab and mismatch banner in `NativeInitQCView`), degrading gracefully when omitted by older Core versions (#192)
+
 - Accept matching Core contract 1 and database schema 27 (additive laboratory SCAL storage), retain schema 25/26 and strict future/mismatch/pending-upgrade refusal, and verify all five native QC dataset readers with actual fresh and Core-upgraded schema-27 workspaces (#188)
 
 - Workbench: a property statistics table from Core with every property's count, missing values, range, mean, spread, P10/P50/P90 and values outside existing QC limits, for the whole version or by region ID, by cell or pore volume, with the cell filter, and a row's histogram one click away (#187)

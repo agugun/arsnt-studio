@@ -106,15 +106,19 @@ class NativeInitQCView(QWidget):
         self.plot_tabs.addTab(self.region_canvas, 'Regional Fluids-in-Place')
         splitter.addWidget(self.plot_tabs)
 
-        # Lower: Components, FIP table, Init Checks, Acceptance Gate
+        # Lower: Components, FIP table, FIP Closure, Init Checks, Acceptance Gate
         self.table_tabs = QTabWidget()
         self.components_table = _make_tree(['Kind', 'Model', 'Version', 'Version ID', 'Status', 'Unit System'])
         self.fip_table = _make_tree(['Scope / Region', 'Quantity', 'Value', 'Unit'])
+        self.fip_closure_table = _make_tree([
+            'Phase', 'Field Key', 'Field Total', 'Region Sum', 'Abs Delta', 'Rel Delta', 'Unit', 'Closed',
+        ])
         self.checks_table = _make_tree(['Check', 'Status', 'Detail'])
         self.gate_table = _make_tree(['Field', 'Value'])
 
         self.table_tabs.addTab(self.components_table, 'Components')
         self.table_tabs.addTab(self.fip_table, 'Fluids-in-Place')
+        self.table_tabs.addTab(self.fip_closure_table, 'FIP Closure')
         self.table_tabs.addTab(self.checks_table, 'Init Checks')
         self.table_tabs.addTab(self.gate_table, 'Acceptance Gate')
         splitter.addWidget(self.table_tabs)
@@ -228,7 +232,9 @@ class NativeInitQCView(QWidget):
         self.notice_label.setText('')
         for canvas in self._all_canvases:
             canvas.clear(message)
-        for tbl in (self.components_table, self.fip_table, self.checks_table, self.gate_table):
+        for tbl in (
+            self.components_table, self.fip_table, self.fip_closure_table, self.checks_table, self.gate_table,
+        ):
             tbl.clear()
         self._update_export_controls()
 
@@ -268,8 +274,16 @@ class NativeInitQCView(QWidget):
         gaps = ', '.join(str(g) for g in dataset.get('scope_gaps') or []) or 'none'
         state = gate.get('review_state', 'pending')
         stale_warn = 'STALE ACCEPTANCE (init_view hash changed since acceptance) · ' if state == 'stale_acceptance' else ''
+        fip_rec = dataset.get('fip_reconciliation')
+        fip_warn = (
+            'REGIONAL FIP CLOSURE MISMATCH · '
+            if isinstance(fip_rec, dict)
+            and fip_rec.get('status') == 'available'
+            and fip_rec.get('all_closed') is False
+            else ''
+        )
         self.notice_label.setText(
-            f"{stale_warn}Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
+            f"{stale_warn}{fip_warn}Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
             f"scope gaps: {gaps} · human acceptance required."
         )
 
@@ -311,6 +325,40 @@ class NativeInitQCView(QWidget):
                     if k == 'region':
                         continue
                     QTreeWidgetItem(self.fip_table, [rlabel, str(k), _fmt(v), _fmt(units.get(k))])
+
+        self.fip_closure_table.clear()
+        fip_rec = dataset.get('fip_reconciliation')
+        if not isinstance(fip_rec, dict):
+            QTreeWidgetItem(
+                self.fip_closure_table,
+                ['Status', 'not provided by this Core version', '—', '—', '—', '—', '—', '—'],
+            )
+        else:
+            status = str(fip_rec.get('status') or 'not_available')
+            reason = fip_rec.get('reason')
+            phases = fip_rec.get('phases') or []
+            if status != 'available' or not phases:
+                detail = f"{status} ({reason})" if reason else status
+                QTreeWidgetItem(
+                    self.fip_closure_table,
+                    ['Status', detail, '—', '—', '—', '—', '—', '—'],
+                )
+            else:
+                for ph in phases:
+                    if not isinstance(ph, dict):
+                        continue
+                    closed_val = ph.get('closed')
+                    closed_txt = 'YES' if closed_val is True else ('NO' if closed_val is False else '—')
+                    QTreeWidgetItem(self.fip_closure_table, [
+                        _fmt(ph.get('phase')),
+                        _fmt(ph.get('field_key')),
+                        _fmt(ph.get('field_value')),
+                        _fmt(ph.get('region_sum')),
+                        _fmt(ph.get('abs_delta')),
+                        _fmt(ph.get('rel_delta')),
+                        _fmt(ph.get('unit')),
+                        closed_txt,
+                    ])
 
         self.checks_table.clear()
         if iv['status'] != 'available':
