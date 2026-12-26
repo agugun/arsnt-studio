@@ -257,3 +257,52 @@ def export_components_csv(dataset: dict) -> str:
             str(c.get('unit_system') or ''),
         ])
     return buf.getvalue()
+
+
+def export_fip_closure_csv(dataset: dict) -> str:
+    """Export Core's additive regional-vs-field FIP closure reconciliation as deterministic CSV."""
+    import csv
+    import io
+
+    fip_rec = dataset.get('fip_reconciliation')
+    if not isinstance(fip_rec, dict):
+        raise ValueError('Regional FIP closure reconciliation is not provided by this Core version.')
+    status = str(fip_rec.get('status') or 'not_available')
+    if status != 'available':
+        reason = fip_rec.get('reason') or 'unavailable'
+        raise ValueError(f'Regional FIP closure reconciliation is not available ({status}: {reason}).')
+
+    phases = [p for p in (fip_rec.get('phases') or []) if isinstance(p, dict)]
+    if not phases:
+        raise ValueError('No regional FIP closure phase rows available for CSV export.')
+
+    def _csv_num(val) -> str:
+        if val is None:
+            return ''
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return f'{float(val):.12g}'
+        return str(val)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator='\n')
+    writer.writerow([
+        'phase', 'field_key', 'region_key', 'region_count',
+        'field_value', 'region_sum', 'abs_delta', 'rel_delta', 'unit', 'closed',
+    ])
+    for ph in phases:
+        closed_val = ph.get('closed')
+        closed_str = 'true' if closed_val is True else ('false' if closed_val is False else '')
+        writer.writerow([
+            str(ph.get('phase') or ''),
+            str(ph.get('field_key') or ''),
+            str(ph.get('region_key') or ''),
+            '' if ph.get('region_count') is None else str(ph.get('region_count')),
+            _csv_num(ph.get('field_value')),
+            _csv_num(ph.get('region_sum')),
+            _csv_num(ph.get('abs_delta')),
+            _csv_num(ph.get('rel_delta')),
+            str(ph.get('unit') or ''),
+            closed_str,
+        ])
+    return buf.getvalue()
+
