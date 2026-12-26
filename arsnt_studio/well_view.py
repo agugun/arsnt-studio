@@ -107,6 +107,14 @@ class NativeWellQCView(QWidget):
             lambda: self._export_dialog('Export well events as CSV', 'well_events.csv', self.export_events_csv),
         )
         ctrl.addWidget(self.export_events_btn)
+
+        self.export_checks_btn = QPushButton('Export Checks CSV…')
+        self.export_checks_btn.setToolTip('Export Core deterministic well consistency checks as CSV')
+        self.export_checks_btn.setEnabled(False)
+        self.export_checks_btn.clicked.connect(
+            lambda: self._export_dialog('Export well consistency checks as CSV', 'well_checks.csv', self.export_well_checks_csv),
+        )
+        ctrl.addWidget(self.export_checks_btn)
         ctrl.addStretch(1)
         root.addLayout(ctrl)
 
@@ -148,6 +156,7 @@ class NativeWellQCView(QWidget):
         self.trajectory_table = _make_tree(['Well', 'MD', 'X', 'Y', 'TVD'])
         self.groups_table = _make_tree(['Group', 'Parent'])
         self.econ_table = _make_tree(['Well', 'Min Oil', 'Min Gas', 'Max WCT', 'Max GOR', 'Max WGR', 'Workover', 'End Run'])
+        self.checks_table = _make_tree(['Area', 'Check', 'Well', 'Status', 'Detail'])
         self.findings_table = _make_tree(['Area', 'Check', 'Status', 'Detail'])
 
         self.table_tabs.addTab(self.wells_table, 'Wells')
@@ -156,6 +165,7 @@ class NativeWellQCView(QWidget):
         self.table_tabs.addTab(self.trajectory_table, 'Trajectory')
         self.table_tabs.addTab(self.groups_table, 'Groups')
         self.table_tabs.addTab(self.econ_table, 'Econ Limits')
+        self.table_tabs.addTab(self.checks_table, 'Consistency Checks')
         self.table_tabs.addTab(self.findings_table, 'QC Findings')
         splitter.addWidget(self.table_tabs)
 
@@ -211,9 +221,16 @@ class NativeWellQCView(QWidget):
     def _update_export_controls(self) -> None:
         has_ds = self._dataset is not None
         tables = (self._dataset.get('tables') or {}) if has_ds else {}
+        wc = self._dataset.get('well_checks') if has_ds else None
+        has_checks = (
+            isinstance(wc, dict)
+            and wc.get('status') == 'available'
+            and any(isinstance(c, dict) for c in (wc.get('checks') or []))
+        )
         self.export_wells_btn.setEnabled(bool(has_ds and self._dataset.get('well_summaries')))
         self.export_completions_btn.setEnabled(bool(has_ds and tables.get('well_completions')))
         self.export_events_btn.setEnabled(bool(has_ds and tables.get('well_events')))
+        self.export_checks_btn.setEnabled(bool(has_checks))
 
     def export_wells_csv(self, path: str | Path) -> Path:
         if self._dataset is None:
@@ -234,6 +251,13 @@ class NativeWellQCView(QWidget):
             raise ValueError('No well dataset loaded for CSV export.')
         dest = Path(path)
         dest.write_text(wd.export_events_csv(self._dataset, well_name=well_name), encoding='utf-8')
+        return dest
+
+    def export_well_checks_csv(self, path: str | Path) -> Path:
+        if self._dataset is None:
+            raise ValueError('No well dataset loaded for CSV export.')
+        dest = Path(path)
+        dest.write_text(wd.export_well_checks_csv(self._dataset), encoding='utf-8')
         return dest
 
     def _export_dialog(self, title: str, default_name: str, writer_fn) -> None:
@@ -259,7 +283,8 @@ class NativeWellQCView(QWidget):
             canvas.clear(message)
         for tbl in (
             self.wells_table, self.completions_table, self.events_table,
-            self.trajectory_table, self.groups_table, self.econ_table, self.findings_table,
+            self.trajectory_table, self.groups_table, self.econ_table,
+            self.checks_table, self.findings_table,
         ):
             tbl.clear()
         self._update_export_controls()
@@ -295,8 +320,16 @@ class NativeWellQCView(QWidget):
             f"QC findings: {qc_txt}"
         )
         gaps = ', '.join(str(g) for g in dataset.get('scope_gaps') or []) or 'none'
+        wc = dataset.get('well_checks')
+        wc_fail = (
+            'WELL CONSISTENCY CHECK FAILURES · '
+            if isinstance(wc, dict)
+            and wc.get('status') == 'available'
+            and int((wc.get('counts') or {}).get('fail', 0) or 0) > 0
+            else ''
+        )
         self.notice_label.setText(
-            f"Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
+            f"{wc_fail}Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
             f"scope gaps: {gaps} · human approval still required."
         )
 
@@ -380,6 +413,29 @@ class NativeWellQCView(QWidget):
                 _fmt(ec.get('max_wct')), _fmt(ec.get('max_gor')), _fmt(ec.get('max_wgr')),
                 _fmt(ec.get('workover')), _fmt(bool(ec.get('end_run'))),
             ])
+
+        self.checks_table.clear()
+        wc = dataset.get('well_checks')
+        if not isinstance(wc, dict):
+            QTreeWidgetItem(self.checks_table, [
+                '—', 'Consistency checks', '—', 'not provided', 'not provided by this Core version',
+            ])
+        else:
+            wc_status = str(wc.get('status') or 'not_available')
+            wc_rows = [c for c in (wc.get('checks') or []) if isinstance(c, dict)]
+            if wc_status != 'available' or not wc_rows:
+                QTreeWidgetItem(self.checks_table, [
+                    '—', 'Consistency checks', '—', wc_status, str(wc.get('reason') or 'not available'),
+                ])
+            else:
+                for chk in wc_rows:
+                    QTreeWidgetItem(self.checks_table, [
+                        _fmt(chk.get('area')),
+                        _fmt(chk.get('check')),
+                        _fmt(chk.get('well_name')),
+                        _fmt(chk.get('status')),
+                        _fmt(chk.get('detail')),
+                    ])
 
         self.findings_table.clear()
         qc = dataset['qc_summary']

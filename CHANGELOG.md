@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Display Core's additive well consistency checks (`Consistency Checks` tab and failure banner in `NativeWellQCView`) and add deterministic CSV export (`export_well_checks_csv`, `Export Checks CSV…` in `well_data.py`/`well_view.py`), degrading gracefully when omitted by older Core versions (#198)
+
 - Add deterministic CSV export for Core's numerical convergence diagnostics (`export_numerical_csv`, `Export Numerical CSV…` in `sim_data.py`/`sim_view.py`) and regional-vs-field FIP closure reconciliation (`export_fip_closure_csv`, `Export FIP Closure CSV…` in `init_data.py`/`init_view.py`) (#195)
 
 - Display Core's additive numerical convergence diagnostics (`Numerical Convergence` tab in `NativeSimQCView`) and regional-vs-field FIP closure reconciliation (`FIP Closure` tab and mismatch banner in `NativeInitQCView`), degrading gracefully when omitted by older Core versions (#192)
