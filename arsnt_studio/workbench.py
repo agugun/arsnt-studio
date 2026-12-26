@@ -573,7 +573,7 @@ class NativeQCWorkbench(QWidget):
         qc_hdr.addStretch()
         qc_layout.addLayout(qc_hdr)
 
-        self.findings_table = _make_compact_table(['Area', 'Check', 'Status', 'Detail'])
+        self.findings_table = _make_compact_table(self.FINDING_HEADS)       # #194 D1: Observed, Limits
         self.findings_table.cellClicked.connect(self._on_finding_clicked)
         qc_layout.addWidget(self.findings_table, 1)
         # what the selected finding is about, as Core recorded it (#497), and its cells to step through (M0D.3, #139)
@@ -2767,6 +2767,41 @@ class NativeQCWorkbench(QWidget):
         self._fetch_and_render_view()
         self._show_cell_actions(self._active_anchor)
 
+    # ------------------------------------------------------------ findings: observed, limits, evidence (M0D.13, #194)
+    FINDING_HEADS = ['Area', 'Check', 'Status', 'Observed', 'Limits', 'Detail']
+    NOT_RECORDED = 'not recorded by Core'
+
+    def _finding_number(self, v, unit) -> str:
+        if v is None:
+            return ''
+        text = self._fmt_core(v)
+        return f'{text} {unit}' if unit else text
+
+    def _finding_observed(self, f: dict) -> tuple[str, str]:
+        """#194 D1: Core's observed value with its unit, or its range; the tooltip is Core's `what`."""
+        o = f.get('observed') if isinstance(f.get('observed'), dict) else None
+        if o is None:
+            return '', self.NOT_RECORDED
+        unit = o.get('unit')
+        if 'min' in o or 'max' in o:
+            lo, hi = self._finding_number(o.get('min'), None), self._finding_number(o.get('max'), unit)
+            text = f'{lo} – {hi}' if lo and hi else ''
+        else:
+            text = self._finding_number(o.get('value'), unit)
+        return text, str(o.get('what') or self.NOT_RECORDED) if text else self.NOT_RECORDED
+
+    def _finding_limits(self, f: dict) -> tuple[str, str]:
+        """#194 D1, D2: each of Core's limits as "warn above 0.4"; the tooltip is Core's evidence source and basis."""
+        lims = [x for x in f.get('limits') or [] if isinstance(x, dict)] if isinstance(f.get('limits'), list) else []
+        if not lims:
+            return '', self.NOT_RECORDED
+        text = '; '.join(f"{x.get('status', '')} {x.get('when', '')} {self._finding_number(x.get('value'), x.get('unit'))}"
+                         .strip() for x in lims)
+        e = f.get('evidence') if isinstance(f.get('evidence'), dict) else {}
+        tip = f"{e['source']}: {e.get('basis') or ''}".rstrip(': ') if e.get('source') else \
+            f'evidence {self.NOT_RECORDED}'
+        return text, tip
+
     def _render_findings(self, findings: list[dict]):
         self.findings_table.setRowCount(len(findings))
         counts = {'pass': 0, 'warn': 0, 'fail': 0}
@@ -2774,15 +2809,18 @@ class NativeQCWorkbench(QWidget):
             st = str(f.get('status') or '').lower()
             if st in counts:
                 counts[st] += 1
+            observed, limits = self._finding_observed(f), self._finding_limits(f)
             vals = [
-                str(f.get('area') or ''),
-                str(f.get('check') or ''),
-                str(f.get('status') or ''),
-                str(f.get('detail') or f.get('message') or ''),
+                (str(f.get('area') or ''), None),
+                (str(f.get('check') or ''), None),
+                (str(f.get('status') or ''), None),
+                observed,                                 # #194: Core's fields, never derived (D3)
+                limits,
+                (str(f.get('detail') or f.get('message') or ''), None),
             ]
-            for c, txt in enumerate(vals):
+            for c, (txt, tip) in enumerate(vals):
                 item = QTableWidgetItem(txt)
-                item.setToolTip(txt)
+                item.setToolTip(tip or txt)
                 if c == 2:
                     colors = status_colors(txt, self._theme)
                     if colors is not None:
@@ -2800,7 +2838,8 @@ class NativeQCWorkbench(QWidget):
             f = findings[row]
             key = f"{f.get('area', '')}: {f.get('check', '')}"
             self._set_anchor({'finding': key}, f'QC finding · {key}')
-            self._pinned = {'finding': {k: f.get(k) for k in ('area', 'check', 'status', 'detail') if k in f}}
+            self._pinned = {'finding': {k: f.get(k) for k in ('area', 'check', 'status', 'detail', 'observed',
+                                                              'limits', 'evidence') if k in f}}      # #194 D5
             self.select_finding(f)
 
     # ------------------------------------------------------------ finding -> cells (M0D.3, #139)
