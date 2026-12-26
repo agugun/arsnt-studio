@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Workbench: a property statistics table from Core with every property's count, missing values, range, mean, spread, P10/P50/P90 and values outside existing QC limits, for the whole version or by region ID, by cell or pore volume, with the cell filter, and a row's histogram one click away (#187)
+
 - Add deterministic CSV export for stored well summaries (`export_wells_csv`, `Export Wells CSV…`), completions (`export_completions_csv`, `Export Completions CSV…`), and events (`export_events_csv`, `Export Events CSV…`) to `NativeWellQCView` (`well_data.py`, `well_view.py`) (#185)
 
 - Add cross-repository v1 QC dataset contract compatibility test matrix (`tests/test_cross_repo_contract.py`) covering `fluid_data`, `rock_data`, `well_data`, `sim_data`, and `init_data` (canonical v1 acceptance, additive-field forward compatibility, older-Core graceful degradation, strict schema-version rejection, and pre-subprocess ID validation) and document `well qc-data`, `results qc-data`, and `deck qc-data` v1 in `docs/COMPATIBILITY.md` (#183)

@@ -1359,6 +1359,8 @@ class NativeQCWorkbench(QWidget):
             b_box.currentIndexChanged.connect(self._on_control_changed)
             self.dynamic_controls.addWidget(b_box)
             self._arg_widgets['base_version_id'] = b_box
+        if fig == 'property_stats':                       # #187 D1: by a region keyword, and the weight
+            self._add_property_stats_controls()
         if fig == 'cells':                                # #162: a new cell table starts at its first page
             self._cells_offset, self._cells_goto = 0, None
             for spin, n in zip((self.cells_go_i, self.cells_go_j, self.cells_go_k), (self._meta.get('grid') or [])[:3]):
@@ -1391,6 +1393,8 @@ class NativeQCWorkbench(QWidget):
             spec.pop('color_by')
         if spec.get('fig') == 'volumes' and not spec.get('base_version_id'):   # "None": no comparison
             spec.pop('base_version_id', None)
+        if spec.get('fig') == 'property_stats' and not spec.get('by'):         # #187: "None", the whole version
+            spec.pop('by', None)
         if spec['fig'] == 'cells':                        # #162: Core's page, or the page holding a cell
             spec['limit'] = self.cells_limit.value()
             if self._cells_goto:
@@ -2151,6 +2155,9 @@ class NativeQCWorkbench(QWidget):
         vol = meta.get('volumes') if isinstance(meta.get('volumes'), dict) else {}
         if spec.get('fig') == 'volumes' and spec.get('by') and spec['by'] not in (vol.get('by') or []):
             notes.append(f"volumes by {spec.pop('by')} are not available in {where}")
+        if spec.get('fig') == 'property_stats' and spec.get('by') and \
+                spec['by'] not in [str(k) for k in meta.get('regions') or []]:
+            notes.append(f"statistics by {spec.pop('by')} are not available in {where}")
         if spec.get('fig') in ('volumes', 'revision_compare') and spec.get('base_version_id') and \
                 spec['base_version_id'] not in \
                 [v.get('version_id') for v in meta.get('versions') or []]:
@@ -2318,7 +2325,7 @@ class NativeQCWorkbench(QWidget):
 
     # ------------------------------------------------------------ QC & anchoring
     # ------------------------------------------------------------ geo tables (M0D.9, #162)
-    TABLE_VIEWS = ('grid_summary', 'cells', 'revision_compare')     # #162, #179
+    TABLE_VIEWS = ('grid_summary', 'cells', 'revision_compare', 'property_stats')     # #162, #179, #187
     CELLS_DEFAULT_LIMIT, CELLS_MAX_LIMIT = 200, 1000     # Core's page size and cap (D2 on agugun/arsnt#516)
     NO_VALUE = 'no value (Core)'
 
@@ -2379,6 +2386,17 @@ class NativeQCWorkbench(QWidget):
         rbar.addStretch(1)
         self.revision_bar.setVisible(False)
         lay.addWidget(self.revision_bar)
+        self.stats_bar = QWidget()                        # #187 D3: from a property row to its histogram
+        sbar = QHBoxLayout(self.stats_bar)
+        sbar.setContentsMargins(0, 0, 0, 0)
+        self.histogram_btn = QPushButton('Histogram of this property')
+        self.histogram_btn.setToolTip("Core's distributions view of the selected property, with the same weight and "
+                                      "filter (a region row sets the filter's region to its ID)")
+        self.histogram_btn.clicked.connect(self.open_histogram_of_row)
+        sbar.addWidget(self.histogram_btn)
+        sbar.addStretch(1)
+        self.stats_bar.setVisible(False)
+        lay.addWidget(self.stats_bar)
         self.table_notes = QLabel('')                     # #179: Core's activity counts and basis
         self.table_notes.setWordWrap(True)
         self.table_notes.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -2387,6 +2405,7 @@ class NativeQCWorkbench(QWidget):
         self.table_page = page
         self._table_rows: list[dict] = []
         self._revision_row: dict | None = None
+        self._stats_row: dict | None = None
         self._cells_offset, self._cells_goto = 0, None
         return page
 
@@ -2396,10 +2415,12 @@ class NativeQCWorkbench(QWidget):
         self.geo_table.setColumnCount(0)
         self._table_rows = []
         self._revision_row = None
+        self._stats_row = None
         self.table_title.setText('')
         self.table_filter_label.setVisible(False)
         self.table_notes.setVisible(False)
         self.revision_bar.setVisible(False)
+        self.stats_bar.setVisible(False)
 
     NO_OTHER_VERSION = 'This model has no other version'
 
@@ -2409,9 +2430,10 @@ class NativeQCWorkbench(QWidget):
         self._clear_table()
         self.cells_bar.setVisible(fig == 'cells')
         name = {'grid_summary': 'Grid summary', 'cells': 'Cell properties',
-                'revision_compare': 'Revision comparison'}[fig]
+                'revision_compare': 'Revision comparison', 'property_stats': 'Property statistics'}[fig]
         if not isinstance(stats, dict):
-            since = 'agugun/arsnt#524' if fig == 'revision_compare' else 'agugun/arsnt#516'
+            since = {'revision_compare': 'agugun/arsnt#524', 'property_stats': 'agugun/arsnt#526'}.get(
+                fig, 'agugun/arsnt#516')
             self.table_title.setText(f'{name} (Core): {why}' if why else
                                      f'{name} (Core): {self.NOT_GIVEN} (this Core predates {since})')
             self.cells_bar.setVisible(False)
@@ -2420,8 +2442,107 @@ class NativeQCWorkbench(QWidget):
             self._render_grid_summary(stats)
         elif fig == 'revision_compare':
             self._render_revision_compare(stats)
+        elif fig == 'property_stats':
+            self._render_property_stats(stats)
         else:
             self._render_cells(stats)
+
+    # ------------------------------------------------------------ property statistics (M0D.12, #187)
+    STATS_HEADS = ['Count', 'Missing', 'Inactive', 'Min', 'Max', 'Mean', 'Std', 'P10', 'P50', 'P90',
+                   'Outside QC limits']
+    STATS_KEYS = ['count', 'missing', 'inactive', 'min', 'max', 'mean', 'std', 'P10', 'P50', 'P90']
+    NO_STATISTIC = 'no active cell with a value'
+    NO_QC_LIMIT = 'no existing QC check limits this property'
+
+    def _add_property_stats_controls(self):
+        """#187 D1: "By" from Core's region keywords (meta.regions), "Weight" from meta.distributions.weights."""
+        self.dynamic_controls.addWidget(QLabel('By:'))
+        by = QComboBox()
+        by.addItem('None', '')
+        for kw in self._meta.get('regions') or []:
+            by.addItem(str(kw), str(kw))
+        by.setToolTip('None: the whole version; a region keyword: a row per property and region ID')
+        by.currentIndexChanged.connect(self._on_control_changed)
+        self.dynamic_controls.addWidget(by)
+        self._arg_widgets['by'] = by
+        dist = self._meta.get('distributions') if isinstance(self._meta.get('distributions'), dict) else {}
+        self.dynamic_controls.addWidget(QLabel('Weight:'))
+        weight = QComboBox()
+        for w in dist.get('weights') or ['cells']:
+            weight.addItem(self.WEIGHT_LABELS.get(w, w), w)
+        weight.currentIndexChanged.connect(self._on_control_changed)
+        self.dynamic_controls.addWidget(weight)
+        self._arg_widgets['weight'] = weight
+
+    def _render_property_stats(self, stats: dict):
+        """Core's statistics of every property (#187 D1, agugun/arsnt#526): a row per property, or per property and
+        region ID, with Core's values; a statistic Core leaves out stays blank (D4). Then Core's weight, percentile
+        method and basis, as Core words them."""
+        by = stats.get('by')
+        weight = self.WEIGHT_LABELS.get(stats.get('weight'), stats.get('weight') or self.NOT_GIVEN)
+        self.table_title.setText(f"Property statistics (Core): every property{f', by {by} ID' if by else ''}, "
+                                 f"{weight.lower()}")
+        heads = ['Keyword', *(['Region'] if by else []), *self.STATS_HEADS]
+        rows = [r for r in stats.get('rows') or [] if isinstance(r, dict)]
+        self.geo_table.setColumnCount(len(heads))
+        self.geo_table.setHorizontalHeaderLabels(heads)
+        self.geo_table.setRowCount(len(rows))
+        first = 2 if by else 1
+        for n, r in enumerate(rows):
+            self.geo_table.setItem(n, 0, self._table_item(str(r.get('keyword') or '')))
+            if by:
+                reg = r.get('region') if isinstance(r.get('region'), dict) else {}
+                rid = reg.get('id')
+                self.geo_table.setItem(n, 1, self._table_item('' if rid is None else self._fmt_core(rid)))
+            for c, key in enumerate(self.STATS_KEYS, start=first):
+                v = r.get(key)
+                self.geo_table.setItem(n, c, self._table_item('', self.NO_STATISTIC) if v is None
+                                       else self._table_item(self._fmt_core(v)))
+            lims = r.get('outside_qc_limits')
+            if isinstance(lims, list) and lims:
+                text = ', '.join(self._fmt_core(x.get('count')) for x in lims if isinstance(x, dict))
+                tip = '\n'.join(f"{self._fmt_core(x.get('count'))} {x.get('limit')}" for x in lims
+                                 if isinstance(x, dict))
+                self.geo_table.setItem(n, first + len(self.STATS_KEYS), self._table_item(text, tip))
+            else:
+                self.geo_table.setItem(n, first + len(self.STATS_KEYS), self._table_item('', self.NO_QC_LIMIT))
+        self.geo_table.resizeColumnsToContents()
+        self._table_rows = rows
+        if not rows:
+            self.table_title.setText(self.table_title.text() + ': no rows (no active cell)')
+        f = stats.get('filter')
+        if isinstance(f, dict):                           # Core's own line on what the filter left (#187 D2)
+            self.table_filter_label.setText(f"Cell filter: {f.get('text') or self.NOT_GIVEN}")
+            font = self.table_filter_label.font()
+            font.setBold(bool(f.get('empty')))
+            self.table_filter_label.setFont(font)
+            self.table_filter_label.setVisible(True)
+        self.table_notes.setText('\n'.join([f"Weight: {weight}",
+                                             f"Percentiles: {stats.get('percentiles') or self.NOT_GIVEN}",
+                                             f"Basis: {stats.get('basis') or self.NOT_GIVEN}"]))
+        self.table_notes.setVisible(True)
+        self.stats_bar.setVisible(True)
+        self.histogram_btn.setEnabled(False)
+
+    def open_histogram_of_row(self):
+        """Core's distributions view of the selected row's property, with the same weight and filter; a region row
+        sets the filter's region to its keyword and ID, keeping the layers and zone (#187 D3)."""
+        r = getattr(self, '_stats_row', None) or {}
+        spec = self._current_spec or {}
+        if self._client is None or not r.get('keyword') or self.view_combo.findText('distributions') < 0:
+            return
+        f = dict(spec.get('filter') or {})
+        reg = r.get('region') if isinstance(r.get('region'), dict) else None
+        if reg and reg.get('kw') and reg.get('id') is not None:
+            f['region'] = {'kw': reg['kw'], 'ids': [reg['id']]}
+        self._building_controls = True
+        self.view_combo.setCurrentText('distributions')
+        self._building_controls = False
+        self._rebuild_view_controls()
+        want = {'fig': 'distributions', 'kw': r['keyword'], 'weight': spec.get('weight') or 'cells',
+                **({'filter': f} if f else {})}
+        self._restore_controls(self._checked_selection(want, self._meta or {}, False))
+        self._fetch_and_render_view()
 
     REVISION_HEADS = ['Keyword', 'Kind', 'Compared', 'Changed', 'Unchanged', 'Value in one version only',
                       'Δ count', 'Δ min', 'Δ mean', 'Δ max']
@@ -2594,6 +2715,10 @@ class NativeQCWorkbench(QWidget):
     def _on_geo_table_clicked(self, row: int, _col: int):
         """A cell table row pins its cell, as Core gave it (IJK, active, values). A revision comparison row of a
         property in both versions offers its diff map (#179 D2)."""
+        if self.view_combo.currentText() == 'property_stats' and 0 <= row < len(self._table_rows):
+            self._stats_row = self._table_rows[row]                  # #187 D3: offers its histogram
+            self.histogram_btn.setEnabled('distributions' in ((self._meta or {}).get('views') or []))
+            return
         if self.view_combo.currentText() == 'revision_compare' and 0 <= row < len(self._table_rows):
             self._revision_row = self._table_rows[row]
             self.diff_map_btn.setEnabled(self._revision_row.get('presence') == 'both' and
