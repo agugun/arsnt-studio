@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add deterministic CSV export for Core's numerical convergence diagnostics (`export_numerical_csv`, `Export Numerical CSV…` in `sim_data.py`/`sim_view.py`) and regional-vs-field FIP closure reconciliation (`export_fip_closure_csv`, `Export FIP Closure CSV…` in `init_data.py`/`init_view.py`) (#195)
+
 - Display Core's additive numerical convergence diagnostics (`Numerical Convergence` tab in `NativeSimQCView`) and regional-vs-field FIP closure reconciliation (`FIP Closure` tab and mismatch banner in `NativeInitQCView`), degrading gracefully when omitted by older Core versions (#192)
 
 - Workbench: the QC findings table shows Core's observed value and limits for each geo finding, with Core's evidence (where each limit is set and why) as the tooltip, and keeps them with a pinned finding (#194)

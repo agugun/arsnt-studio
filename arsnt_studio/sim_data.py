@@ -219,3 +219,45 @@ def export_vectors_csv(dataset: dict, vectors: list[str]) -> str:
             row.append('' if val is None else f'{val:.12g}')
         writer.writerow(row)
     return buf.getvalue()
+
+
+def export_numerical_csv(dataset: dict) -> str:
+    """Export Core's additive numerical_diagnostics section as deterministic CSV."""
+    import csv
+    import io
+
+    num_diag = dataset.get('numerical_diagnostics')
+    if not isinstance(num_diag, dict):
+        raise ValueError('Numerical convergence diagnostics are not provided by this Core version.')
+    status = str(num_diag.get('status') or 'not_available')
+    if status == 'not_available':
+        reason = num_diag.get('reason') or 'unavailable'
+        raise ValueError(f'Numerical convergence diagnostics are not available ({reason}).')
+
+    def _csv_val(val) -> str:
+        if val is None:
+            return ''
+        if isinstance(val, bool):
+            return 'true' if val else 'false'
+        if isinstance(val, float):
+            return f'{val:.12g}'
+        return str(val)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator='\n')
+    writer.writerow(['metric', 'value'])
+    writer.writerow(['status', status])
+    writer.writerow(['reason', _csv_val(num_diag.get('reason'))])
+    for key in (
+        'total_time_steps',
+        'nonlinear_iterations',
+        'linear_iterations',
+        'failed_time_steps',
+        'timestep_cuts',
+        'solver_time_s',
+    ):
+        writer.writerow([key, _csv_val(num_diag.get(key))])
+    for i, warn in enumerate(num_diag.get('convergence_warnings') or [], 1):
+        writer.writerow([f'warning_{i}', str(warn)])
+    return buf.getvalue()
+

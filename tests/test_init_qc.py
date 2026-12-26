@@ -488,4 +488,68 @@ def test_native_init_qc_view_fip_closure_unavailable_and_older_core(qtbot):
     ]
 
 
+# --- M3.7: Regional FIP closure CSV export (#195) ---
+
+def test_export_fip_closure_csv_and_view_button(qtbot, tmp_path):
+    view = NativeInitQCView()
+    qtbot.addWidget(view)
+    assert not view.export_fip_closure_btn.isEnabled()
+
+    # Older Core omits fip_reconciliation -> disabled & raises
+    ds_old = _accepted_dataset(5)
+    ds_old.pop('fip_reconciliation', None)
+    view.set_dataset(ds_old)
+    assert not view.export_fip_closure_btn.isEnabled()
+    with pytest.raises(ValueError, match='not provided'):
+        idata.export_fip_closure_csv(ds_old)
+
+    # not_available -> disabled & raises
+    ds_unavail = _accepted_dataset(5)
+    ds_unavail['fip_reconciliation'] = {
+        'status': 'not_available',
+        'reason': 'no regional FIP breakdown stored',
+        'phases': [],
+        'all_closed': None,
+    }
+    view.set_dataset(ds_unavail)
+    assert not view.export_fip_closure_btn.isEnabled()
+    with pytest.raises(ValueError, match='not available'):
+        idata.export_fip_closure_csv(ds_unavail)
+
+    # available -> enabled & deterministic CSV
+    ds_ok = _accepted_dataset(5)
+    ds_ok['fip_reconciliation'] = {
+        'status': 'available',
+        'reason': None,
+        'basis': 'stored_region_sum_vs_field_total',
+        'relative_tolerance': 1e-4,
+        'phases': [
+            {
+                'phase': 'oil',
+                'field_key': 'FOIP',
+                'region_key': 'ROIP',
+                'region_count': 2,
+                'field_value': 1250000.0,
+                'region_sum': 1200000.0,
+                'abs_delta': 50000.0,
+                'rel_delta': 0.04,
+                'unit': 'SM3',
+                'closed': False,
+            },
+        ],
+        'all_closed': False,
+    }
+    view.set_dataset(ds_ok)
+    assert view.export_fip_closure_btn.isEnabled()
+
+    out = view.export_fip_closure_csv(tmp_path / 'fip_closure.csv')
+    lines = out.read_text(encoding='utf-8').splitlines()
+    assert lines[0] == 'phase,field_key,region_key,region_count,field_value,region_sum,abs_delta,rel_delta,unit,closed'
+    assert lines[1] == 'oil,FOIP,ROIP,2,1250000,1200000,50000,0.04,SM3,false'
+
+    view.clear('Cleared')
+    assert not view.export_fip_closure_btn.isEnabled()
+
+
+
 
