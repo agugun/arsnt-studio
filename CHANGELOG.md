@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Accept matching Core contract 1 and database schema 27 (additive laboratory SCAL storage), retain schema 25/26 and strict future/mismatch/pending-upgrade refusal, and verify all five native QC dataset readers with actual fresh and Core-upgraded schema-27 workspaces (#188)
+
 - Add deterministic CSV export for stored well summaries (`export_wells_csv`, `Export Wells CSV…`), completions (`export_completions_csv`, `Export Completions CSV…`), and events (`export_events_csv`, `Export Events CSV…`) to `NativeWellQCView` (`well_data.py`, `well_view.py`) (#185)
 
 - Add cross-repository v1 QC dataset contract compatibility test matrix (`tests/test_cross_repo_contract.py`) covering `fluid_data`, `rock_data`, `well_data`, `sim_data`, and `init_data` (canonical v1 acceptance, additive-field forward compatibility, older-Core graceful degradation, strict schema-version rejection, and pre-subprocess ID validation) and document `well qc-data`, `results qc-data`, and `deck qc-data` v1 in `docs/COMPATIBILITY.md` (#183)

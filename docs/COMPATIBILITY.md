@@ -234,7 +234,7 @@ threshold, command, schema, acceptance or persistence. See
 
 ## ROCK selector evidence (#129, development)
 
-Studio reads Core contract 1 with database schema 25 **or** 26. Core #486's
+At #129, Studio added schema 26 to its existing Core contract 1/schema 25 support (see #188 below for schema 27). Core #486's
 `res_rock_selector` migration only adds a constrained `rock_selector` column
 and index to `res_model_versions`; existing exposed Studio read columns and
 their meanings remain unchanged. Studio checks the actual database schema
@@ -253,7 +253,7 @@ See [the #129 handover](handover/issue-129.md) for the tested pairs and scope.
 
 Core #492 (`8accf1a`) declares optional `rock_table_origin` in the existing
 rock dataset v1. Studio consumes it only when declared; older Core remains
-supported under the existing schema 25/26 and fingerprint v1/v2 checks.
+supported under the schema 25/26 and fingerprint v1/v2 checks (schema 27 added by #188 below).
 The SCAL provenance tab shows origin by SATNUM, source labels, Core-recorded
 Corey values/defaults, and exact stored SWOF/SGOF rows for omitted Pc.
 The original zero remains in the table and is plotted separately (orange
@@ -266,7 +266,7 @@ Refresh the selected snapshot to obtain updated spec-origin evidence.
 
 ## Native stored well, simulation run, and initialization QA/QC (#158, #163, #164, #167, #169, #173, #175, #177, #181, #183)
 
-Under the existing Core contract revision 1 and database schemas 25/26, Studio
+Under Core contract revision 1 and database schemas 25/26/27 (see #188), Studio
 supports three additional read-only declared v1 dataset commands. Each command
 is optional for existing review workflows: if an older Core omits a command,
 only that read-only view reports a clear recovery message while all other views
@@ -286,3 +286,22 @@ schema-version checks, and positive-integer ID validation prior to subprocess
 execution. None of these read-only views mutate the database, run Flow, or
 bypass human engineering approval gates.
 
+
+## Schema 27 compatibility (M5.2, #188)
+
+Core #496 adds the `res_lab_scal` migration: a nullable `data_scal.lab_json`
+column, `rock_lab_series` and `rock_lab_points`, their index and locks. It
+does not remove or rename any existing Studio-declared read column; Core
+contract revision 1 and the five QC dataset schemas remain v1. Studio
+accepts database schemas 25, 26 and 27, only with a matching Core declaration
+and a current workspace for CLI reads. Unsupported future schemas, mismatched
+schemas, different workspace paths and pending upgrades are still refused.
+Studio never migrates a database; the recovery message is Core's.
+
+The five-reader compatibility matrix now uses an actual sanitized
+`arsnt contract --json` recording from Core #525 (6b00984), not a
+hand-authored schema-26 contract. The real fresh and upgraded schema-27
+workspaces were checked with all five native data adapters and the read-only
+board; the prior schema-26 pair also reads fluid and rock. The synthetic
+fixtures do not prove engineering acceptance or field-model accuracy.
+See [#188 handover](handover/issue-188.md).

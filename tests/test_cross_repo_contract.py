@@ -11,6 +11,8 @@ declared `arsnt contract --json` structure:
 from __future__ import annotations
 
 import copy
+import json
+from pathlib import Path
 
 import pytest
 
@@ -19,56 +21,8 @@ from arsnt_studio.backend import Connection, StudyReader
 
 
 def _canonical_core_v1_contract() -> dict:
-    """Canonical snapshot of Core's declared v1 QC dataset commands (`arsnt contract --json`)."""
-    return {
-        'contract': 1,
-        'schema': 26,
-        'commands': {
-            'fluid qc-data': {
-                'args': '<version_id> --json',
-                'dataset_schema': {'name': 'arsnt.fluid_qc_dataset', 'version': 1},
-                'json': [
-                    'schema', 'revision', 'stored_source_fingerprint', 'tables', 'rule_catalog',
-                    'outcomes', 'counts', 'laboratory_matching', 'scope_gaps', 'engineering_eligibility',
-                ],
-            },
-            'res qc-data': {
-                'args': '<version_id> --json',
-                'dataset_schema': {'name': 'arsnt.rock_qc_dataset', 'version': 1},
-                'json': [
-                    'schema', 'revision', 'saturation_family', 'grid_cells', 'region_sources',
-                    'rocknum_rock_evidence', 'derived_end_points', 'simulator_endpoints', 'rock_pore_volume',
-                    'rock_record_selection_qc', 'rock_table_origin', 'stored_source_fingerprint', 'tables',
-                    'rule_catalog', 'outcomes', 'counts', 'scope_gaps', 'engineering_eligibility',
-                ],
-            },
-            'well qc-data': {
-                'args': '<version_id> --json',
-                'dataset_schema': {'name': 'arsnt.well_qc_dataset', 'version': 1},
-                'json': [
-                    'schema', 'revision', 'stored_source_fingerprint', 'tables', 'well_summaries',
-                    'qc_summary', 'counts', 'scope_gaps', 'engineering_eligibility',
-                ],
-            },
-            'results qc-data': {
-                'args': '<run_id> --json',
-                'dataset_schema': {'name': 'arsnt.sim_qc_dataset', 'version': 1},
-                'json': [
-                    'schema', 'run', 'deck', 'stored_source_fingerprint', 'summary_vectors',
-                    'series', 'log_diagnostics', 'output_artifacts', 'counts', 'scope_gaps',
-                    'execution_vs_qc',
-                ],
-            },
-            'deck qc-data': {
-                'args': '<deck_id> --json',
-                'dataset_schema': {'name': 'arsnt.init_qc_dataset', 'version': 1},
-                'json': [
-                    'schema', 'deck', 'components', 'stored_source_fingerprint', 'init_view',
-                    'init_review', 'counts', 'scope_gaps', 'acceptance_gate',
-                ],
-            },
-        },
-    }
+    """Exact CLI recording from Core #525, including actual schema 27."""
+    return json.loads((Path(__file__).parent / 'fixtures' / 'contract-1-schema-27.json').read_text())
 
 
 READER_MATRIX = [

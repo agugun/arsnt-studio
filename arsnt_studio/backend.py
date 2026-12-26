@@ -23,7 +23,7 @@ REVIEW_SEVERITIES = ('change', 'question', 'note')
 # migrated the schema (a release without a migration leaves it as it was), so it is shown, never compared.
 SUPPORTED_CONTRACTS = frozenset({1})
 SCHEMA_VERSION = 25  # legacy fixture/default
-SUPPORTED_SCHEMAS = frozenset({25, 26})
+SUPPORTED_SCHEMAS = frozenset({25, 26, 27})
 CONTRACT_TIMEOUT = 10
 REVIEW_LIST_TIMEOUT = 30
 WAITING_TTL = 60.0      # Core is asked again at least this often (s), and whenever what it checks may have changed
@@ -38,7 +38,7 @@ WAITING_SCAN = 5000     # folders and entries looked at for the fingerprint; pas
 def check_schema(con):
     version = con.execute('PRAGMA user_version').fetchone()[0]
     if version not in SUPPORTED_SCHEMAS:
-        raise ValueError(f'Unsupported ARSNT database schema {version}. Studio supports schemas 25 and 26. '
+        raise ValueError(f'Unsupported ARSNT database schema {version}. Studio supports schemas 25, 26 and 27. '
                          'Run `arsnt contract` in the workspace for the recovery.')
     return version
 
@@ -75,7 +75,7 @@ def parse_contract(stdout: str, returncode: int, connection: 'Connection', *, st
         raise ValueError(f'ARSNT {core} has contract {contract}; this Studio supports contract '
                          f'{", ".join(map(str, sorted(SUPPORTED_CONTRACTS)))}. Install a matching Studio or ARSNT.')
     if type(schema) is not int or schema not in SUPPORTED_SCHEMAS:
-        raise ValueError(f'ARSNT {core} uses database schema {schema}; this Studio reads schemas 25 and 26. '
+        raise ValueError(f'ARSNT {core} uses database schema {schema}; this Studio reads schemas 25, 26 and 27. '
                          'Install a matching Studio or ARSNT.')
     if not isinstance(ws, dict) or not isinstance(ws.get('state'), str):
         raise ValueError('ARSNT did not report this workspace in its contract.')
