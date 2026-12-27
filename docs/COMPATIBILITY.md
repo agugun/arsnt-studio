@@ -324,8 +324,10 @@ All five fields are optional for backward compatibility: older Cores that omit
 any of these keys continue to pass reader validation, display `not provided by
 this Core version` in the corresponding tab, and keep the corresponding CSV
 export button disabled. Both presence (recorded in `tests/fixtures/contract-1-schema-27.json`
-from Core `79b1dc5`) and omission are verified across the contract matrix,
-native Qt views, and CSV exporters in `tests/test_cross_repo_contract.py`.
+from Core `c1684e2`, which also declares `results state` from `agugun/arsnt#546`/`#553`)
+and omission are verified across the contract matrix, native Qt views, and CSV
+exporters in `tests/test_cross_repo_contract.py`.
 None of these diagnostics modify the database or replace human engineering
-acceptance. See [#200 handover](handover/issue-200.md) and [#216 handover](handover/issue-216.md).
+acceptance. See [#200 handover](handover/issue-200.md), [#216 handover](handover/issue-216.md),
+and [#224 handover](handover/issue-224.md).
 

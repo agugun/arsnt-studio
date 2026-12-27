@@ -246,3 +246,22 @@ def test_additive_v1_diagnostics_view_and_csv_compatibility_matrix(qtbot):
     assert 'oil,FOIP,ROIP,2,1250000,1250000,0,0,SM3,true' in init_data.export_fip_closure_csv(i_new)
     assert 'components,components_approved,pass,ok' in init_data.export_deck_checks_csv(i_new)
 
+
+# --- M5.5: Restart state slices command (Core #546/#553; Studio #219/#224) ---
+
+def test_results_state_contract_declared_and_optional_for_older_core():
+    from arsnt_studio import sim_state_data
+
+    contract = _canonical_core_v1_contract()
+    assert 'results state' in contract['commands']
+    sim_state_data.check_state_declaration(contract)
+
+    # Older Core omitting `results state` raises NotDeclared without affecting any QC dataset reader
+    older = copy.deepcopy(contract)
+    del older['commands']['results state']
+    with pytest.raises(sim_state_data.NotDeclared):
+        sim_state_data.check_state_declaration(older)
+    for _cmd_name, mod, _method in READER_MATRIX:
+        mod.check_declaration(older)
+
+
