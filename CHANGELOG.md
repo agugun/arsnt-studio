@@ -4,6 +4,8 @@
 
 - Inspect Core read-only review readiness on exact pending engineering model revisions from Study Overview, separately showing legacy guards and engineering acceptance state, without adding an approval gate (#215)
 
+- Simulation run: a "Restart state" tab beside the stored run's plots shows Core's restart state slices (agugun/arsnt#546): choose a report step, a keyword written at it, and a layer, row or column; the slice is drawn on cell-index axes coloured over its own min and max, inactive cells grey, with Core's unit (Eclipse convention, or the reason none is given), stats and file provenance, and the cell under the pointer. An older Core gets a notice (#219)
+
 - Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `79b1dc5` and assert all five additive v1 diagnostic keys (`well_checks`, `numerical_diagnostics`, `summary_checks`, `fip_reconciliation`, `deck_checks`) end-to-end across contract declarations, native Qt views, and CSV exporters in `tests/test_cross_repo_contract.py` and `docs/COMPATIBILITY.md` (#216)
 
 - Show Geological, Fluid, Rock and Well model revisions together in Study Overview with recorded status and QC report presence, plus explicit one-click QA/QC navigation for multiple pending revisions; no baseline or approval policy change (#212)
