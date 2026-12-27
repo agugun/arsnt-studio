@@ -145,19 +145,59 @@ def attention(snapshot) -> list[Line]:
 MODEL_REVIEW_NAMES = {'fluid': 'fluid', 'geo': 'geological', 'res': 'reservoir', 'well': 'well'}
 
 
+def pending_model_actions(snapshot) -> list[Line]:
+    """Only the existing pending-review projection supplies navigation targets."""
+    actions = []
+    for model in (snapshot.get('pending_reviews') or {}).get('models') or []:
+        name = MODEL_REVIEW_NAMES.get(model['kind'])
+        if name is not None:
+            actions.append(Line(f"Review {name} model: {model['model_name']} v{model['version']} "
+                                f"(version ID {model['version_id']})",
+                                ('review', 'Model QC', model['kind'], model['version_id'])))
+    return actions
+
+
 def direct_model_review(snapshot) -> Line | None:
     """One unambiguous navigation shortcut, not a decision or a new readiness gate."""
     models = (snapshot.get('pending_reviews') or {}).get('models') or []
-    if len(models) != 1:
-        return None
-    model = models[0]
-    name = MODEL_REVIEW_NAMES.get(model['kind'])
-    if name is None:
-        return None
-    return Line(f"Review {name} model: {model['model_name']} v{model['version']} "
-                f"(version ID {model['version_id']})",
-                ('review', 'Model QC', model['kind'], model['version_id']))
+    actions = pending_model_actions(snapshot)
+    return actions[0] if len(models) == len(actions) == 1 else None
 
+
+ENGINEERING_COMPONENTS = (('geo', 'Geological'), ('fluid', 'Fluid'), ('res', 'Rock'), ('well', 'Well'))
+
+
+@dataclass(frozen=True)
+class ModelReviewRow:
+    component: str
+    revision: str
+    state: str
+    report: str
+    action: Line | None = None
+
+
+def engineering_model_reviews(snapshot) -> list[ModelReviewRow]:
+    """Present recorded revisions; neither latest nor approved implies an adopted baseline."""
+    versions = snapshot.get('model_versions')
+    if versions is None:
+        return [ModelReviewRow(name, 'Unavailable', 'Unknown', 'Unknown')
+                for _, name in ENGINEERING_COMPONENTS]
+    pending = {action.target[2:]: action for action in pending_model_actions(snapshot)}
+    rows = []
+    for kind, name in ENGINEERING_COMPONENTS:
+        linked = [m for m in versions if m['kind'] == kind]
+        if not linked:
+            rows.append(ModelReviewRow(name, 'No linked revision', 'Not recorded', 'Not recorded'))
+            continue
+        for m in linked:
+            report = m.get('has_qc_report')
+            rows.append(ModelReviewRow(
+                name, f"{m['model_name']} v{m['version']} (ID {m['version_id']})",
+                m.get('status') or 'Unknown',
+                'Recorded' if report else 'Not recorded' if report is not None else 'Unknown',
+                pending.get((kind, m['version_id'])),
+            ))
+    return rows
 
 
 def next_steps(snapshot) -> list[Line]:

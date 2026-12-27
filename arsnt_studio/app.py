@@ -1464,6 +1464,7 @@ class Studio(QMainWindow):
         self.refresh_action.setEnabled(self.reader is not None)
         self.workbench_page.set_active(active and self.process is None)
         self.overview_review_btn.setEnabled(active and self.process is None and self.overview_review is not None)
+        self.overview_models.setEnabled(active and self.process is None)
         self.update_workflow_actions()
         self.update_resinsight_actions()
         self.update_artifact_action()
@@ -1980,6 +1981,24 @@ class Studio(QMainWindow):
         self.overview_review_btn.clicked.connect(self.open_overview_review)
         self.overview_review_btn.hide()
         lay.addWidget(self.overview_review_btn)
+        self.overview_models_panel = QWidget()
+        models_layout = QVBoxLayout(self.overview_models_panel)
+        models_layout.setContentsMargins(0, 0, 0, 0)
+        models_layout.setSpacing(3)
+        models_title = QLabel('Engineering model review')
+        models_title.setObjectName('sectionHeader')
+        models_layout.addWidget(models_title)
+        models_note = QLabel('Recorded revisions and QC reports; not acceptance eligibility or the adopted case baseline.')
+        models_note.setObjectName('sectionHint')
+        models_note.setWordWrap(True)
+        models_layout.addWidget(models_note)
+        self.overview_models = make_table(['Component', 'Revision', 'Recorded state', 'QC report', 'Review'])
+        self.overview_models_signature = None
+        self.overview_models.setMaximumHeight(165)
+        self.overview_models.setSelectionMode(QAbstractItemView.NoSelection)
+        models_layout.addWidget(self.overview_models)
+        self.overview_models_panel.hide()
+        lay.addWidget(self.overview_models_panel)
         self.overview_list = QListWidget()
         self.overview_list.setMaximumHeight(170)
         self.overview_list.setToolTip('Click an item to go to it.')
@@ -2118,6 +2137,10 @@ class Studio(QMainWindow):
         self.overview_review = None
         self.overview_review_btn.hide()
         self.overview_review_btn.setEnabled(False)
+        if self.current is None or self.connection is None:
+            self.overview_models_panel.hide()
+            self.overview_models.setRowCount(0)
+            self.overview_models_signature = None
         if self.connection is not None and self.current is None and self.remaster is not None:
             r = self.remaster
             self.overview_study = f"remaster:{r['id']}"
@@ -2166,8 +2189,41 @@ class Studio(QMainWindow):
             self.overview_review_btn.setText(self.overview_review.text.replace('&', '&&'))
             self.overview_review_btn.setVisible(True)
             self.overview_review_btn.setEnabled(self.board_fresh and self.process is None)
+        self._show_engineering_models(snap)
         lines = ov.attention(snap)
         self._show_overview_lines((lines or [ov.Line('Nothing needs your attention now.')]) + ov.next_steps(snap))
+
+    def _show_engineering_models(self, snap):
+        rows = ov.engineering_model_reviews(snap)
+        table = self.overview_models
+        study_id, connection = self.overview_study, self.connection
+        signature = (id(connection), study_id, tuple(rows), self.overview_review, self.theme_name)
+        # Timer refreshes must not replace an unchanged list or reset the engineer's scroll.
+        if self.overview_models_signature == signature:
+            table.setEnabled(self.board_fresh and self.process is None)
+            self.overview_models_panel.show()
+            return
+        self.overview_models_signature = signature
+        table.setRowCount(0)
+        fill_table(table, [[r.component, r.revision, r.state, r.report, ''] for r in rows],
+                   status_columns=(2,), theme=self.theme_name)
+        for index, row in enumerate(rows):
+            table.item(index, 2).setText({'qc_ready': 'QC ready', 'approved': 'Approved',
+                                          'draft': 'Draft', 'rejected': 'Rejected'}.get(row.state, row.state))
+            if row.action is None:
+                continue
+            if self.overview_review == row.action:
+                table.item(index, 4).setText('Review above')
+                continue
+            button = QPushButton('Open QA/QC')
+            button.setToolTip(row.action.text)
+            button.clicked.connect(
+                lambda checked=False, a=row.action, sid=study_id, conn=connection:
+                self._open_exact_overview_review(a, sid, conn))
+            table.setCellWidget(index, 4, button)
+        table.resizeRowsToContents()
+        table.setEnabled(self.board_fresh and self.process is None)
+        self.overview_models_panel.show()
 
     def _overview_stale(self, reason: str):
         when = QTime.currentTime().toString(Qt.ISODate)
@@ -2177,19 +2233,22 @@ class Studio(QMainWindow):
                                          f'and actions are off until a refresh succeeds.')
         self.overview_list.setEnabled(False)
         self.overview_review_btn.setEnabled(False)
+        self.overview_models.setEnabled(False)
 
     def open_overview_review(self):
         """Navigate to a still-pending exact revision, using the existing review session."""
-        action, study_id = self.overview_review, self.overview_study
-        connection = self.connection
+        self._open_exact_overview_review(self.overview_review, self.overview_study, self.connection)
+
+    def _open_exact_overview_review(self, action, study_id, connection):
         if (action is None or not self.board_fresh or self.process is not None
-                or connection is None or self.selector.currentData() != study_id):
+                or connection is None or self.connection is not connection
+                or self.selector.currentData() != study_id):
             return
 
         def still_pending():
             return (self.board_fresh and self.connection is connection and self.process is None
                     and self.current is not None and self.current['study']['id'] == study_id
-                    and self.overview_review == action)
+                    and action in ov.pending_model_actions(self.current))
 
         self.refresh()
         if not still_pending():

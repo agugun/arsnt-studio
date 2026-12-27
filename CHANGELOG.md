@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show Geological, Fluid, Rock and Well model revisions together in Study Overview with recorded status and QC report presence, plus explicit one-click QA/QC navigation for multiple pending revisions; no baseline or approval policy change (#212)
+
 - Open the exact pending model revision directly in the existing QA/QC workbench from Study Overview when only one model awaits review, rechecking the board before navigation and leaving all Core approval controls unchanged (#206)
 
 - Display Core's additive simulation summary consistency checks (`Summary Checks` tab and failure banner in `NativeSimQCView`) and add deterministic CSV export (`export_summary_checks_csv`, `Export Checks CSV…` in `sim_data.py`/`sim_view.py`), degrading gracefully when omitted by older Core versions (#203)
