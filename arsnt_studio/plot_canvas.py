@@ -572,6 +572,7 @@ class NativePlotCanvas(QWidget):
         self._pan_start: QPointF | None = None
         self._pan_orig: tuple[float, float, float, float] | None = None
         self._empty_text = 'No plot loaded.'
+        self._busy_text = ''              # #214 D3: shown over the last picture while Core answers
 
     def set_theme(self, theme: str):
         self._theme = 'dark' if theme == 'dark' else 'light'
@@ -952,6 +953,7 @@ class NativePlotCanvas(QWidget):
             painter.setPen(muted)
             painter.drawText(self.rect().adjusted(24, 24, -24, -24), Qt.AlignCenter | Qt.TextWordWrap,
                              self._empty_text)
+            self._paint_busy(painter, bg, fg)
             return
 
         self._layout_rects()
@@ -1043,6 +1045,26 @@ class NativePlotCanvas(QWidget):
 
         if self._colorbar is not None:
             self._draw_colorbar(painter, fg, muted, border_color)
+        self._paint_busy(painter, bg, fg)
+
+    def set_busy(self, text: str = ''):
+        """#214 D3: grey the picture shown and say why ('' clears it). The picture itself is kept."""
+        if text != self._busy_text:
+            self._busy_text = text
+            self.update()
+
+    @property
+    def busy_text(self) -> str:
+        return self._busy_text
+
+    def _paint_busy(self, painter: QPainter, bg: QColor, fg: QColor):
+        if not self._busy_text:
+            return
+        veil = QColor(bg)
+        veil.setAlpha(170)
+        painter.fillRect(self.rect(), veil)
+        painter.setPen(fg)
+        painter.drawText(self.rect().adjusted(24, 24, -24, -24), Qt.AlignCenter | Qt.TextWordWrap, self._busy_text)
 
     def _axis_ticks(self, sp: _Subplot, axis: str) -> list[tuple[float, str]]:
         """Return (data_value, label) ticks for an axis: explicit tickvals/ticktext when given, else existing rules."""

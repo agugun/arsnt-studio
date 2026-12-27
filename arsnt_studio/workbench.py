@@ -17,7 +17,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout,
@@ -320,6 +320,27 @@ def _make_compact_table(headers: list[str]) -> QTableWidget:
     return table
 
 
+class _CoreCallSignals(QObject):
+    finished = Signal(str, int, object, object)          # key, generation, result, error
+
+
+class _CoreCall(QRunnable):
+    """One read from ARSNT Core off the GUI thread (#214 D1), as the other native views read theirs."""
+
+    def __init__(self, key: str, generation: int, fn):
+        super().__init__()
+        self.key, self.generation, self.fn = key, generation, fn
+        self.signals = _CoreCallSignals()
+
+    def run(self):
+        try:
+            result = self.fn()
+        except Exception as exc:                          # given to the GUI thread as it came
+            self.signals.finished.emit(self.key, self.generation, None, exc)
+        else:
+            self.signals.finished.emit(self.key, self.generation, result, None)
+
+
 class NativeQCWorkbench(QWidget):
     """Fully native desktop QC visualization, review, and human approval panel."""
 
@@ -351,6 +372,10 @@ class NativeQCWorkbench(QWidget):
         self._building_filter = False                 # #157: setting the cell filter's controls
         # the last view drawn, {kind, model_name, spec}: offered again on another revision of the same model (M0D.1)
         self._carry: dict | None = None
+        self._core_gen = 0                                # #214 D2: raised by every new read from Core
+        self._core_pending: dict[str, tuple] = {}         # key -> (generation, client, done, job, label)
+        self._core_pool = QThreadPool(self)                # one at a time, in order, as Core's own server answers
+        self._core_pool.setMaxThreadCount(1)
         self._finding: dict | None = None            # the selected QC finding and what Core says it is about (M0D.3)
         self._finding_targets: list[dict] = []
         self._core_figure: dict | None = None        # Core's figure as drawn, without Studio's overlay
@@ -1033,6 +1058,7 @@ class NativeQCWorkbench(QWidget):
     def attach_client(self, client: ReviewClient, version_id: int):
         """Directly attach a ReviewClient (used on server ready and in unit tests)."""
         self._leave_stored_view()
+        self._drop_core_reads()
         self._client = client
         self._version_id = version_id
         self.reload_session()
@@ -1049,6 +1075,7 @@ class NativeQCWorkbench(QWidget):
         self._update_decision_buttons()
 
     def _reset_session_view(self):
+        self._drop_core_reads()                             # #214 D2: their answers are for the session gone
         self._client = None
         self._version_id = None
         self._meta = None
@@ -1115,18 +1142,81 @@ class NativeQCWorkbench(QWidget):
         self._update_buttons()
         self._update_decision_buttons()
 
-    # ------------------------------------------------------------ Core JSON sync
-    def reload_session(self):
-        if self._client is None or self._version_id is None:
+    # ------------------------------------------------------------ Core reads off the GUI thread (#214)
+    BUSY_TEXT = 'Asking ARSNT Core…'
+
+    def _ask_core(self, key: str, fn, done, label: str = ''):
+        """Run fn (a read from Core) on the workbench's own thread; done(result, error) on the GUI thread, unless a newer read of
+        the same key, a reset or another client came first (D2): then its answer is dropped unshown."""
+        self._core_gen += 1
+        gen, client = self._core_gen, self._client
+        job = _CoreCall(key, gen, fn)
+        job.signals.finished.connect(self._core_answered, Qt.QueuedConnection)
+        self._core_pending[key] = (gen, client, done, job, label)
+        self._show_busy()
+        self._core_pool.start(job)
+
+    def _core_answered(self, key: str, gen: int, result, error):
+        held = self._core_pending.get(key)
+        if held is None or held[0] != gen:
+            return                                         # a newer read, or dropped: never shown
+        del self._core_pending[key]
+        if held[1] is not self._client:
+            self._show_busy()
             return
         try:
-            meta = self._client.meta(self._version_id)
-            comments_payload = self._client.comments(self._version_id)
-        except ReviewClientError as exc:
+            held[2](result, error)
+        finally:
+            self._show_busy()
+
+    def _drop_core_reads(self, *keys: str):
+        """Forget pending reads (all, without keys): their answers are dropped when they come (D2)."""
+        for k in keys or list(self._core_pending):
+            self._core_pending.pop(k, None)
+        self._show_busy()
+
+    def core_busy(self) -> bool:
+        """Whether a read from Core is pending."""
+        return bool(self._core_pending)
+
+    def wait_for_core(self, timeout_ms: int = 120000) -> bool:
+        """Process events until no read from Core is pending (scripts and recorders); False on timeout."""
+        from PySide6.QtCore import QCoreApplication, QDeadlineTimer, QEventLoop
+        deadline = QDeadlineTimer(timeout_ms)
+        while self._core_pending and not deadline.hasExpired():
+            QCoreApplication.processEvents(QEventLoop.AllEvents, 20)
+            self._core_pool.waitForDone(5)
+        return not self._core_pending
+
+    def _show_busy(self):
+        """D3: the last picture greyed while a read is pending, and the view being fetched in the status bar."""
+        pending = set(self._core_pending)
+        self.canvas.set_busy(self.BUSY_TEXT if pending & {'session', 'view'} else '')
+        if pending & {'session', 'view'}:
+            label = (self._core_pending.get('view') or self._core_pending['session'])[4]
+            self.status_message.emit(f'Asking ARSNT Core for {label}…' if label else 'Asking ARSNT Core…')
+
+    # ------------------------------------------------------------ Core JSON sync
+    def reload_session(self):
+        """Core's metadata and comments for the version, read in the background (#214 D1); a view or click still
+        pending is dropped, since it was asked of the revision as it was."""
+        if self._client is None or self._version_id is None:
+            return
+        client, vid = self._client, self._version_id
+        self._drop_core_reads('view', 'locate')
+        self._ask_core('session', lambda: (client.meta(vid), client.comments(vid)),
+                       lambda res, exc: self._session_answered(vid, res, exc), label='the version')
+
+    def _session_answered(self, vid: int, res, exc):
+        if vid != self._version_id:
+            return
+        if exc is not None:
+            if not isinstance(exc, ReviewClientError):
+                raise exc
             self.status_label.setText(f'Failed to read Core QC metadata: {exc}')
             self.status_message.emit(f'QC metadata load failed: {exc}')
             return
-
+        meta, comments_payload = res
         self._meta = meta
         self._comments = comments_payload.get('comments') or []
         kind = meta.get('kind', '')
@@ -1179,14 +1269,20 @@ class NativeQCWorkbench(QWidget):
                 if notes:                                  # after the view's own notice, which it would clear
                     note = 'Previous cell filter not kept: ' + '; '.join(notes) + '.'
                     self._notice(' '.join(t for t in (self.selection_notice.text(), note) if t))
-            self._fetch_and_render_view()
-            if same_view and not carried and self._build_spec() == prev_spec:
-                self.canvas.restore_ranges(prev_ranges)                 # the zoom and pan, kept (#32)
+            keep = same_view and not carried and self._build_spec() == prev_spec
+            self._update_buttons()                          # now, whatever becomes of the view asked for
+            self._update_decision_buttons()
+            self._fetch_and_render_view(after=lambda: self._after_session_view(kind, keep, prev_ranges))
         else:
             self._clear_dynamic_controls()
             self._render_spec_tree(meta)
             self.viz_stack.setCurrentWidget(self.spec_tree)
+            self._after_session_view(kind, False, None)
 
+    def _after_session_view(self, kind: str, keep_ranges: bool, prev_ranges):
+        """What follows a revision's first view: the zoom kept, and a comment asked for shown."""
+        if keep_ranges:
+            self.canvas.restore_ranges(prev_ranges)                     # the zoom and pan, kept (#32)
         pending, self._pending_comment = self._pending_comment, None
         if pending is not None and pending[:2] == (kind, self._version_id):
             c = self._comment_by_id(pending[2])
@@ -2350,19 +2446,36 @@ class NativeQCWorkbench(QWidget):
             return
         self._fetch_and_render_view()
 
-    def _fetch_and_render_view(self):
+    def _fetch_and_render_view(self, after=None):
+        """Core's view for the controls as set, asked in the background (#214 D1); after() follows its answer, or
+        its error, on the GUI thread, and not at all when a newer view, a reset or another client came first."""
         if self._client is None or not self.view_combo.currentText():
+            if after is not None:
+                after()
             return
         spec = self._build_spec()
+        self._drop_core_reads('locate')                   # a click on the old picture: dropped
         if spec['fig'] == 'revision_compare' and not spec.get('base_version_id'):    # #179 D1: nothing to send
+            self._drop_core_reads('view')
             self._current_spec = None
             self._core_figure = None
             self._render_table('revision_compare', None, self.NO_OTHER_VERSION)
             self._render_stats('', None)
+            if after is not None:
+                after()
             return
-        try:
-            res = self._client.view(spec)
-        except ReviewClientError as exc:
+        client = self._client
+
+        def done(res, exc):
+            self._view_answered(spec, res, exc)
+            if after is not None:
+                after()
+        self._ask_core('view', lambda: client.view(spec), done, label=f"view {spec['fig']}")
+
+    def _view_answered(self, spec: dict, res, exc):
+        if exc is not None:
+            if not isinstance(exc, ReviewClientError):
+                raise exc
             self.viz_stack.setCurrentWidget(self.canvas)
             self.canvas.clear(f'Core could not render view "{spec["fig"]}":\n{exc}')
             self._render_stats('', None)
@@ -2846,8 +2959,8 @@ class NativeQCWorkbench(QWidget):
         self._rebuild_view_controls()
         spec = {'fig': 'layer_map', 'layer': int(cell[2]), **({'kw': kw} if kw else {})}
         self._restore_controls(self._checked_selection(spec, self._meta or {}, False))
-        self._fetch_and_render_view()
-        self._show_cell_actions(self._active_anchor)
+        anchor = self._active_anchor
+        self._fetch_and_render_view(after=lambda: self._show_cell_actions(anchor))
 
     # ------------------------------------------------------------ findings: observed, limits, evidence (M0D.13, #194)
     FINDING_HEADS = ['Area', 'Check', 'Status', 'Observed', 'Limits', 'Detail']
@@ -3024,17 +3137,22 @@ class NativeQCWorkbench(QWidget):
             self._building_controls = True
             well_box.setCurrentIndex(max(0, well_box.findText(t['well'])))
             self._building_controls = False
-        self._fetch_and_render_view()
-        if 'cell' in t:
-            i, j, k = t['cell']
-            anchor = {'cell': [i, j, k], **({'kw': kw} if kw else {})}
-            label = f'cell {i},{j},{k}' + (f' {kw}' if kw else '')
-            self._set_anchor(anchor, label)
-            self._pinned = {'label': label, 'anchor': anchor, 'figure': fig,
-                            'source': (f"ARSNT geometry flag {(self._finding or {}).get('check')} (Core)"
-                                       if (self._finding or {}).get('geometry_flag') else
-                                       f'ARSNT QC finding {self._finding_key(self._finding or {})} (Core)')}
-            self._show_cell_actions(anchor)                     # IJK only: the record carries no values
+        finding = self._finding
+
+        def pin():                                          # #214: once the view asked for is shown
+            if self._finding is not finding:
+                return
+            if 'cell' in t:
+                i, j, k = t['cell']
+                anchor = {'cell': [i, j, k], **({'kw': kw} if kw else {})}
+                label = f'cell {i},{j},{k}' + (f' {kw}' if kw else '')
+                self._set_anchor(anchor, label)
+                self._pinned = {'label': label, 'anchor': anchor, 'figure': fig,
+                                'source': (f"ARSNT geometry flag {(self._finding or {}).get('check')} (Core)"
+                                           if (self._finding or {}).get('geometry_flag') else
+                                           f'ARSNT QC finding {self._finding_key(self._finding or {})} (Core)')}
+                self._show_cell_actions(anchor)                     # IJK only: the record carries no values
+        self._fetch_and_render_view(after=pin)
 
     def _overlay_points(self, fig: dict, spec: dict) -> tuple[list, list, str]:
         """Positions of the finding's listed cells on Core's own figure: its heatmap's cell-centre coordinates.
@@ -3100,9 +3218,18 @@ class NativeQCWorkbench(QWidget):
         if role == 'faults':                       # #202 D2: Core gives a fault no anchor; its own hover text
             self._notice(f"Fault: {point.get('text') or 'no description from Core'} (nothing pinned)")
             return
-        try:
-            res = self._client.locate(self._current_spec, role, point)
-        except ReviewClientError as exc:
+        if {'session', 'view'} & set(self._core_pending):    # #214 D3: the picture shown is about to change
+            return
+        client, spec = self._client, dict(self._current_spec)
+        self._ask_core('locate', lambda: client.locate(spec, role, point),
+                       lambda res, exc: self._located(spec, role, res, exc), label='the point clicked')
+
+    def _located(self, spec: dict, role: str, res, exc):
+        if spec != self._current_spec:
+            return                                          # another picture since the click
+        if exc is not None:
+            if not isinstance(exc, ReviewClientError):
+                raise exc
             if role == 'cells':                        # Core refused a crossplot point (#502): say why, pin nothing
                 self._notice(f'Core did not locate that point: {exc}')
             return
@@ -3417,27 +3544,29 @@ class NativeQCWorkbench(QWidget):
         lead = f"Comment #{c.get('id')}'s view not fully shown" + (f' ({note})' if note else '')
         self._restore_controls(self._checked_selection(spec, self._meta or {}, bool(note), lead))
         kept_notice = self.selection_notice.text()
-        self._fetch_and_render_view()
-        if not self.selection_notice.text() and kept_notice:
-            self._notice(kept_notice)
-        if note and not kept_notice:
-            self._notice(f"{note}: comment #{c.get('id')} is shown on this revision's data.")
-        anchor = dict(c.get('anchor') or {})
-        if not anchor or any(k in anchor for k in self._NO_PLACE):
-            self.clear_anchor()
-            return
-        grid = (self._meta or {}).get('grid') or []
-        cell = anchor.get('cell')
-        if cell and len(grid) >= 3 and not all(1 <= int(cell[n]) <= int(grid[n]) for n in range(3)):
-            self.clear_anchor()
-            self._notice(f"Comment #{c.get('id')}'s cell ({', '.join(map(str, cell))}) is outside the grid of "
-                         f"this revision ({' x '.join(map(str, grid[:3]))}); not pinned.")
-            return
-        label = c.get('label') or str(anchor)
-        self._set_anchor(anchor, label)
-        self._pinned = {'label': label, 'anchor': anchor, 'figure': spec['fig'], 'comment': c.get('id'),
-                        'source': f"ARSNT review comment #{c.get('id')} (Core)"}
-        self._show_cell_actions(anchor)                         # IJK only: the comment carries no values
+
+        def then():                                         # #214: once the comment's view is shown
+            if not self.selection_notice.text() and kept_notice:
+                self._notice(kept_notice)
+            if note and not kept_notice:
+                self._notice(f"{note}: comment #{c.get('id')} is shown on this revision's data.")
+            anchor = dict(c.get('anchor') or {})
+            if not anchor or any(k in anchor for k in self._NO_PLACE):
+                self.clear_anchor()
+                return
+            grid = (self._meta or {}).get('grid') or []
+            cell = anchor.get('cell')
+            if cell and len(grid) >= 3 and not all(1 <= int(cell[n]) <= int(grid[n]) for n in range(3)):
+                self.clear_anchor()
+                self._notice(f"Comment #{c.get('id')}'s cell ({', '.join(map(str, cell))}) is outside the grid of "
+                             f"this revision ({' x '.join(map(str, grid[:3]))}); not pinned.")
+                return
+            label = c.get('label') or str(anchor)
+            self._set_anchor(anchor, label)
+            self._pinned = {'label': label, 'anchor': anchor, 'figure': spec['fig'], 'comment': c.get('id'),
+                            'source': f"ARSNT review comment #{c.get('id')} (Core)"}
+            self._show_cell_actions(anchor)                         # IJK only: the comment carries no values
+        self._fetch_and_render_view(after=then)
 
     def open_comment_revision(self):
         """Load the revision the selected comment was made on, through the normal load path, then show it."""
