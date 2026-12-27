@@ -142,6 +142,24 @@ def attention(snapshot) -> list[Line]:
     return lines
 
 
+MODEL_REVIEW_NAMES = {'fluid': 'fluid', 'geo': 'geological', 'res': 'reservoir', 'well': 'well'}
+
+
+def direct_model_review(snapshot) -> Line | None:
+    """One unambiguous navigation shortcut, not a decision or a new readiness gate."""
+    models = (snapshot.get('pending_reviews') or {}).get('models') or []
+    if len(models) != 1:
+        return None
+    model = models[0]
+    name = MODEL_REVIEW_NAMES.get(model['kind'])
+    if name is None:
+        return None
+    return Line(f"Review {name} model: {model['model_name']} v{model['version']} "
+                f"(version ID {model['version_id']})",
+                ('review', 'Model QC', model['kind'], model['version_id']))
+
+
+
 def next_steps(snapshot) -> list[Line]:
     """Ready tasks, then each waiting task and what it waits for."""
     tasks = snapshot['tasks']

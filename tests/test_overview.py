@@ -334,3 +334,84 @@ def test_an_unreadable_empty_workspace_stays_stale(qtbot, studio, monkeypatch):
     w.reload()
     w.refresh()                                            # the timer's next tick
     assert w.overview_fresh.text().startswith('STALE') and not w.overview_list.isEnabled()
+
+
+@pytest.mark.parametrize(('kind', 'name'), [
+    ('fluid', 'fluid'), ('geo', 'geological'), ('res', 'reservoir'), ('well', 'well'),
+])
+def test_direct_review_uses_engineering_name_and_exact_revision(kind, name):
+    model = {'kind': kind, 'model_name': 'Example', 'version': 2, 'version_id': 42}
+    board = snap({}, pending_reviews={'models': [model]})
+    action = ov.direct_model_review(board)
+    assert action.text == f'Review {name} model: Example v2 (version ID 42)'
+    assert action.target == ('review', 'Model QC', kind, 42)
+    assert ov.direct_model_review(snap({})) is None
+    board['pending_reviews']['models'].append({**model, 'version': 3, 'version_id': 43})
+    assert ov.direct_model_review(board) is None
+
+
+def test_direct_review_opens_same_revision_as_two_step_route(studio, monkeypatch):
+    connect(studio)
+    w = studio.w
+    opened = []
+    monkeypatch.setattr(w.reader, 'review_workbench_command', lambda *args, **kwargs: ('arsnt', []))
+    monkeypatch.setattr(w.workbench_page, 'open_model_workbench',
+                        lambda program, args, cwd, kind, version_id, label: opened.append((kind, version_id)))
+    # Existing route: overview link, then the review queue's Open QC button.
+    click(w, 'fluid SPE1_Oil v2')
+    w.open_workbench_btn.click()
+    assert opened == [('fluid', 102)]
+    w.tabs.setCurrentWidget(w.workflow_page)
+    assert w.overview_review_btn.isVisible() and w.overview_review_btn.isEnabled()
+    assert 'SPE1_Oil v2 (version ID 102)' in w.overview_review_btn.text()
+    # New route: a single button, no intermediary queue visit and no decision.
+    w.overview_review_btn.click()
+    assert w.tabs.currentWidget() is w.workbench_page
+    assert w.workbench_page.selected_model_version()['version_id'] == 102
+    assert opened == [('fluid', 102), ('fluid', 102)]
+    with sqlite3.connect(studio.ws.database) as con:
+        assert con.execute('SELECT status FROM fluid_model_versions WHERE id=102').fetchone()[0] == 'qc_ready'
+
+
+def test_direct_review_does_not_redirect_to_replacement(studio, monkeypatch):
+    connect(studio)
+    w = studio.w
+    opened = []
+    monkeypatch.setattr(w, 'launch_embedded_workbench', lambda *args: opened.append(args))
+    with sqlite3.connect(studio.ws.database) as con:
+        con.execute("UPDATE fluid_model_versions SET status='approved' WHERE id=102")
+        con.execute("INSERT INTO fluid_model_versions(id, fluid_model_id, version, status, qc_report_file_id) "
+                    "VALUES (104,1,4,'qc_ready',NULL)")
+    w.overview_review_btn.click()
+    assert not opened
+    assert 'changed' in w.statusBar().currentMessage()
+    assert 'version ID 104' in w.overview_review_btn.text()
+
+
+def test_direct_review_disabled_when_ambiguous_busy_or_stale(studio, monkeypatch):
+    connect(studio)
+    w = studio.w
+    assert w.overview_review_btn.isEnabled()
+    opened = []
+    monkeypatch.setattr(w, 'launch_embedded_workbench', lambda *args: opened.append(args))
+    w.process = object()
+    w.set_actions(True)
+    assert not w.overview_review_btn.isEnabled()
+    w.open_overview_review()
+    assert not opened
+    w.process = None
+    w.mark_stale('test')
+    assert not w.overview_review_btn.isEnabled()
+    w.open_overview_review()
+    assert not opened
+    w.refresh()
+    assert w.overview_review_btn.isEnabled()
+    with sqlite3.connect(studio.ws.database) as con:
+        con.execute("INSERT INTO fluid_model_versions(id, fluid_model_id, version, status, qc_report_file_id) "
+                    "VALUES (104,1,4,'qc_ready',NULL)")
+    w.refresh()
+    assert not w.overview_review_btn.isVisible()
+    assert any('version ID 102' in line for line in listed(w))
+    assert any('version ID 104' in line for line in listed(w))
+    w.open_overview_review()
+    assert not opened
