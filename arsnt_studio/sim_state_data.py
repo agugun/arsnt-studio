@@ -95,13 +95,113 @@ def _step(s) -> bool:
 
 
 def parse_listing(stdout: str, code: int, run_id: int, stderr: str = '') -> dict:
-    """The run's report steps and the cell keywords at each."""
+    """The run's report steps and the cell keywords at each, and Core's link to its geo model (#222, as `geo_link`)."""
     data = _common(stdout, code, run_id, stderr)
     steps = data.get('steps')
     _require(isinstance(steps, list) and all(_step(s) and isinstance(s.get('keywords'), list)
                                              and all(isinstance(k, str) for k in s['keywords']) for s in steps),
              'steps must be a list of {index, date, elapsed_days, keywords}')
+    data['geo_link'] = _geo_link(data)
     return data
+
+
+NO_GEO_FIELD = ("This Core doesn't compare the run's grid with its geo model (agugun/arsnt#550). "
+                'Update Core to open a cell in its geo model.')
+KIND_TEXT = {'active_in_geo_only': 'active in the geo model only', 'active_in_run_only': 'active in the run only'}
+
+
+def _dims(v) -> bool:
+    return isinstance(v, list) and len(v) == 3 and all(type(n) is int and n > 0 for n in v)
+
+
+def _cells(v) -> bool:
+    return isinstance(v, list) and all(isinstance(c, list) and len(c) == 3 and all(type(n) is int and n > 0
+                                                                                    for n in c) for c in v)
+
+
+def _geo_link(data: dict) -> dict | None:
+    """Core's link from the run to its deck's geo version (agugun/arsnt#550), checked; None from an older Core."""
+    if 'geo' not in data:
+        return None
+    link = data['geo']
+    _require(isinstance(link, dict) and type(link.get('deck_id')) is int and 'geo' in link,
+             'geo must be {deck_id, geo}')
+    g = link['geo']
+    if g is None:
+        _require(isinstance(link.get('reason'), str), 'a null geo needs a reason')
+        return link
+    _require(isinstance(g, dict) and type(g.get('geo_version_id')) is int and isinstance(g.get('model_name'), str)
+             and type(g.get('version')) in (int, str) and (g.get('dims') is None or _dims(g['dims']))
+             and _dims(g.get('run_dims')) and g.get('same_dims') in (True, False, None)
+             and isinstance(g.get('geometry'), str)
+             and (g.get('actnum_source') is None or isinstance(g['actnum_source'], str))
+             and (g.get('reason') is None or isinstance(g['reason'], str)),
+             'geo must name the geo version, its dims, the run\'s dims and same_dims')
+    a = g.get('actnum')
+    if a is not None:
+        counts = a.get('counts') if isinstance(a, dict) else None
+        cells = a.get('cells') if isinstance(a, dict) else None
+        _require(g['same_dims'] is True and isinstance(counts, dict)
+                 and all(type(counts.get(k)) is int and counts[k] >= 0 for k in
+                         ('active_in_both', 'active_in_geo_only', 'active_in_run_only', 'inactive_in_both'))
+                 and isinstance(cells, dict) and all(_cells(cells.get(k)) for k in KIND_TEXT)
+                 and type(a.get('listed_up_to')) is int and a['listed_up_to'] > 0 and isinstance(a.get('same'), bool)
+                 and all(len(cells[k]) == min(counts[k], a['listed_up_to']) for k in KIND_TEXT),
+                 'geo actnum must give whole counts and the cells listed up to its limit')
+    return link
+
+
+def geo_text(data: dict) -> str:
+    """The panel's "Geo model" row: Core's comparison as Core gives it."""
+    link = data.get('geo_link')
+    if link is None:
+        return NO_GEO_FIELD
+    g = link['geo']
+    if g is None:
+        return f"Deck #{link['deck_id']}: no geo model to compare ({link['reason']})"
+    head = f"{g['model_name']} v{g['version']} (deck #{link['deck_id']})"
+    if g['same_dims'] is None:
+        return f"{head} · not compared: {g.get('reason') or 'no reason given'}"
+    if g['same_dims'] is False:
+        geo_dims = ' x '.join(map(str, g['dims'])) if g.get('dims') else 'not given'
+        return (f"{head} · dimensions differ: run {' x '.join(map(str, g['run_dims']))}, geo model {geo_dims}"
+                f" · {g.get('reason') or 'ACTNUM not compared'}")
+    a = g.get('actnum')
+    if a is None:
+        return f"{head} · same dimensions · ACTNUM not compared: {g.get('reason') or 'no reason given'}"
+    c = a['counts']
+    parts = [f"{c['active_in_both']} active in both"]
+    parts += [f"{c[k]} {KIND_TEXT[k]}" for k in KIND_TEXT if c[k]]
+    parts.append(f"{c['inactive_in_both']} inactive in both")
+    same = 'same ACTNUM' if a['same'] else 'ACTNUM differs'
+    return (f"{head} · same dimensions · {same}: {', '.join(parts)} · ACTNUM from {g.get('actnum_source')}"
+            f" · geometry {g['geometry']}")
+
+
+def cell_link(data: dict, ijk) -> tuple[bool, str]:
+    """Whether "Open in geo model" is offered for the cell (I, J, K), and the notice that goes with it (#222 D3),
+    from Core's comparison alone."""
+    link = data.get('geo_link')
+    if link is None:
+        return False, NO_GEO_FIELD
+    g = link['geo']
+    if g is None:
+        return False, f"No geo model to open: {link['reason']}."
+    if g['same_dims'] is not True:
+        return False, f"Not offered: {g.get('reason') or 'Core could not compare the dimensions'}."
+    a = g.get('actnum')
+    if a is None:
+        return False, f"Not offered: {g.get('reason') or 'Core could not compare ACTNUM'}."
+    cell = [int(n) for n in ijk]
+    for kind, text in KIND_TEXT.items():
+        if cell in a['cells'][kind]:
+            return True, f'Core: this cell is {text}.'
+    capped = [k for k in KIND_TEXT if a['counts'][k] > len(a['cells'][k])]
+    if capped:
+        listed = ' and '.join(f"{len(a['cells'][k])} of the {a['counts'][k]} cells {KIND_TEXT[k]}" for k in capped)
+        return True, (f"Core listed {listed}; this cell is not among them, so whether its ACTNUM matches the geo "
+                      'model is not known.')
+    return True, ''
 
 
 def parse_slice(stdout: str, code: int, run_id: int, step: int, keyword: str, axis: str, index: int,
