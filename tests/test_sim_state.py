@@ -211,12 +211,14 @@ def test_a_newer_slice_wins_and_the_older_answer_is_never_shown(qtbot, core):
     core.hold = lambda args: args == _ask_args(0, 'PRESSURE', 'layer', 2)
     v.index_spin.setValue(2)                                               # slow
     assert v.busy and v.status_label.text().startswith(BUSY_TEXT)
+    assert v.canvas.busy_text == BUSY_TEXT and v.canvas.slice_data      # #214: the last picture stays, greyed
     v.axis_combo.setCurrentIndex(1)                                        # then Row J
     v.index_spin.setValue(2)
     core.release.set()
     _idle(qtbot, v)
     QThreadPool.globalInstance().waitForDone(5000)
     qtbot.wait(50)
+    assert v.canvas.busy_text == ''
     assert v.slice['slice'] == {'axis': 'row', 'index': 2, 'rows': 'K', 'columns': 'I', 'shape': [2, 3]}
 
 

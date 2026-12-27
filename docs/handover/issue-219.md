@@ -26,7 +26,7 @@
     - **Null cells:** drawn under it in grey (`#A0A0A0`) and named on hover; "inactive cell or value not finite" when the slice has non-finite values, since the answer doesn't say per cell which is which.
 - **`arsnt_studio/sim_state_view.py` (new):** `NativeSimStateView`.
   - **Controls:** step (`step n · date · days`), keyword (those at that step, PRESSURE first), Layer K, Row J or Column I, and an index bounded by the grid.
-  - **Reads:** on a `QRunnable` with a generation counter. A newer read or another run drops the older answer. While waiting, the status line reads "Asking ARSNT Core… (what)", and the canvas uses #214's veil where this Studio has it.
+  - **Reads:** on a `QRunnable` with a generation counter. A newer read or another run drops the older answer. While waiting, the status line reads "Asking ARSNT Core… (what)", and the last picture stays greyed under #214's veil (#214 merged into this branch).
   - **Panel:** run, step, keyword, unit (or the reason none is given), slice, min, max, counts, grid, and the UNRST and EGRID paths, sizes and modification times. All of it is Core's.
   - **Hover:** `I i  J j  K k   KW value unit`, or the inactive-cell text.
 - **`arsnt_studio/backend.py`:** `StudyReader.read_sim_state`, next to `read_sim_qc_data`, which is unchanged.
@@ -49,7 +49,6 @@
 ## Not verified
 
 - **Real runs:** only the synthetic one. Core reads real UNRST files with the same `ERst` reader.
-- **Pending state on `main`:** until #214 merges, the picture isn't greyed while a slice is read; the status line says it.
 
 ## Next step
 
