@@ -6,6 +6,8 @@
 
 - Extend the cross-repo v1 QC contract compatibility test matrix (`tests/test_cross_repo_contract.py`) and `docs/COMPATIBILITY.md` to cover Core's three additive v1 diagnostic sections (`well_checks`, `numerical_diagnostics`, and `fip_reconciliation`) across both newer and older Core payloads (#200)
 
+- Workbench: an imported grid's section by depth (agugun/arsnt#535) is drawn with its uneven columns where they are, a click on it reaches the cell rather than a layer line, a click on a fault shows Core's fault text and pins nothing, the basis line says what Core drew it by, and a line under each layer map and section lists the faults Core drew (#202)
+
 - Display Core's additive well consistency checks (`Consistency Checks` tab and failure banner in `NativeWellQCView`) and add deterministic CSV export (`export_well_checks_csv`, `Export Checks CSV…` in `well_data.py`/`well_view.py`), degrading gracefully when omitted by older Core versions (#198)
 
 - Add deterministic CSV export for Core's numerical convergence diagnostics (`export_numerical_csv`, `Export Numerical CSV…` in `sim_data.py`/`sim_view.py`) and regional-vs-field FIP closure reconciliation (`export_fip_closure_csv`, `Export FIP Closure CSV…` in `init_data.py`/`init_view.py`) (#195)

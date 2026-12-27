@@ -177,6 +177,31 @@ def _resolve_colorscale(
     return _colormap_lut('Viridis'), None
 
 
+def _segment_distance(p: QPointF, a: QPointF, b: QPointF) -> float:
+    """Pixels from p to the segment a-b."""
+    dx, dy = b.x() - a.x(), b.y() - a.y()
+    n = dx * dx + dy * dy
+    t = 0.0 if n == 0 else max(0.0, min(1.0, ((p.x() - a.x()) * dx + (p.y() - a.y()) * dy) / n))
+    return math.hypot(p.x() - (a.x() + t * dx), p.y() - (a.y() + t * dy))
+
+
+def _evenly_spaced(vals: list[float]) -> bool:
+    """Centres a single image can stand for: one step between all of them (to a part in a million)."""
+    if len(vals) < 3:
+        return True
+    step = vals[1] - vals[0]
+    tol = 1e-6 * max(abs(step), max(abs(v) for v in vals), 1e-12)
+    return all(abs((b - a) - step) <= tol for a, b in zip(vals, vals[1:]))
+
+
+def _cell_edges(vals: list[float]) -> list[float]:
+    """The edges of cells centred on vals: midpoints between neighbours, half a step beyond the ends (#202 D1)."""
+    if len(vals) == 1:
+        return [vals[0] - 0.5, vals[0] + 0.5]
+    mids = [(a + b) / 2.0 for a, b in zip(vals, vals[1:])]
+    return [vals[0] - (mids[0] - vals[0])] + mids + [vals[-1] + (vals[-1] - mids[-1])]
+
+
 def _to_float(val) -> float | None:
     if val is None or isinstance(val, bool):
         return None
@@ -1147,12 +1172,26 @@ class NativePlotCanvas(QWidget):
                 img_x = (cols - 1 - c_idx) if sp.x_rev else c_idx
                 img.setPixelColor(img_x, img_y, QColor(rr, gg, bb, 255))
 
-        dx = (tx[1] - tx[0]) / 2.0 if len(tx) > 1 else 0.5
-        dy = (ty[1] - ty[0]) / 2.0 if len(ty) > 1 else 0.5
-        p0 = self._data_to_px(sp, min(tx) - abs(dx), min(ty) - abs(dy))
-        p1 = self._data_to_px(sp, max(tx) + abs(dx), max(ty) + abs(dy))
-        target = QRectF(p0, p1).normalized()
-        painter.drawImage(target, img)
+        if _evenly_spaced(tx[:cols]) and _evenly_spaced(ty[:rows]):
+            dx = (tx[1] - tx[0]) / 2.0 if len(tx) > 1 else 0.5
+            dy = (ty[1] - ty[0]) / 2.0 if len(ty) > 1 else 0.5
+            p0 = self._data_to_px(sp, min(tx) - abs(dx), min(ty) - abs(dy))
+            p1 = self._data_to_px(sp, max(tx) + abs(dx), max(ty) + abs(dy))
+            target = QRectF(p0, p1).normalized()
+            painter.drawImage(target, img)
+            return
+        # #202 D1: uneven centres (a section by depth, agugun/arsnt#535): each column (row) between the midpoints
+        # of its neighbours, as plotly places them
+        xe, ye = _cell_edges(tx[:cols]), _cell_edges(ty[:rows])
+        for c_idx in range(min(cols, len(xe) - 1)):
+            src_x = (cols - 1 - c_idx) if sp.x_rev else c_idx
+            for r_idx in range(min(rows, len(ye) - 1)):
+                src_y = r_idx if sp.y_rev else (rows - 1 - r_idx)
+                if img.pixelColor(src_x, src_y).alpha() == 0:
+                    continue
+                q0 = self._data_to_px(sp, xe[c_idx], ye[r_idx])
+                q1 = self._data_to_px(sp, xe[c_idx + 1], ye[r_idx + 1])
+                painter.fillRect(QRectF(q0, q1).normalized(), img.pixelColor(src_x, src_y))
 
     def _ref_to_px(self, sp: _Subplot, val: float | None, ref, axis: str) -> float | None:
         """Resolve a Plotly shape/annotation coordinate with xref/yref ('paper', '<axis> domain', or axis ref)."""
@@ -1506,7 +1545,7 @@ class NativePlotCanvas(QWidget):
             ttype = (tr.get('type') or 'scatter').lower()
             meta = tr.get('meta') if isinstance(tr.get('meta'), dict) else {}
             role = str(meta.get('role') or '')
-            if ttype == 'heatmap' or not role:
+            if ttype == 'heatmap' or not role or role in ('skip', 'faults'):   # #202 D2: faults by their line
                 continue
             raw_x = tr.get('x') or []
             raw_y = tr.get('y') or []
@@ -1535,6 +1574,8 @@ class NativePlotCanvas(QWidget):
                         'x': out_x, 'y': out_y, 'curveNumber': curve_idx, 'pointNumber': i,
                         **({'text': txt} if txt is not None else {}),
                     })
+        if best_payload is None:
+            best_payload = self._nearest_fault_line(sp, pos)
         if best_payload is not None:
             self.point_clicked.emit(*best_payload)
             return
@@ -1545,6 +1586,31 @@ class NativePlotCanvas(QWidget):
         for curve_idx, tr in sp.traces:
             meta = tr.get('meta') if isinstance(tr.get('meta'), dict) else {}
             role = str(meta.get('role') or '')
-            if role:
+            if role and role not in ('skip', 'faults'):
                 self.point_clicked.emit(role, {'x': out_x, 'y': out_y, 'curveNumber': curve_idx})
                 return
+
+    FAULT_PICK_PX = 5.0
+
+    def _nearest_fault_line(self, sp: _Subplot, pos: QPointF) -> tuple[str, dict] | None:
+        """#202 D2: a click on a fault line, anywhere along it (Core's `role: faults` trace, agugun/arsnt#535), with
+        its segment's hover text; within a few pixels, so a click beside it still reaches the cell below."""
+        best, out = self.FAULT_PICK_PX, None
+        for curve_idx, tr in sp.traces:
+            meta = tr.get('meta') if isinstance(tr.get('meta'), dict) else {}
+            if meta.get('role') != 'faults':
+                continue
+            xs, ys, texts = tr.get('x') or [], tr.get('y') or [], tr.get('text')
+            for i in range(min(len(xs), len(ys)) - 1):
+                a = (_to_float(xs[i]), _to_float(ys[i]))
+                b = (_to_float(xs[i + 1]), _to_float(ys[i + 1]))
+                if None in a or None in b:
+                    continue
+                pa, pb = self._data_to_px(sp, *a), self._data_to_px(sp, *b)
+                d = _segment_distance(pos, pa, pb)
+                if d <= best:
+                    best = d
+                    txt = texts[i] if isinstance(texts, list) and i < len(texts) else None
+                    out = ('faults', {'x': a[0], 'y': a[1], 'curveNumber': curve_idx, 'pointNumber': i,
+                                      **({'text': txt} if txt is not None else {})})
+        return out
