@@ -2,7 +2,7 @@
 
 **Owner:** Claude Code.
 **Decisions:** D1–D6 as approved on the issue, with a per-slice colour range only (maintainer's answer).
-**Branch:** `feature/219-sim-restart-state`, from Studio `main` 8e5bab1.
+**Branch:** `feature/219-sim-restart-state`, from Studio `main` 2674bb4.
 **Core:** agugun/arsnt#546, PR agugun/arsnt#547 (branch `feat/546-results-state-slices`, 733c55c, open). The fixture is recorded from that branch.
 
 **Environment:** Linux container, Python 3.13.18, PySide6 6.12.1, pytest 9.2.0, `QT_QPA_PLATFORM=offscreen`.
