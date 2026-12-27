@@ -536,6 +536,8 @@ class StudyReader:
             # what waits on the human, on every refresh: the overview shows it on any page (#31)
             snapshot['pending_reviews'] = {'models': reviews['pending_models'], 'decks': reviews['pending_decks'],
                                            'feedback': [f for f in reviews['feedback'] if f['status'] == 'open']}
+            # Reuse the already read model revision projection in Study Overview (no extra query).
+            snapshot['model_versions'] = reviews['model_versions']
             if include_reviews:
                 snapshot['reviews'] = reviews
             return snapshot

@@ -415,3 +415,101 @@ def test_direct_review_disabled_when_ambiguous_busy_or_stale(studio, monkeypatch
     assert any('version ID 104' in line for line in listed(w))
     w.open_overview_review()
     assert not opened
+
+
+def test_engineering_dashboard_shows_recorded_revisions_without_inferring_baseline():
+    approved = {'kind': 'res', 'model_name': 'Rock', 'version': 1, 'version_id': 7,
+                'status': 'approved', 'has_qc_report': 1}
+    pending = {**approved, 'version': 2, 'version_id': 8, 'status': 'qc_ready', 'has_qc_report': 0}
+    draft = {**approved, 'version': 3, 'version_id': 9, 'status': 'draft', 'has_qc_report': None}
+    board = snap({}, model_versions=[draft, pending, approved], pending_reviews={'models': [pending]})
+    rows = ov.engineering_model_reviews(board)
+    assert [r.component for r in rows] == ['Geological', 'Fluid', 'Rock', 'Rock', 'Rock', 'Well']
+    assert [r.state for r in rows] == ['Not recorded', 'Not recorded', 'draft', 'qc_ready', 'approved', 'Not recorded']
+    assert [r.report for r in rows[2:5]] == ['Unknown', 'Not recorded', 'Recorded']
+    assert rows[3].action.target == ('review', 'Model QC', 'res', 8)
+    assert all(r.action is None for i, r in enumerate(rows) if i != 3)
+    assert all(r.state == 'Unknown' for r in ov.engineering_model_reviews(snap({})))
+
+
+def dashboard_button(w, version):
+    table = w.overview_models
+    row = next(i for i in range(table.rowCount()) if f'(ID {version})' in table.item(i, 1).text())
+    return table.cellWidget(row, 4)
+
+
+def test_dashboard_shows_all_linked_versions_and_multiple_explicit_actions(studio, monkeypatch):
+    connect(studio)
+    w = studio.w
+    with sqlite3.connect(studio.ws.database) as con:
+        con.execute("INSERT INTO fluid_model_versions(id, fluid_model_id, version, status, qc_report_file_id) "
+                    "VALUES (104,1,4,'qc_ready',NULL)")
+    w.refresh()
+    assert w.overview_models_panel.isVisible()
+    table = w.overview_models
+    revisions = [table.item(i, 1).text() for i in range(table.rowCount())]
+    assert any('ID 101' in r for r in revisions) and any('ID 103' in r for r in revisions)
+    assert not any('OTHER_Oil' in r for r in revisions)
+    assert not w.overview_review_btn.isVisible()
+    unchanged = dashboard_button(w, 104)
+    w.refresh()
+    assert dashboard_button(w, 104) is unchanged  # periodic refresh keeps the click target
+    assert dashboard_button(w, 101) is None
+    assert dashboard_button(w, 103) is None
+    opened = []
+    monkeypatch.setattr(w.reader, 'review_workbench_command', lambda *args, **kwargs: ('arsnt', []))
+    monkeypatch.setattr(w.workbench_page, 'open_model_workbench',
+                        lambda program, args, cwd, kind, version_id, label: opened.append((kind, version_id)))
+    dashboard_button(w, 104).click()
+    assert opened == [('fluid', 104)]
+    assert w.workbench_page.selected_model_version()['version_id'] == 104
+    w.tabs.setCurrentWidget(w.workflow_page)
+    dashboard_button(w, 102).click()
+    assert opened == [('fluid', 104), ('fluid', 102)]
+    with sqlite3.connect(studio.ws.database) as con:
+        assert con.execute('SELECT status FROM fluid_model_versions WHERE id=104').fetchone()[0] == 'qc_ready'
+
+
+def test_dashboard_does_not_redirect_changed_revision_and_disables_when_stale_or_busy(studio, monkeypatch):
+    connect(studio)
+    w = studio.w
+    with sqlite3.connect(studio.ws.database) as con:
+        con.execute("INSERT INTO fluid_model_versions(id, fluid_model_id, version, status, qc_report_file_id) "
+                    "VALUES (104,1,4,'qc_ready',NULL)")
+    w.refresh()
+    opened = []
+    monkeypatch.setattr(w, 'launch_embedded_workbench', lambda *args: opened.append(args))
+    w.process = object()
+    w.set_actions(True)
+    assert not dashboard_button(w, 104).isEnabled()
+    w.process = None
+    w.mark_stale('test stale')
+    assert not dashboard_button(w, 104).isEnabled()
+    w.refresh()
+    assert dashboard_button(w, 104).isEnabled()
+    with sqlite3.connect(studio.ws.database) as con:
+        con.execute("UPDATE fluid_model_versions SET status='approved' WHERE id=104")
+    dashboard_button(w, 104).click()
+    assert not opened
+    assert 'changed' in w.statusBar().currentMessage()
+    assert w.overview_review_btn.isVisible()
+
+
+def test_engineering_overview_scrolls_in_a_small_window(qtbot, studio):
+    connect(studio)
+    w = studio.w
+    w.tabs.setCurrentWidget(w.workflow_page)
+    w.resize(960, 700)
+    qtbot.wait(50)
+    assert w.minimumSizeHint().height() <= 700
+    scroll = w.overview_scroll
+    # Simulate a constrained overview viewport independent of host monitor/fonts.
+    scroll.setFixedHeight(140)
+    qtbot.wait(50)
+    assert scroll.verticalScrollBar().maximum() > 0
+    scroll.ensureWidgetVisible(w.overview_list)
+    assert scroll.verticalScrollBar().value() > 0
+    scroll.ensureWidgetVisible(w.overview_review_btn, 0, 0)
+    qtbot.wait(50)
+    assert scroll.viewport().rect().contains(w.overview_review_btn.mapTo(scroll.viewport(), w.overview_review_btn.rect().center()))
+    assert w.overview_review_btn.isEnabled()

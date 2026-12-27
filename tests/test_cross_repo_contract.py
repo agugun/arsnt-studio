@@ -114,6 +114,7 @@ ADDITIVE_DIAGNOSTICS = [
 @pytest.mark.parametrize('cmd_name,mod,additive_key', ADDITIVE_DIAGNOSTICS)
 def test_additive_v1_diagnostic_contract_keys_optional_and_accepted(cmd_name, mod, additive_key):
     base = _canonical_core_v1_contract()
+    assert additive_key in base['commands'][cmd_name]['json']
 
     # Older Core without additive key in contract -> still accepted
     without = copy.deepcopy(base)
@@ -160,17 +161,22 @@ def test_additive_v1_diagnostics_view_and_csv_compatibility_matrix(qtbot):
     assert w_view.export_checks_btn.isEnabled()
     assert 'trajectory,md_monotonic,P-1,pass,ok' in well_data.export_well_checks_csv(w_new)
 
-    # 2. Sim QC: numerical_diagnostics omitted vs present
+    # 2. Sim QC: numerical_diagnostics & summary_checks omitted vs present
     s_view = NativeSimQCView()
     qtbot.addWidget(s_view)
     s_old = _done_dataset(7)
     s_old.pop('numerical_diagnostics', None)
+    s_old.pop('summary_checks', None)
     sim_data.parse_dataset(json.dumps(s_old), 0, 7)
     s_view.set_dataset(s_old)
     assert not s_view.export_numerical_btn.isEnabled()
+    assert not s_view.export_checks_btn.isEnabled()
     assert 'not provided by this Core version' in s_view.numerical_table.topLevelItem(0).text(1)
+    assert 'not provided by this Core version' in s_view.checks_table.topLevelItem(0).text(3)
     with pytest.raises(ValueError, match='not provided'):
         sim_data.export_numerical_csv(s_old)
+    with pytest.raises(ValueError, match='not provided'):
+        sim_data.export_summary_checks_csv(s_old)
 
     s_new = copy.deepcopy(s_old)
     s_new['numerical_diagnostics'] = {
@@ -184,22 +190,35 @@ def test_additive_v1_diagnostics_view_and_csv_compatibility_matrix(qtbot):
         'solver_time_s': 12.5,
         'convergence_warnings': [],
     }
+    s_new['summary_checks'] = {
+        'status': 'available',
+        'reason': None,
+        'counts': {'pass': 1, 'warn': 0, 'fail': 0},
+        'checks': [{'vector': 'FPR', 'check': 'pressure_non_negative', 'status': 'pass', 'detail': 'ok'}],
+    }
     sim_data.parse_dataset(json.dumps(s_new), 0, 7)
     s_view.set_dataset(s_new)
     assert s_view.export_numerical_btn.isEnabled()
+    assert s_view.export_checks_btn.isEnabled()
     assert 'total_time_steps,50' in sim_data.export_numerical_csv(s_new)
+    assert 'FPR,pressure_non_negative,pass,ok' in sim_data.export_summary_checks_csv(s_new)
 
-    # 3. Init QC: fip_reconciliation omitted vs present
+    # 3. Init QC: fip_reconciliation & deck_checks omitted vs present
     i_view = NativeInitQCView()
     qtbot.addWidget(i_view)
     i_old = _accepted_dataset(5)
     i_old.pop('fip_reconciliation', None)
+    i_old.pop('deck_checks', None)
     init_data.parse_dataset(json.dumps(i_old), 0, 5)
     i_view.set_dataset(i_old)
     assert not i_view.export_fip_closure_btn.isEnabled()
+    assert not i_view.export_deck_checks_btn.isEnabled()
     assert 'not provided by this Core version' in i_view.fip_closure_table.topLevelItem(0).text(1)
+    assert 'not provided by this Core version' in i_view.deck_checks_table.topLevelItem(0).text(3)
     with pytest.raises(ValueError, match='not provided'):
         init_data.export_fip_closure_csv(i_old)
+    with pytest.raises(ValueError, match='not provided'):
+        init_data.export_deck_checks_csv(i_old)
 
     i_new = copy.deepcopy(i_old)
     i_new['fip_reconciliation'] = {
@@ -214,8 +233,16 @@ def test_additive_v1_diagnostics_view_and_csv_compatibility_matrix(qtbot):
         }],
         'all_closed': True,
     }
+    i_new['deck_checks'] = {
+        'status': 'available',
+        'reason': None,
+        'counts': {'pass': 1, 'warn': 0, 'fail': 0},
+        'checks': [{'area': 'components', 'check': 'components_approved', 'status': 'pass', 'detail': 'ok'}],
+    }
     init_data.parse_dataset(json.dumps(i_new), 0, 5)
     i_view.set_dataset(i_new)
     assert i_view.export_fip_closure_btn.isEnabled()
+    assert i_view.export_deck_checks_btn.isEnabled()
     assert 'oil,FOIP,ROIP,2,1250000,1250000,0,0,SM3,true' in init_data.export_fip_closure_csv(i_new)
+    assert 'components,components_approved,pass,ok' in init_data.export_deck_checks_csv(i_new)
 
