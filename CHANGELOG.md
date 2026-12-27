@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Display Core's additive deck/initialization consistency checks (`Deck Checks` tab and failure banner in `NativeInitQCView`) and add deterministic CSV export (`export_deck_checks_csv`, `Export Checks CSV…` in `init_data.py`/`init_view.py`), degrading gracefully when omitted by older Core versions (#209)
+
 - Open the exact pending model revision directly in the existing QA/QC workbench from Study Overview when only one model awaits review, rechecking the board before navigation and leaving all Core approval controls unchanged (#206)
 
 - Display Core's additive simulation summary consistency checks (`Summary Checks` tab and failure banner in `NativeSimQCView`) and add deterministic CSV export (`export_summary_checks_csv`, `Export Checks CSV…` in `sim_data.py`/`sim_view.py`), degrading gracefully when omitted by older Core versions (#203)

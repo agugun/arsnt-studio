@@ -317,6 +317,7 @@ dataset payloads in Core without bumping contract revision 1, database schema
 | `results qc-data <run_id> --json` | `numerical_diagnostics` | `agugun/arsnt#530` (`7e899f9`) | `NativeSimQCView` **Numerical Convergence** tab & `Export Numerical CSV…` (#192, #195) |
 | `results qc-data <run_id> --json` | `summary_checks` | `agugun/arsnt#539` (`60f0043`) | `NativeSimQCView` **Summary Checks** tab, failure notice banner & `Export Checks CSV…` (#203) |
 | `deck qc-data <deck_id> --json` | `fip_reconciliation` | `agugun/arsnt#532` (`800bec7`) | `NativeInitQCView` **FIP Closure** tab, mismatch notice banner & `Export FIP Closure CSV…` (#192, #195) |
+| `deck qc-data <deck_id> --json` | `deck_checks` | `agugun/arsnt#543` (`efd5450`) | `NativeInitQCView` **Deck Checks** tab, failure notice banner & `Export Checks CSV…` (#209) |
 | `well qc-data <version_id> --json` | `well_checks` | `agugun/arsnt#536` (`b68d174`) | `NativeWellQCView` **Consistency Checks** tab, failure notice banner & `Export Checks CSV…` (#198) |
 
 All three fields are optional for backward compatibility: older Cores that omit
