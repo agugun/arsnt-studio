@@ -666,6 +666,49 @@ class StudyReader:
             raise ValueError('Workspace storage paths changed during the read. Reopen the configuration.')
         return parse_dataset(result.stdout, result.returncode, version_id, result.stderr)
 
+    def _read_fluid_review(self, args):
+        """Own verified CLI read; only invoke commands declared by Core."""
+        from .fluid_review_data import check_declaration
+
+        executable = self._verified_cli()
+        check_declaration(self.contract)
+        if Connection.load(self.connection.config) != self.connection:
+            raise ValueError('Workspace storage paths changed. Reopen the configuration.')
+        try:
+            result = subprocess.run([executable, '--config', str(self.connection.config), *args],
+                                    cwd=self.connection.working_dir, capture_output=True,
+                                    text=True, encoding='utf-8', timeout=60)
+        except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+            raise ValueError('Unable to read Core fluid review (read failed or timed out).') from exc
+        if Connection.load(self.connection.config) != self.connection:
+            raise ValueError('Workspace storage paths changed during the read. Reopen the configuration.')
+        return result
+
+    def read_fluid_review_summary(self, version_id: int, review_id: str) -> dict:
+        """Run on a worker with an independent StudyReader."""
+        from .fluid_review_data import check_target, parse_summary
+
+        check_target(version_id, review_id)
+        result = self._read_fluid_review(['fluid', 'review-data', str(version_id),
+                                          '--review-id', review_id, '--json'])
+        return parse_summary(result.stdout, result.returncode, version_id, review_id, result.stderr)
+
+    def read_fluid_review_evidence(self, summary: dict, scope: str) -> dict:
+        """Read selected evidence only against the displayed summary identity."""
+        from .fluid_review_data import validate_summary, selected_scope, parse_evidence
+
+        try:
+            inv = summary['inventory']
+            version_id, review_id = inv['version_id'], inv['review_id']
+        except (KeyError, TypeError) as exc:
+            raise ValueError('Invalid fluid review summary.') from exc
+        validate_summary(summary, version_id, review_id)
+        selected_scope(summary, scope)
+        result = self._read_fluid_review(['fluid', 'review-evidence', str(version_id),
+                                          '--review-id', review_id, '--scope', scope,
+                                          '--inventory-sha256', summary['inventory_sha256'], '--json'])
+        return parse_evidence(result.stdout, result.returncode, summary, scope, result.stderr)
+
     def read_rock_qc_data(self, version_id: int) -> dict:
         """Read one declared dataset. Run on a worker with its own StudyReader."""
         from .rock_data import check_declaration, parse_dataset
