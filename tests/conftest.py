@@ -19,6 +19,33 @@ def own_home(tmp_path_factory, monkeypatch):
 def pytest_configure(config):
     config.addinivalue_line('markers', 'real_core: an opt-in integration test against the configured, installed ARSNT '
                                        'CLI (S02, S04): its `arsnt` on PATH is used (#85)')
+    config.addinivalue_line('markers', 'core_async: the workbench reads from Core are left pending, so the test can '
+                                       'look at them before they are answered (#214)')
+
+
+@pytest.fixture(autouse=True)
+def workbench_waits_for_core(monkeypatch, request):
+    """The workbench reads Core in the background (#214 D1). For the tests written against its answers, each read
+    a test starts (directly or through a widget) is waited for, through the same background path, before the test
+    goes on: the reads, threads, queued answers and late-answer rules are the workbench's own. A test marked
+    core_async waits itself."""
+    if request.node.get_closest_marker('core_async'):
+        return
+    from arsnt_studio.workbench import NativeQCWorkbench
+    depth = {'n': 0}
+    for name in ('reload_session', '_fetch_and_render_view', '_on_canvas_clicked'):
+        original = getattr(NativeQCWorkbench, name)
+
+        def waiting(self, *args, _original=original, **kwargs):
+            out = _original(self, *args, **kwargs)
+            if depth['n'] == 0:                       # the outermost call waits for everything it started
+                depth['n'] += 1
+                try:
+                    assert self.wait_for_core(), 'ARSNT Core did not answer the workbench in time'
+                finally:
+                    depth['n'] -= 1
+            return out
+        monkeypatch.setattr(NativeQCWorkbench, name, waiting)
 
 
 @pytest.fixture(autouse=True)

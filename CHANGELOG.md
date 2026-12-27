@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Workbench: Core's metadata, views and clicks are read off the GUI thread, one at a time, on the workbench's own thread; the last picture stays, greyed, under "Asking ARSNT Core…" while it waits, the controls stay usable, a click on the old picture is ignored, and an answer (or error) for a view, revision or session no longer shown is dropped. Writes and the decision stay as they were (#214)
+
 - Display Core's additive deck/initialization consistency checks (`Deck Checks` tab and failure banner in `NativeInitQCView`) and add deterministic CSV export (`export_deck_checks_csv`, `Export Checks CSV…` in `init_data.py`/`init_view.py`), degrading gracefully when omitted by older Core versions (#209)
 
 - Open the exact pending model revision directly in the existing QA/QC workbench from Study Overview when only one model awaits review, rechecking the board before navigation and leaving all Core approval controls unchanged (#206)
