@@ -306,9 +306,9 @@ board; the prior schema-26 pair also reads fluid and rock. The synthetic
 fixtures do not prove engineering acceptance or field-model accuracy.
 See [#188 handover](handover/issue-188.md).
 
-## Additive v1 diagnostic sections (#192, #195, #198, #200)
+## Additive v1 diagnostic sections (#192, #195, #198, #200, #203, #209, #216)
 
-Three optional additive diagnostic sections were added to existing v1 QC
+Five optional additive diagnostic sections were added to existing v1 QC
 dataset payloads in Core without bumping contract revision 1, database schema
 27, or any dataset schema version:
 
@@ -320,11 +320,12 @@ dataset payloads in Core without bumping contract revision 1, database schema
 | `deck qc-data <deck_id> --json` | `deck_checks` | `agugun/arsnt#543` (`efd5450`) | `NativeInitQCView` **Deck Checks** tab, failure notice banner & `Export Checks CSV…` (#209) |
 | `well qc-data <version_id> --json` | `well_checks` | `agugun/arsnt#536` (`b68d174`) | `NativeWellQCView` **Consistency Checks** tab, failure notice banner & `Export Checks CSV…` (#198) |
 
-All three fields are optional for backward compatibility: older Cores that omit
+All five fields are optional for backward compatibility: older Cores that omit
 any of these keys continue to pass reader validation, display `not provided by
 this Core version` in the corresponding tab, and keep the corresponding CSV
-export button disabled. Both presence and omission are verified across the
-contract matrix and native Qt views in `tests/test_cross_repo_contract.py`.
+export button disabled. Both presence (recorded in `tests/fixtures/contract-1-schema-27.json`
+from Core `79b1dc5`) and omission are verified across the contract matrix,
+native Qt views, and CSV exporters in `tests/test_cross_repo_contract.py`.
 None of these diagnostics modify the database or replace human engineering
-acceptance. See [#200 handover](handover/issue-200.md).
+acceptance. See [#200 handover](handover/issue-200.md) and [#216 handover](handover/issue-216.md).
 

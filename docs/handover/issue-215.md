@@ -42,3 +42,14 @@ Docs: Studio user guide should document the optional inspection after maintainer
 authorization. Protected guides untouched.
 Next: Core-owned versioned engineering acceptance eligibility and warning evidence
 under #439/#446, followed by atomic acceptance and explicit baseline adoption.
+
+## Merge conflict resolution
+
+Merged Studio main `2674bb4412eb73fdee94354bd0eb6bc091ae16d9` (#217) into
+PR head `5507dc0cf0ed64ec5bb35f3164b8a5e7353b7e82`. Only CHANGELOG.md
+conflicted; retained both #215 and #216 entries. No feature code changed.
+Post-merge checks:
+- `QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_readiness.py tests/test_overview.py tests/test_review_decision.py -k 'readiness or small_window or keeps_the_context'`: 15 passed, 94 deselected (16.82s).
+- `QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_cross_repo_contract.py`: 71 passed (0.65s).
+- One dependency deprecation warning per run; diff check against main clean.
+Full CI pending.

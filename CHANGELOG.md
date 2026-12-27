@@ -4,6 +4,8 @@
 
 - Inspect Core read-only review readiness on exact pending engineering model revisions from Study Overview, separately showing legacy guards and engineering acceptance state, without adding an approval gate (#215)
 
+- Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `79b1dc5` and assert all five additive v1 diagnostic keys (`well_checks`, `numerical_diagnostics`, `summary_checks`, `fip_reconciliation`, `deck_checks`) end-to-end across contract declarations, native Qt views, and CSV exporters in `tests/test_cross_repo_contract.py` and `docs/COMPATIBILITY.md` (#216)
+
 - Show Geological, Fluid, Rock and Well model revisions together in Study Overview with recorded status and QC report presence, plus explicit one-click QA/QC navigation for multiple pending revisions; no baseline or approval policy change (#212)
 
 - Display Core's additive deck/initialization consistency checks (`Deck Checks` tab and failure banner in `NativeInitQCView`) and add deterministic CSV export (`export_deck_checks_csv`, `Export Checks CSV…` in `init_data.py`/`init_view.py`), degrading gracefully when omitted by older Core versions (#209)
