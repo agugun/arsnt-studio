@@ -708,6 +708,36 @@ class StudyReader:
             raise ValueError('Workspace storage paths changed during the read. Reopen the configuration.')
         return parse_dataset(result.stdout, result.returncode, run_id, result.stderr)
 
+    def read_sim_state(self, run_id: int, step: int | None = None, keyword: str | None = None,
+                       axis: str | None = None, index: int | None = None) -> dict:
+        """A run's restart state from Core (#219, agugun/arsnt#546): the listing, or with step, keyword and a layer,
+        row or column, that slice. Run on a worker with its own StudyReader."""
+        from .sim_state_data import AXES, check_state_declaration, parse_listing, parse_slice
+
+        if type(run_id) is not int or run_id <= 0:
+            raise ValueError('Simulation run ID must be a positive integer.')
+        args = ['--config', str(self.connection.config), 'results', 'state', str(run_id), '--json']
+        if step is not None:
+            if type(step) is not int or not isinstance(keyword, str) or axis not in AXES or type(index) is not int:
+                raise ValueError('A restart state slice needs a step, a keyword and a layer, row or column.')
+            args += ['--step', str(step), '--kw', keyword, f'--{axis}', str(index)]
+        executable = self._verified_cli()
+        check_state_declaration(self.contract)
+        if Connection.load(self.connection.config) != self.connection:
+            raise ValueError('Workspace storage paths changed. Reopen the configuration.')
+        try:
+            result = subprocess.run([executable, *args], cwd=self.connection.working_dir,
+                                    capture_output=True, text=True, encoding='utf-8', timeout=60)
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError('The restart state read timed out. Refresh to retry.') from exc
+        except (OSError, UnicodeError) as exc:
+            raise ValueError('Unable to read the restart state from ARSNT Core.') from exc
+        if Connection.load(self.connection.config) != self.connection:
+            raise ValueError('Workspace storage paths changed during the read. Reopen the configuration.')
+        if step is None:
+            return parse_listing(result.stdout, result.returncode, run_id, result.stderr)
+        return parse_slice(result.stdout, result.returncode, run_id, step, keyword, axis, index, result.stderr)
+
     def read_init_qc_data(self, deck_id: int) -> dict:
         """Read one declared initialization & FIP QA/QC dataset. Run on a worker with its own StudyReader."""
         from .init_data import check_declaration, parse_dataset

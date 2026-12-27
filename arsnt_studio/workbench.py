@@ -31,6 +31,7 @@ from .fluid_view import FluidStoredView
 from .rock_view import RockStoredView
 from .well_view import NativeWellQCView
 from .sim_view import NativeSimQCView
+from .sim_state_view import NativeSimStateView
 from .init_view import NativeInitQCView
 from .backend import Connection
 from .review_client import ReviewClient, ReviewClientError
@@ -772,6 +773,10 @@ class NativeQCWorkbench(QWidget):
         self.stored_sim = NativeSimQCView(self)
         self.stored_sim.changed.connect(self._update_buttons)
         self.session_stack.addWidget(self.stored_sim)
+        # #219: the run's restart state, a tab beside its plots, following the run the view shows
+        self.sim_state = NativeSimStateView(self)
+        self.stored_sim.plot_tabs.addTab(self.sim_state, 'Restart state')
+        self.stored_sim.changed.connect(self._follow_sim_run)
         self.stored_init = NativeInitQCView(self)
         self.stored_init.changed.connect(self._update_buttons)
         self.session_stack.addWidget(self.stored_init)
@@ -791,6 +796,7 @@ class NativeQCWorkbench(QWidget):
         self.stored_rock.set_theme(self._theme)
         self.stored_well.set_theme(self._theme)
         self.stored_sim.set_theme(self._theme)
+        self.sim_state.set_theme(self._theme)
         self.stored_init.set_theme(self._theme)
         if self._meta is not None:
             self._render_findings(self._meta.get('findings') or [])
@@ -942,6 +948,16 @@ class NativeQCWorkbench(QWidget):
         if not self._active or type(run_id) is not int or run_id <= 0:
             return
         self._open_stored(self.stored_sim, connection, run_id)
+
+    def _follow_sim_run(self):
+        """The restart state tab reads the run the stored simulation view shows, and is cleared with it (#219)."""
+        target = self.stored_sim.target
+        if target == self.sim_state.target:
+            return
+        if target is None:
+            self.sim_state.invalidate()
+        else:
+            self.sim_state.load(*target)
 
     def open_stored_init(self, connection: Connection, deck_id: int):
         if not self._active or type(deck_id) is not int or deck_id <= 0:
