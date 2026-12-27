@@ -265,7 +265,14 @@ class Studio(QMainWindow):
         wf_layout = QVBoxLayout(self.workflow_page)
         wf_layout.setContentsMargins(8, 8, 8, 8)
         wf_layout.setSpacing(6)
-        wf_layout.addWidget(self._build_overview())
+        # The overview can grow with engineering revisions. Its content must scroll
+        # rather than setting the minimum height of every tab in the main window.
+        self.overview_scroll = QScrollArea()
+        self.overview_scroll.setFrameShape(QFrame.NoFrame)
+        self.overview_scroll.setWidgetResizable(True)
+        self.overview_scroll.setMinimumHeight(140)
+        self.overview_scroll.setWidget(self._build_overview())
+        wf_layout.addWidget(self.overview_scroll)
         self.workflow_action_layout = QHBoxLayout()
         self.workflow_action_layout.setSpacing(6)
         self.workflow_action_hint = QLabel('Select a workflow item to see available actions (or right-click a row).')

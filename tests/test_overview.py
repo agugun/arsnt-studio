@@ -493,3 +493,23 @@ def test_dashboard_does_not_redirect_changed_revision_and_disables_when_stale_or
     assert not opened
     assert 'changed' in w.statusBar().currentMessage()
     assert w.overview_review_btn.isVisible()
+
+
+def test_engineering_overview_scrolls_in_a_small_window(qtbot, studio):
+    connect(studio)
+    w = studio.w
+    w.tabs.setCurrentWidget(w.workflow_page)
+    w.resize(960, 700)
+    qtbot.wait(50)
+    assert w.minimumSizeHint().height() <= 700
+    scroll = w.overview_scroll
+    # Simulate a constrained overview viewport independent of host monitor/fonts.
+    scroll.setFixedHeight(140)
+    qtbot.wait(50)
+    assert scroll.verticalScrollBar().maximum() > 0
+    scroll.ensureWidgetVisible(w.overview_list)
+    assert scroll.verticalScrollBar().value() > 0
+    scroll.ensureWidgetVisible(w.overview_review_btn, 0, 0)
+    qtbot.wait(50)
+    assert scroll.viewport().rect().contains(w.overview_review_btn.mapTo(scroll.viewport(), w.overview_review_btn.rect().center()))
+    assert w.overview_review_btn.isEnabled()

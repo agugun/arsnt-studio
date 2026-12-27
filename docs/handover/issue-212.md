@@ -44,3 +44,18 @@ Protected guides untouched; update Studio user guide after maintainer authorizat
 Next: authoritative Core readiness/eligibility and warning evidence displayed in the
 same revision context; consolidated acceptance remains blocked until Core atomic
 transaction and policy enforcement are implemented and tested.
+
+## CI small-window fix — 2026-12-27
+
+PR #213 source-archive job 161021403820 reported 2 failed, 860 passed,
+22 skipped: the two existing small-window tests exceeded the 700-pixel
+minimum-height requirement (728 in CI, reproduced locally at 740).
+Wrapped the entire Study Overview in a resizable, scrollable viewport
+so the dashboard's contents no longer impose the minimum window height on
+other tabs. Approval and review state logic unchanged. Added a regression
+that constrains the viewport, scrolls to the details and returns to the
+review shortcut. Existing small-window tests were not weakened.
+
+`QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_review_decision.py tests/test_overview.py -k 'small_window or keeps_the_context or dashboard or direct_review'`:
+13 passed, 84 deselected, 1 dependency deprecation warning (98.29 s).
+Full CI rerun pending.
