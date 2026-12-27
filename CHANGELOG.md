@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Workbench: an imported grid's layer map can be shown in map coordinates (agugun/arsnt#540) where Core offers it: an "Axes" choice on layer maps, Core's flat cell mesh drawn at equal x and y scale with its colour bar, left-out cells in grey, a click inside a cell reaching Core's locate, faults as in #202, and a basis line saying it's each cell's top face; other 3D figures are refused, not projected (#208)
+
 - Extend the cross-repo v1 QC contract compatibility test matrix (`tests/test_cross_repo_contract.py`) and `docs/COMPATIBILITY.md` to cover Core's three additive v1 diagnostic sections (`well_checks`, `numerical_diagnostics`, and `fip_reconciliation`) across both newer and older Core payloads (#200)
 
 - Workbench: an imported grid's section by depth (agugun/arsnt#535) is drawn with its uneven columns where they are, a click on it reaches the cell rather than a layer line, a click on a fault shows Core's fault text and pins nothing, the basis line says what Core drew it by, and a line under each layer map and section lists the faults Core drew (#202)
