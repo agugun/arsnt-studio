@@ -13,6 +13,10 @@ comparison of the grids (#222):
   `same`: the run's own ACTNUM registered on its geo version;
   `dims`: a 2 x 2 x 2 geo version, so the dimensions differ.
 
+The main run's restart file also has wells (#226, agugun/arsnt#558): Core's own test wells (tests/test_results_state.py
+`WELLS`: PROD connected open at (1, 1, 1) and shut at (1, 1, 2), INJ open at (3, 2, 2)), so each slice carries Core's
+connections in it. `unread`: a run whose ICON is missing, so Core says why it doesn't read the connections.
+
 Usage: python tools/record_sim_state_fixture.py tests/fixtures/sim-state.json.gz
 """
 from __future__ import annotations
@@ -57,17 +61,19 @@ def record(dest: Path) -> int:
     from arsnt.core.config import Config
     core = Path(arsnt.__file__).resolve().parent.parent
     sys.path.insert(0, str(core))
-    from tests.test_results_state import RUN_ACT, _geo
+    from tests.test_results_state import RUN_ACT, WELLS, _drop_icon, _geo, _writer, write_run
 
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
 
-        def workspace(name, **kw):              # Core's seed makes one deck per workspace: one workspace per case
+        def workspace(name, wells=None, **kw):  # Core's seed makes one deck per workspace: one workspace per case
             ws = tmp / name
             ws.mkdir()
             cfg = Config(database=ws / 'opm.db', file_store=ws / 'files')
             db.init_db(cfg.database)
             run_id = _geo(cfg, ws, **kw)
+            if wells is not None:
+                write_run(ws / 'run1', wells=wells)     # the same run, its restart file written with wells
             toml = ws / 'arsnt.toml'
             toml.write_text(f'[paths]\ndatabase = "{cfg.database}"\nfile_store = "{cfg.file_store}"\n')
             return toml, run_id
@@ -76,17 +82,20 @@ def record(dest: Path) -> int:
             code, stdout, stderr = _cli(['--config', str(toml), 'results', 'state', str(run_id), '--json', *ask])
             return {'args': ask, 'code': code, 'stdout': stdout.replace(d, '<workspace>'),
                     'stderr': stderr.replace(d, '<workspace>')}
-        toml, run_id = workspace('main')
+        toml, run_id = workspace('main', wells=WELLS)
         calls = [answer(toml, run_id, ask) for ask in ASKS]
         geo_runs = {}
         for name, kw in (('same', {'actnum': RUN_ACT}), ('dims', {'dims': (2, 2, 2)})):
             toml_n, run_n = workspace(name, **kw)
             geo_runs[name] = {'run_id': run_n, 'listing': answer(toml_n, run_n, [])}
+        toml_u, run_u = workspace('unread', wells=_writer(_drop_icon))
+        slices = {'unread': {'run_id': run_u, 'slice': answer(toml_u, run_u, ASKS[1])}}
     body = {'core': arsnt.__version__, 'run_id': run_id,
-            'contract': {'results state': contract.COMMANDS['results state']}, 'calls': calls, 'geo_runs': geo_runs}
+            'contract': {'results state': contract.COMMANDS['results state']}, 'calls': calls, 'geo_runs': geo_runs,
+            'slices': slices}
     with gzip.open(dest, 'wt', encoding='utf-8') as f:
         json.dump(body, f, indent=1, sort_keys=True)
-    return len(calls) + len(geo_runs)
+    return len(calls) + len(geo_runs) + len(slices)
 
 
 if __name__ == '__main__':

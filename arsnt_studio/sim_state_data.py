@@ -234,7 +234,87 @@ def parse_slice(stdout: str, code: int, run_id: int, step: int, keyword: str, ax
              'stats must match the values (count, inactive, non_finite, min, max)')
     _require(data['unit'] is None or isinstance(data['unit'], str), 'unit')
     _require(data['unit'] is not None or isinstance(data.get('reason'), str), 'a missing unit needs a reason')
+    _check_connections(data, axis, index)
     return data
+
+
+# ---- well connections in a slice (#226, agugun/arsnt#558)
+NO_CONNECTIONS_FIELD = "This Core doesn't give well connections (agugun/arsnt#558)."
+OVERLAY_COLOUR = '#E8590C'
+PLANE = {'layer': 'k', 'row': 'j', 'column': 'i'}
+
+
+def _check_connections(data: dict, axis: str, index: int) -> None:
+    """Core's connections for the slice, checked: each in this slice and inside the grid, with ICON's status and
+    opm-common's label; or null with Core's reason. An older Core gives none: `connections_given` False."""
+    data['connections_given'] = 'connections' in data
+    if not data['connections_given']:
+        return
+    conns = data['connections']
+    note = data.get('connections_note')
+    _require(note is None or isinstance(note, str), 'connections_note')
+    if conns is None:
+        _require(isinstance(data.get('connections_reason'), str), 'null connections need a reason')
+        return
+    nx, ny, nz = data['grid']['dims']
+    _require(isinstance(conns, list) and all(
+        isinstance(c, dict) and isinstance(c.get('well'), str) and c['well']
+        and all(type(c.get(k)) is int for k in ('i', 'j', 'k', 'status'))
+        and 1 <= c['i'] <= nx and 1 <= c['j'] <= ny and 1 <= c['k'] <= nz
+        and c.get('status_label') in ('open', 'shut') and c[PLANE[axis]] == index for c in conns),
+        'connections must be {well, i, j, k, status, status_label} in this slice and inside the grid')
+
+
+def connections_at(data: dict, ijk) -> list[dict]:
+    """Core's connections in the cell (I, J, K) of the slice shown, in Core's order."""
+    i, j, k = ijk
+    return [c for c in data.get('connections') or [] if (c['i'], c['j'], c['k']) == (i, j, k)]
+
+
+def connection_text(c: dict) -> str:
+    return f"{c['well']} connection · {c['status_label']} (ICON status {c['status']})"
+
+
+def wells_text(data: dict) -> str:
+    """The panel's "Wells in slice" row: Core's connections counted per well, or why there are none."""
+    if not data.get('connections_given'):
+        return NO_CONNECTIONS_FIELD
+    note = f" · {data['connections_note']}" if data.get('connections_note') else ''
+    conns = data['connections']
+    if conns is None:
+        return f"Not read by Core: {data['connections_reason']}{note}"
+    if not conns:
+        return f'No well connections in this slice{note}'
+    per: dict[str, list[int]] = {}
+    for c in conns:
+        per.setdefault(c['well'], [0, 0])[0 if c['status_label'] == 'open' else 1] += 1
+    wells = ', '.join(f'{w} ({o} open, {sh} shut)' for w, (o, sh) in per.items())
+    n = len(conns)
+    return f"{n} connection{'s' if n != 1 else ''}: {wells}{note}"
+
+
+def overlay_traces(data: dict) -> list[dict]:
+    """Core's connections drawn in their cells: open filled, shut hollow, each well named once (#226 D1, D2)."""
+    conns = data.get('connections') or []
+    if not conns:
+        return []
+    sl = data['slice']
+    col_of, row_of = sl['columns'].lower(), sl['rows'].lower()
+    traces = []
+    for label, symbol in (('open', 'circle'), ('shut', 'circle-open')):
+        pts = [c for c in conns if c['status_label'] == label]
+        if pts:
+            traces.append({'type': 'scatter', 'mode': 'markers', 'x': [c[col_of] for c in pts],
+                           'y': [c[row_of] for c in pts], 'showlegend': False, 'hoverinfo': 'skip',
+                           'marker': {'symbol': symbol, 'size': 10, 'color': OVERLAY_COLOUR},
+                           'meta': {'role': 'skip', 'connections': label}})
+    first = {}
+    for c in conns:
+        first.setdefault(c['well'], c)
+    traces.append({'type': 'scatter', 'mode': 'text', 'x': [c[col_of] for c in first.values()],
+                   'y': [c[row_of] for c in first.values()], 'text': list(first), 'showlegend': False,
+                   'hoverinfo': 'skip', 'meta': {'role': 'skip', 'connections': 'names'}})
+    return traces
 
 
 def unit_text(data: dict) -> str:

@@ -65,7 +65,7 @@ def _click(qtbot, v, c, r):
 
 
 def _pin_marker(v):
-    return [t for t in v.canvas._figure['data'] if t.get('type') == 'scatter']
+    return [t for t in v.canvas._figure['data'] if (t.get('marker') or {}).get('symbol') == 'diamond']
 
 
 # ---- Core's comparison, checked and said

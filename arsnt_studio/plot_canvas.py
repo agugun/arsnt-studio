@@ -1213,9 +1213,13 @@ class NativePlotCanvas(QWidget):
             msize = float(marker_cfg.get('size') or 6.0)
             radius = max(2.2, min(9.0, msize * 0.5))
             mcolor = _parse_color(marker_cfg.get('color'), line_color.name())
-            painter.setBrush(QBrush(mcolor))
-            painter.setPen(QPen(QColor('#FFFFFF') if self._theme == 'light' else QColor('#111827'), 0.8))
             symbol = str(marker_cfg.get('symbol') or 'circle').lower()
+            if symbol.endswith('-open'):                   # #226: an outline in the marker's colour, nothing inside
+                painter.setBrush(Qt.NoBrush)
+                painter.setPen(QPen(mcolor, 2.0))
+            else:
+                painter.setBrush(QBrush(mcolor))
+                painter.setPen(QPen(QColor('#FFFFFF') if self._theme == 'light' else QColor('#111827'), 0.8))
             for pt, _ in pts:
                 if 'diamond' in symbol or 'star' in symbol:
                     poly = QPolygonF([
