@@ -513,3 +513,71 @@ def test_engineering_overview_scrolls_in_a_small_window(qtbot, studio):
     qtbot.wait(50)
     assert scroll.viewport().rect().contains(w.overview_review_btn.mapTo(scroll.viewport(), w.overview_review_btn.rect().center()))
     assert w.overview_review_btn.isEnabled()
+
+
+def test_readiness_check_is_optional_async_and_discarded_on_change(qtbot, studio, monkeypatch):
+    import threading
+    from arsnt_studio.backend import StudyReader
+    from test_readiness import payload
+
+    connect(studio)
+    w = studio.w
+    release = threading.Event()
+    started = threading.Event()
+    def read(reader, target):
+        started.set()
+        assert release.wait(10)
+        return payload(target)
+    monkeypatch.setattr(StudyReader, 'read_review_readiness', read)
+    table = w.overview_models
+    row = next(i for i in range(table.rowCount()) if '(ID 102)' in table.item(i, 1).text())
+    check = table.cellWidget(row, 5)
+    try:
+        check.click()
+        qtbot.waitUntil(started.is_set)
+        assert w.readiness_loading and w.overview_review_btn.isEnabled()
+        assert not check.isEnabled()
+        assert 'reading Core' in w.readiness_label.text()
+    finally:
+        release.set()
+    qtbot.waitUntil(lambda: not w.readiness_loading, timeout=20000)
+    assert check.isEnabled()
+    assert 'Existing Core review guards: Passed' in w.readiness_label.text()
+    assert 'Engineering acceptance: not evaluated' in w.readiness_label.text()
+    assert 'does not authorize acceptance' in w.readiness_label.text()
+    with sqlite3.connect(studio.ws.database) as con:
+        con.execute("UPDATE fluid_model_versions SET qc_ready_at='changed' WHERE id=102")
+    w.refresh()
+    assert not w.readiness_label.isVisible()
+    assert w.readiness_request is None
+
+
+def test_readiness_inflight_result_cannot_reappear_after_stale_board(qtbot, studio, monkeypatch):
+    import threading
+    from arsnt_studio.backend import StudyReader
+    from test_readiness import payload
+
+    connect(studio)
+    w = studio.w
+    release, started, finished = threading.Event(), threading.Event(), threading.Event()
+    def read(reader, target):
+        started.set()
+        try:
+            assert release.wait(10)
+            return payload(target)
+        finally:
+            finished.set()
+    monkeypatch.setattr(StudyReader, 'read_review_readiness', read)
+    table = w.overview_models
+    row = next(i for i in range(table.rowCount()) if '(ID 102)' in table.item(i, 1).text())
+    try:
+        table.cellWidget(row, 5).click()
+        qtbot.waitUntil(started.is_set)
+        w.mark_stale('test stale')
+        assert w.readiness_request is None and not w.readiness_label.isVisible()
+    finally:
+        release.set()
+    qtbot.waitUntil(finished.is_set)
+    qtbot.wait(50)
+    assert w.readiness_request is None and not w.readiness_label.isVisible()
+    assert not table.isEnabled()

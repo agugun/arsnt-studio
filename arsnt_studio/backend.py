@@ -618,6 +618,34 @@ class StudyReader:
                 raise ValueError('Core contract and workspace database schema disagree. Reopen the configuration.')
         return executable
 
+    def read_review_readiness(self, target) -> dict:
+        """Read Core's declared guard observation on a worker with its own reader."""
+        from .readiness import KINDS, check_declaration, parse_readiness
+
+        if target.kind not in KINDS or type(target.version_id) is not int or target.version_id <= 0:
+            raise ValueError('Invalid model revision for readiness.')
+        executable = self._verified_cli()
+        check_declaration(self.contract)
+        args = [executable, '--config', str(self.connection.config), 'review', 'readiness',
+                target.kind, str(target.version_id), '--json']
+        for option, value in (('--qc-report', target.report_id), ('--submitted', target.submitted)):
+            if value is not None:
+                if not declared(self.contract, 'review readiness', option):
+                    raise ValueError(f'Core does not declare readiness option {option}.')
+                args.extend([option, str(value)])
+        if not declared(self.contract, 'review readiness', '--json'):
+            raise ValueError('Core does not declare JSON readiness output.')
+        if Connection.load(self.connection.config) != self.connection:
+            raise ValueError('Workspace storage paths changed. Reopen the configuration.')
+        try:
+            result = subprocess.run(args, cwd=self.connection.working_dir, capture_output=True,
+                                    text=True, encoding='utf-8', timeout=30)
+        except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+            raise ValueError('Unable to read Core review readiness (read failed or timed out).') from exc
+        if Connection.load(self.connection.config) != self.connection:
+            raise ValueError('Workspace storage paths changed during the read. Reopen the configuration.')
+        return parse_readiness(result.stdout, result.returncode, target, result.stderr)
+
     def read_fluid_qc_data(self, version_id: int) -> dict:
         """Read one declared dataset. Run on a worker with its own StudyReader."""
         from .fluid_data import check_declaration, parse_dataset
