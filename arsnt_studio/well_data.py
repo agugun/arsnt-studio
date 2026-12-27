@@ -470,3 +470,21 @@ def export_events_csv(dataset: dict, well_name: str | None = None) -> str:
     rows = [[_csv_cell(e.get(k)) for k in cols] for e in all_rows]
     return _write_csv(cols, rows)
 
+
+def export_well_checks_csv(dataset: dict) -> str:
+    """Export Core's additive deterministic well consistency checks as CSV."""
+    wc = dataset.get('well_checks')
+    if not isinstance(wc, dict):
+        raise ValueError('Well consistency checks are not provided by this Core version.')
+    status = str(wc.get('status') or 'not_available')
+    if status != 'available':
+        reason = wc.get('reason') or 'unavailable'
+        raise ValueError(f'Well consistency checks are not available ({status}: {reason}).')
+    checks = [c for c in (wc.get('checks') or []) if isinstance(c, dict)]
+    if not checks:
+        raise ValueError('No well consistency checks available for CSV export.')
+    cols = ['area', 'check', 'well_name', 'status', 'detail']
+    rows = [[_csv_cell(c.get(k)) for k in cols] for c in checks]
+    return _write_csv(cols, rows)
+
+

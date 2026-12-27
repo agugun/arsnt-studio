@@ -589,4 +589,90 @@ def test_native_well_qc_view_csv_export_buttons_and_files(qtbot, tmp_path):
     assert not view.export_events_btn.isEnabled()
 
 
+# --- M0E.7: Well consistency checks tab, banner, and CSV export (#198) ---
+
+def _well_tree_rows(tree):
+    return [
+        [tree.topLevelItem(i).text(c) for c in range(tree.columnCount())]
+        for i in range(tree.topLevelItemCount())
+    ]
+
+
+def test_native_well_qc_view_checks_tab_banner_and_csv_export(qtbot, tmp_path):
+    view = NativeWellQCView()
+    qtbot.addWidget(view)
+    assert not view.export_checks_btn.isEnabled()
+
+    # Older Core omits well_checks -> graceful message, no failure banner, button disabled
+    ds_old = _populated_dataset(42)
+    ds_old.pop('well_checks', None)
+    view.set_dataset(ds_old)
+    assert 'WELL CONSISTENCY CHECK FAILURES' not in view.notice_label.text()
+    assert not view.export_checks_btn.isEnabled()
+    assert _well_tree_rows(view.checks_table) == [
+        ['—', 'Consistency checks', '—', 'not provided', 'not provided by this Core version'],
+    ]
+    with pytest.raises(ValueError, match='not provided'):
+        wd.export_well_checks_csv(ds_old)
+
+    # not_available -> graceful message, button disabled
+    ds_unavail = _populated_dataset(42)
+    ds_unavail['well_checks'] = {
+        'status': 'not_available',
+        'reason': 'no wells stored for this revision',
+        'counts': {'pass': 0, 'warn': 0, 'fail': 0},
+        'checks': [],
+    }
+    view.set_dataset(ds_unavail)
+    assert not view.export_checks_btn.isEnabled()
+    assert _well_tree_rows(view.checks_table) == [
+        ['—', 'Consistency checks', '—', 'not_available', 'no wells stored for this revision'],
+    ]
+    with pytest.raises(ValueError, match='not available'):
+        wd.export_well_checks_csv(ds_unavail)
+
+    # available with a failure -> prominent notice banner, rows populated, CSV exported
+    ds_fail = _populated_dataset(42)
+    ds_fail['well_checks'] = {
+        'status': 'available',
+        'reason': None,
+        'counts': {'pass': 1, 'warn': 0, 'fail': 1},
+        'checks': [
+            {
+                'area': 'trajectory',
+                'check': 'md_monotonic',
+                'well_name': 'P-1',
+                'status': 'pass',
+                'detail': '3 stations strictly increasing in MD',
+            },
+            {
+                'area': 'trajectory',
+                'check': 'tvd_le_md',
+                'well_name': 'P-1',
+                'status': 'fail',
+                'detail': '1 station(s) have TVD > MD',
+            },
+        ],
+    }
+    view.set_dataset(ds_fail)
+    assert 'WELL CONSISTENCY CHECK FAILURES · ' in view.notice_label.text()
+    assert view.export_checks_btn.isEnabled()
+    rows = _well_tree_rows(view.checks_table)
+    assert rows == [
+        ['trajectory', 'md_monotonic', 'P-1', 'pass', '3 stations strictly increasing in MD'],
+        ['trajectory', 'tvd_le_md', 'P-1', 'fail', '1 station(s) have TVD > MD'],
+    ]
+
+    out = view.export_well_checks_csv(tmp_path / 'well_checks.csv')
+    lines = out.read_text(encoding='utf-8').splitlines()
+    assert lines[0] == 'area,check,well_name,status,detail'
+    assert lines[1] == 'trajectory,md_monotonic,P-1,pass,3 stations strictly increasing in MD'
+    assert lines[2] == 'trajectory,tvd_le_md,P-1,fail,1 station(s) have TVD > MD'
+
+    view.clear('Cleared')
+    assert view.checks_table.topLevelItemCount() == 0
+    assert not view.export_checks_btn.isEnabled()
+
+
+
 
