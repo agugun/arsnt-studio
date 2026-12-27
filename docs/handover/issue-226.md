@@ -2,8 +2,8 @@
 
 **Owner:** Claude Code.
 **Decisions:** D1–D6 as approved on the issue: open filled, shut hollow, each well named once (maintainer's answer).
-**Branch:** `feature/226-well-overlay`, stacked on #222's `feature/222-linked-cell` (7d57099, PR #223 open), since both change the restart state tab.
-**Core:** agugun/arsnt#558, PR agugun/arsnt#563 (branch `feat/558-run-well-connections`, f8f9d55, open; CI green, including its first real OPM Flow 2026.10 run). The fixture is recorded from that branch.
+**Branch:** `feature/226-well-overlay`, started on #222's branch (7d57099) and brought up to date with Studio `main` dc6e3f3 once PR #223 merged.
+**Core:** agugun/arsnt#558, PR agugun/arsnt#563 (open, CI green, including its first real OPM Flow 2026.10 run). The fixture is recorded from its branch (f8f9d55).
 
 **Environment:** Linux container, Python 3.13.18, PySide6 6.12.1, pytest 9.2.0, `QT_QPA_PLATFORM=offscreen`.
 
@@ -43,7 +43,7 @@
 ## Commands and observed counts
 
 - **`tests/test_sim_state_wells.py` + `tests/test_sim_state.py` + `tests/test_sim_state_link.py`:** 47 passed, 1 skipped (three runs). With Core #558 on `PYTHONPATH`, the `real_core` test passes.
-- **Full regression:** see the PR.
+- **Full regression, file by file (`test_review_decision.py` separately):** 939 passed, 24 skipped, 0 failed.
 
 ## Not verified
 
@@ -51,4 +51,4 @@
 
 ## Next step
 
-Core PR agugun/arsnt#563 and Studio PR #223 merge first; then this branch is brought up to date with `main`. ChatGPT reviews at the end of the release.
+Core PR agugun/arsnt#563 merges first (Studio's tests use recorded answers; the `real_core` test needs Core with #558). ChatGPT reviews at the end of the release.
