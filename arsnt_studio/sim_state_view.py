@@ -16,6 +16,9 @@ hollow, each well named once, as Core lists them; a "Wells" checkbox hides them.
 A "Region" choice (#228, agugun/arsnt#573) narrows the slice to one region of the run's INIT file, as Core lists them:
 Core's region slice, with the cells outside the region in a neutral colour apart from inactive ones (found from
 Core's whole slice of the same plane), the colour range over the region, and the region kept when the slice changes.
+
+The geo model's QC findings (#231, agugun/arsnt#578) are marked in their cells, red for fail and amber for warn, as
+Core lists them where the run's grid has the geo model's dimensions; a "QC" checkbox hides them.
 """
 from __future__ import annotations
 
@@ -67,6 +70,7 @@ class StateCanvas(NativePlotCanvas):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.slice_data: dict | None = None
+        self.listing: dict | None = None           # for the geo model's QC findings in a cell (#231)
 
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
@@ -103,13 +107,18 @@ class StateCanvas(NativePlotCanvas):
         v = cell['value']
         where = f"I {i}  J {j}  K {k}"
         c, r = cell['xy']
+        tail = self._findings(cell) + self._wells(cell)
         if d.get('outside') and d['outside'][r - 1][c - 1]:
-            return f'{where}   outside {ssd.region_label(d)}' + self._wells(cell)     # #228 D4: no value
+            return f'{where}   outside {ssd.region_label(d)}' + tail                 # #228 D4: no value
         if v is None:
             what = 'inactive cell' if not d['stats']['non_finite'] else 'inactive cell or value not finite'
-            return f'{where}   {what}' + self._wells(cell)
+            return f'{where}   {what}' + tail
         unit = d.get('unit') or f"unit not given: {d.get('reason') or 'no reason given'}"
-        return f"{where}   {d['keyword']} {v:.6g} {unit}" + self._wells(cell)
+        return f"{where}   {d['keyword']} {v:.6g} {unit}" + tail
+
+    def _findings(self, cell: dict) -> str:
+        """The geo model's QC findings naming the cell (#231 D3), after the value."""
+        return ''.join(f'   {ssd.qc_finding_text(f)}' for f in ssd.qc_at(self.listing or {}, cell['ijk']))
 
     def _wells(self, cell: dict) -> str:
         """Core's connections in the cell (#226 D3), after the value."""
@@ -155,6 +164,12 @@ class NativeSimStateView(QWidget):
                                     'file: open filled, shut hollow')
         self.wells_check.toggled.connect(self._redraw)
         bar.addWidget(self.wells_check)
+        self.qc_check = QCheckBox('QC')
+        self.qc_check.setChecked(True)
+        self.qc_check.setToolTip("The geo model's warn and fail QC findings in this slice, as Core lists them: red "
+                                 'fail, amber warn')
+        self.qc_check.toggled.connect(self._redraw)
+        bar.addWidget(self.qc_check)
         bar.addStretch(1)
         root.addLayout(bar)
         self.status_label = QLabel('No stored simulation run loaded.')
@@ -170,7 +185,8 @@ class NativeSimStateView(QWidget):
         self.form = QFormLayout(panel)
         self.fields: dict[str, QLabel] = {}
         for name in ('Run', 'Step', 'Keyword', 'Unit', 'Slice', 'Min', 'Max', 'Cells with a value', 'Inactive cells',
-                     'Values not finite', 'Wells in slice', 'Grid', 'Regions', 'Geo model', 'UNRST', 'EGRID', 'INIT'):
+                     'Values not finite', 'Wells in slice', 'Grid', 'Regions', 'Geo model', 'Geo QC findings', 'UNRST',
+                     'EGRID', 'INIT'):
             lab = QLabel('—')
             lab.setWordWrap(True)
             lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -267,7 +283,8 @@ class NativeSimStateView(QWidget):
     # ---- listing and controls
     def clear(self, message: str) -> None:
         self.listing = self.slice = None
-        self.canvas.slice_data = None
+        self.canvas.slice_data = self.canvas.listing = None
+        self.qc_check.setEnabled(False)
         self._building = True
         for combo in (self.step_combo, self.kw_combo, self.region_combo):     # a new run: no region (#228 D4)
             combo.clear()
@@ -309,6 +326,14 @@ class NativeSimStateView(QWidget):
 
     def _set_listing(self, data: dict) -> None:
         self.listing = data
+        self.canvas.listing = data
+        off = ssd.qc_off(data)
+        self.qc_check.setEnabled(not off)
+        self.qc_check.setToolTip(off or "The geo model's warn and fail QC findings in this slice, as Core lists them: "
+                                        'red fail, amber warn')
+        self.fields['Geo QC findings'].setText(ssd.qc_text(data, None))
+        qc = (((data.get('geo_link') or {}).get('geo') or {}).get('qc') or {})
+        self.fields['Geo model'].setToolTip(f"QC summary: {qc['file']['path']}" if qc.get('file') else '')
         steps = [s for s in data['steps'] if s['keywords']]
         f = self.fields
         f['Run'].setText(f"#{data['run']['id']}" + (f" · {data['run']['status']}" if data['run'].get('status') else ''))
@@ -401,6 +426,7 @@ class NativeSimStateView(QWidget):
         f['Step'].setText(ssd.step_text(data['step']))
         f['Keyword'].setText(data['keyword'])
         f['Wells in slice'].setText(ssd.wells_text(data))
+        f['Geo QC findings'].setText(ssd.qc_text(self.listing or {}, data))
         f['Unit'].setText(ssd.unit_text(data))
         f['Slice'].setText(f"{ssd.AXIS_LABELS[data['slice']['axis']]} {data['slice']['index']} · "
                            f"{data['slice']['rows']} x {data['slice']['columns']} "
@@ -473,6 +499,8 @@ class NativeSimStateView(QWidget):
     def _picture(self) -> dict:
         """The slice, with Core's well connections where the checkbox shows them, and the pin on top."""
         fig = ssd.figure(self.slice)
+        if self.qc_check.isChecked() and self.qc_check.isEnabled():       # #231: under the wells and the pin
+            fig['data'] += ssd.qc_traces(self.listing or {}, self.slice)
         if self.wells_check.isChecked():
             fig['data'] += ssd.overlay_traces(self.slice)
         if self.pinned is not None:

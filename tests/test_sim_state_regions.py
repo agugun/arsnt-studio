@@ -192,8 +192,9 @@ def test_hover_says_outside_with_no_value(qtbot, core):
     v = _view(qtbot, core)
     _choose(qtbot, v, FIP2)
     assert v.canvas.cell_text(v.canvas.cell_at(1, 1)) == (
-        'I 1  J 1  K 1   outside FIPNUM 2   PROD connection · open (ICON status 1)')   # the well stays (D2)
-    assert v.canvas.cell_text(v.canvas.cell_at(2, 2)) == 'I 2  J 2  K 1   inactive cell'
+        'I 1  J 1  K 1   outside FIPNUM 2   fail · geometry: nonpositive bulk volume   warn · geometry: thin cells'
+        '   PROD connection · open (ICON status 1)')   # the well stays (D2)
+    assert v.canvas.cell_text(v.canvas.cell_at(2, 2)) == 'I 2  J 2  K 1   inactive cell   warn · geometry: thin cells'
     assert v.canvas.cell_text(v.canvas.cell_at(3, 1)).startswith('I 3  J 1  K 1   PRESSURE 2 barsa')
 
 

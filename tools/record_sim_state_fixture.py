@@ -22,6 +22,11 @@ FIPNUM 1 in columns I 1-2 and 2 in column I 3, SATNUM 1 everywhere), so its list
 region slices are Core's answers to `--region`, each beside the whole slice of the same plane. The other runs have
 no INIT file, so their listings give Core's reason.
 
+The main run's geo version also has Core's own test QC summary (#231, agugun/arsnt#578; tests/test_results_state.py
+`FINDINGS`, written by `_summary` where the geo QC run writes it): a fail finding with cells (1, 1, 1) and (3, 2, 2),
+a warn finding on layer K 2, a warn finding listing 1 of 1,500 cells (truncated) on layer K 1, and findings Core leaves
+out (pass, n/a, wells only, no identity). `same` has no summary; `dims` has other dimensions.
+
 Usage: python tools/record_sim_state_fixture.py tests/fixtures/sim-state.json.gz
 """
 from __future__ import annotations
@@ -78,12 +83,13 @@ def record(dest: Path) -> int:
     from arsnt.core.config import Config
     core = Path(arsnt.__file__).resolve().parent.parent
     sys.path.insert(0, str(core))
-    from tests.test_results_state import RUN_ACT, WELLS, _drop_icon, _geo, _writer, write_init, write_run
+    from tests.test_results_state import (RUN_ACT, WELLS, _drop_icon, _geo, _summary, _writer, write_init,
+                                          write_run)
 
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
 
-        def workspace(name, wells=None, init=False, **kw):  # Core's seed makes one deck per workspace
+        def workspace(name, wells=None, init=False, qc=False, **kw):  # Core's seed: one deck per workspace
             ws = tmp / name
             ws.mkdir()
             cfg = Config(database=ws / 'opm.db', file_store=ws / 'files')
@@ -93,6 +99,8 @@ def record(dest: Path) -> int:
                 write_run(ws / 'run1', wells=wells)     # the same run, its restart file written with wells
             if init:
                 write_init(ws / 'run1')                 # #228: the run's INIT file, with Core's test regions
+            if qc:
+                _summary(cfg, run_id)                   # #231: the geo version's QC summary, Core's test findings
             toml = ws / 'arsnt.toml'
             toml.write_text(f'[paths]\ndatabase = "{cfg.database}"\nfile_store = "{cfg.file_store}"\n')
             return toml, run_id
@@ -101,7 +109,7 @@ def record(dest: Path) -> int:
             code, stdout, stderr = _cli(['--config', str(toml), 'results', 'state', str(run_id), '--json', *ask])
             return {'args': ask, 'code': code, 'stdout': stdout.replace(d, '<workspace>'),
                     'stderr': stderr.replace(d, '<workspace>')}
-        toml, run_id = workspace('main', wells=WELLS, init=True)
+        toml, run_id = workspace('main', wells=WELLS, init=True, qc=True)
         calls = [answer(toml, run_id, ask) for ask in ASKS + REGION_ASKS]
         geo_runs = {}
         for name, kw in (('same', {'actnum': RUN_ACT}), ('dims', {'dims': (2, 2, 2)})):

@@ -141,7 +141,7 @@ def test_a_click_pins_the_cell_and_offers_the_link(qtbot, core, monkeypatch):
     assert v.pin_label.text() == 'Click a cell to pin it.' and not v.open_geo_btn.isVisible()
     _click(qtbot, v, 1, 2)                                  # step 0, layer 1: row J 2, column I 1
     assert v.pinned['ijk'] == [1, 2, 1]
-    assert v.pin_label.text() == 'I 1  J 2  K 1   PRESSURE 3 barsa'
+    assert v.pin_label.text() == 'I 1  J 2  K 1   PRESSURE 3 barsa   warn · geometry: thin cells'
     marker, = _pin_marker(v)
     assert (marker['x'], marker['y']) == ([1], [2]) and marker['meta']['role'] == 'skip'
     assert v.open_geo_btn.isVisible() and v.link_notice.text() == ''
@@ -155,7 +155,8 @@ def test_an_inactive_cell_active_in_the_geo_model_is_offered_with_core_s_words(q
     _serve(monkeypatch)
     v = _view(qtbot, core)
     _click(qtbot, v, 2, 2)
-    assert v.pinned['ijk'] == [2, 2, 1] and v.pin_label.text() == 'I 2  J 2  K 1   inactive cell'
+    assert v.pinned['ijk'] == [2, 2, 1]
+    assert v.pin_label.text() == 'I 2  J 2  K 1   inactive cell   warn · geometry: thin cells'
     assert v.open_geo_btn.isVisible()
     assert v.link_notice.text() == 'Core: this cell is active in the geo model only.'
 

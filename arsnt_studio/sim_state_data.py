@@ -10,6 +10,10 @@ Regions (#228, agugun/arsnt#573): the listing's `regions` (the run's INIT NUM ke
 the selector's choices, one per keyword and value; a region slice is Core's answer to `--region NAME=N`. Core's nulls
 don't say which cells are outside the region and which inactive, so Studio also asks Core for the whole slice: a cell
 with a value there and none in the region slice is outside it (`mark_outside`, checked against Core's counts).
+
+The geo model's QC findings (#231, agugun/arsnt#578): the listing's `geo.qc`, the geo version's warn and fail findings
+naming cells or layers as its QC run wrote them, are marked on the slice in their cells, red for fail and amber for
+warn; only the cells Core lists are marked.
 """
 from __future__ import annotations
 
@@ -154,6 +158,7 @@ def _geo_link(data: dict) -> dict | None:
                  and type(a.get('listed_up_to')) is int and a['listed_up_to'] > 0 and isinstance(a.get('same'), bool)
                  and all(len(cells[k]) == min(counts[k], a['listed_up_to']) for k in KIND_TEXT),
                  'geo actnum must give whole counts and the cells listed up to its limit')
+    _check_qc(g)
     return link
 
 
@@ -421,6 +426,133 @@ def region_text(data: dict) -> str:
     n, out = r['cells_in_slice'], data['stats']['outside_region']
     cells = 'no cell of it in this slice' if not n else f"{n:,} cell{'' if n == 1 else 's'} in this slice"
     return f"within {region_label(data)}: {cells}, {out:,} active outside"
+
+
+# ---- the geo model's QC findings (#231, agugun/arsnt#578)
+NO_QC_FIELD = "This Core doesn't give the geo model's QC findings (agugun/arsnt#578)."
+QC_COLOURS = {'fail': '#E03131', 'warn': '#F59F00'}          # #231 D1 (maintainer's decision): red fail, amber warn
+
+
+def _check_qc(g: dict) -> None:
+    """Core's geo.qc: warn and fail findings, each naming cells (#497's {count, ijk, truncated}, inside the grid)
+    or layers; null needs qc_reason. An older Core gives none (`qc_given` False)."""
+    g['qc_given'] = 'qc' in g
+    if not g['qc_given']:
+        return
+    qc = g['qc']
+    if qc is None:
+        _require(isinstance(g.get('qc_reason'), str), 'a null geo qc needs a reason')
+        return
+    nx, ny, nz = g['run_dims']
+    findings = qc.get('findings') if isinstance(qc, dict) else None
+    _require(isinstance(qc, dict) and isinstance(qc.get('file'), dict) and isinstance(qc['file'].get('path'), str)
+             and type(qc.get('findings_total')) is int and isinstance(findings, list)
+             and qc['findings_total'] >= len(findings), 'geo qc must give its file, findings_total and findings')
+    for f in findings:
+        _require(isinstance(f, dict), 'a geo qc finding must be an object')
+        cells, layers = f.get('cells'), f.get('layers')
+        _require(f.get('status') in QC_COLOURS
+                 and all(isinstance(f.get(k), str) for k in ('area', 'check', 'detail'))
+                 and (cells is not None or layers is not None), 'a geo qc finding must be warn or fail and name '
+                                                                 'cells or layers')
+        if cells is not None:
+            ijk = cells.get('ijk') if isinstance(cells, dict) else None
+            _require(_cells(ijk) and type(cells.get('count')) is int and cells['count'] >= len(ijk)
+                     and isinstance(cells.get('truncated'), bool)
+                     and all(i <= nx and j <= ny and k <= nz for i, j, k in ijk),
+                     "a geo qc finding's cells must be inside the grid, with count and truncated")
+        if layers is not None:
+            _require(isinstance(layers, list) and layers and all(type(k) is int and 1 <= k <= nz for k in layers),
+                     "a geo qc finding's layers must be inside the grid")
+
+
+def _qc(listing: dict | None) -> dict | None:
+    g = ((listing or {}).get('geo_link') or {}).get('geo')
+    return g.get('qc') if g and g.get('qc_given') else None
+
+
+def qc_off(listing: dict) -> str:
+    """Why there are no QC marks (#231 D5), or '' when Core gives findings."""
+    link = listing.get('geo_link')
+    if link is None:
+        return NO_QC_FIELD
+    g = link['geo']
+    if g is None:
+        return f"No geo model: {link['reason']}"
+    if not g.get('qc_given'):
+        return NO_QC_FIELD
+    if g['qc'] is None:
+        return f"Not given by Core: {g.get('qc_reason') or 'no reason given'}"
+    return ''
+
+
+def _in_slice(f: dict, sl: dict) -> list[tuple[int, int]]:
+    """The (column, row) of the slice's cells a finding names: its listed cells in the plane, and for a layer
+    finding the whole layer slice, or that K row of a row or column slice."""
+    axis, index = sl['axis'], sl['index']
+    col_of, row_of = 'IJK'.index(sl['columns']), 'IJK'.index(sl['rows'])
+    at = 'IJK'.index(AXES[axis])
+    pts = [(c[col_of], c[row_of]) for c in (f.get('cells') or {}).get('ijk', []) if c[at] == index]
+    n_rows, n_cols = sl['shape']
+    for k in f.get('layers') or []:
+        if axis == 'layer' and k == index:
+            pts += [(c, r) for r in range(1, n_rows + 1) for c in range(1, n_cols + 1)]
+        elif axis != 'layer':
+            pts += [(c, k) for c in range(1, n_cols + 1)]
+    return list(dict.fromkeys(pts))
+
+
+def qc_finding_text(f: dict) -> str:
+    return f"{f['status']} · {f['area']}: {f['check']}"
+
+
+def qc_at(listing: dict, ijk) -> list[dict]:
+    """Core's findings naming the cell (I, J, K): by its listed cells or its layer (#231 D3)."""
+    qc = _qc(listing)
+    cell = [int(n) for n in ijk]
+    return [f for f in (qc or {}).get('findings', [])
+            if cell in (f.get('cells') or {}).get('ijk', []) or cell[2] in (f.get('layers') or [])]
+
+
+def qc_text(listing: dict, data: dict | None) -> str:
+    """The "Geo QC findings" row (#231 D2, D4): Core's count, then each finding with what of it is in this slice."""
+    off = qc_off(listing)
+    if off:
+        return off
+    qc = _qc(listing)
+    lines = [f"{len(qc['findings'])} of {qc['findings_total']} findings in the geo model's QC summary"]
+    for f in qc['findings']:
+        parts = []
+        cells = f.get('cells')
+        if cells:
+            here = len(_in_slice({'cells': cells}, data['slice'])) if data else None
+            parts.append(f"{here} of {len(cells['ijk']):,} listed cells in this slice" if here is not None
+                         else f"{len(cells['ijk']):,} listed cells")
+            if cells['truncated']:
+                parts.append(f"{len(cells['ijk']):,} of {cells['count']:,} cells listed by the QC: only those are "
+                             'marked')
+        if f.get('layers'):
+            parts.append('layer K ' + ', '.join(map(str, f['layers'])))
+        lines.append(f"{qc_finding_text(f)} — {'; '.join(parts)}")
+    return '\n'.join(lines)
+
+
+def qc_traces(listing: dict, data: dict) -> list[dict]:
+    """Core's findings marked in their cells of the slice: outline squares, amber for warn under red for fail
+    (#231 D1). Role "skip": a click still pins the cell."""
+    qc = _qc(listing)
+    if not qc:
+        return []
+    traces = []
+    for status in ('warn', 'fail'):
+        pts = list(dict.fromkeys(p for f in qc['findings'] if f['status'] == status
+                                 for p in _in_slice(f, data['slice'])))
+        if pts:
+            traces.append({'type': 'scatter', 'mode': 'markers', 'x': [p[0] for p in pts], 'y': [p[1] for p in pts],
+                           'showlegend': False, 'hoverinfo': 'skip',
+                           'marker': {'symbol': 'square-open', 'size': 18, 'color': QC_COLOURS[status]},
+                           'meta': {'role': 'skip', 'qc': status}})
+    return traces
 
 
 def unit_text(data: dict) -> str:
