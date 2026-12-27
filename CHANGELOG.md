@@ -4,6 +4,8 @@
 
 - Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `c1684e2` (adding `results state` from `agugun/arsnt#546`/`#553`) and verify `results state` declaration and older-Core `NotDeclared` degradation in `tests/test_cross_repo_contract.py` and `docs/COMPATIBILITY.md` (#224)
 
+- Simulation run: in the "Restart state" tab a click pins a cell, and "Open in geo model" opens the deck's geo version in the workbench at the cell's layer with the cell pinned, offered only where Core's comparison of the run's grid with the geo version (agugun/arsnt#550) allows it: same dimensions and ACTNUM compared. A cell Core lists as active on one side only is offered with Core's words as a notice; the comparison is shown in a "Geo model" row, geometry not compared (#222)
+
 - Inspect Core read-only review readiness on exact pending engineering model revisions from Study Overview, separately showing legacy guards and engineering acceptance state, without adding an approval gate (#215)
 
 - Simulation run: a "Restart state" tab beside the stored run's plots shows Core's restart state slices (agugun/arsnt#546): choose a report step, a keyword written at it, and a layer, row or column; the slice is drawn on cell-index axes coloured over its own min and max, inactive cells grey, with Core's unit (Eclipse convention, or the reason none is given), stats and file provenance, and the cell under the pointer. An older Core gets a notice (#219)

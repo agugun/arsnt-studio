@@ -1,8 +1,8 @@
 """Restart state slices of a stored simulation run (#219), against Core's own recorded answers.
 
-tests/fixtures/sim-state.json.gz: Core's `arsnt results state` (agugun/arsnt#546) on Core's synthetic run, a
-3 x 2 x 2 grid with cell (2, 2, 1) inactive. Each PRESSURE value is 100 * step + the cell's global index, so a value
-says which cell it is drawn in. Recorded by tools/record_sim_state_fixture.py.
+tests/fixtures/sim-state.json.gz: Core's `arsnt results state` (agugun/arsnt#546, with #550's `geo`) on Core's
+synthetic run, a 3 x 2 x 2 grid with cell (2, 2, 1) inactive. Each PRESSURE value is 100 * step + the cell's global
+index, so a value says which cell it is drawn in. Recorded by tools/record_sim_state_fixture.py.
 """
 import copy
 import gzip
@@ -98,7 +98,7 @@ def test_the_listing_and_slices_from_core_are_valid():
     assert [(s['index'], s['keywords']) for s in listing['steps']] == [(0, ['PRESSURE']), (1, ['PRESSURE', 'SWAT'])]
     sl = _parsed((1, 'PRESSURE', 'layer', 1))
     assert sl['values'] == [[100.0, 101.0, 102.0], [103.0, None, 105.0]] and sl['unit'] == 'barsa'
-    assert sl['files']['UNRST']['path'] == '<workspace>/run1/CASE.UNRST'
+    assert sl['files']['UNRST']['path'] == '<workspace>/main/run1/CASE.UNRST'
 
 
 @pytest.mark.parametrize('mutate, says', [
@@ -154,7 +154,7 @@ def test_the_view_follows_the_listing_and_draws_the_first_slice(qtbot, core):
     assert core.asked == [[], ['--step', '0', '--kw', 'PRESSURE', '--layer', '1']]
     assert v.fields['Unit'].text() == 'barsa (Eclipse METRIC)'
     assert v.fields['Inactive cells'].text() == '1' and v.fields['Cells with a value'].text() == '5'
-    assert v.fields['UNRST'].text().startswith('<workspace>/run1/CASE.UNRST\n7,380 bytes')
+    assert v.fields['UNRST'].text().startswith('<workspace>/main/run1/CASE.UNRST\n7,380 bytes')
     v.step_combo.setCurrentIndex(1)
     _idle(qtbot, v)
     assert [v.kw_combo.itemText(i) for i in range(v.kw_combo.count())] == ['PRESSURE', 'SWAT']
@@ -245,8 +245,9 @@ def test_live_core_answers_as_recorded(tmp_path):
     each one accepted by Studio's checks."""
     pytest.importorskip('arsnt')
     from arsnt import contract
-    if 'results state' not in contract.COMMANDS:
-        pytest.skip('this Core is older than agugun/arsnt#546')
+    from arsnt.sim import state
+    if 'results state' not in contract.COMMANDS or not hasattr(state, 'compare_grids'):
+        pytest.skip('this Core is older than agugun/arsnt#550 (the recording carries its grid comparison, #222)')
     import importlib.util
     spec = importlib.util.spec_from_file_location('rec', Path(__file__).parent.parent / 'tools' /
                                                   'record_sim_state_fixture.py')
@@ -270,3 +271,8 @@ def test_live_core_answers_as_recorded(tmp_path):
                 ssd.parse_listing(got['stdout'], 0, live['run_id'])
             else:
                 ssd.parse_slice(got['stdout'], 0, live['run_id'], int(args[1]), args[3], args[4][2:], int(args[5]))
+    assert sorted(live['geo_runs']) == sorted(REC['geo_runs'])           # #222: Core's comparison of the grids
+    for name, got in live['geo_runs'].items():
+        want = REC['geo_runs'][name]
+        assert same(got['listing']['stdout']) == same(want['listing']['stdout'])
+        assert ssd.parse_listing(got['listing']['stdout'], 0, got['run_id'])['geo_link']['geo'] is not None

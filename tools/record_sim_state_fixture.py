@@ -1,10 +1,17 @@
 """Record Core's own `arsnt results state` answers for Studio's restart state tab (#219, agugun/arsnt#546).
 
-Needs an ARSNT Core checkout at agugun/arsnt#546 or later, importable (`pip install -e <arsnt checkout>`), with its
+Needs an ARSNT Core checkout at agugun/arsnt#550 or later, importable (`pip install -e <arsnt checkout>`), with its
 tests folder: the run is Core's own synthetic one (tests/test_results_state.py `write_run`: a 3 x 2 x 2 EGRID with
 one inactive cell, a METRIC UNRST with PRESSURE at report steps 0 and 1 and SWAT at step 1, written with opm.io's
-EclOutput), registered as a run in a scratch workspace as Core's sim QC tests do. Each answer is Core's CLI, run
-in-process: exit code, stdout and stderr. Temporary paths are replaced by <workspace>.
+EclOutput), registered as a run in a scratch workspace (one per case) as Core's sim QC tests do. Each answer is
+Core's CLI, run in-process: exit code, stdout and stderr. Temporary paths are replaced by <workspace>.
+
+Each run's deck names a geo version, set up by Core's own #550 test helper (`_geo`), so the listing carries Core's
+comparison of the grids (#222):
+  the main run (all the slices): a 3 x 2 x 2 geo version with no ACTNUM registered, every cell active, so cell
+    (2, 2, 1) is active in the geo model only;
+  `same`: the run's own ACTNUM registered on its geo version;
+  `dims`: a 2 x 2 x 2 geo version, so the dimensions differ.
 
 Usage: python tools/record_sim_state_fixture.py tests/fixtures/sim-state.json.gz
 """
@@ -50,29 +57,36 @@ def record(dest: Path) -> int:
     from arsnt.core.config import Config
     core = Path(arsnt.__file__).resolve().parent.parent
     sys.path.insert(0, str(core))
-    from tests.test_results_state import write_run
-    from tests.test_sim_qc_dataset import _seed_deck, _seed_run
+    from tests.test_results_state import RUN_ACT, _geo
 
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
-        cfg = Config(database=tmp / 'opm.db', file_store=tmp / 'files')
-        db.init_db(cfg.database)
-        out = write_run(tmp / 'run1')
-        con = db.connect(cfg.database)
-        run_id = _seed_run(con, _seed_deck(con), out_dir=str(out))
-        con.close()
-        toml = tmp / 'arsnt.toml'
-        toml.write_text(f'[paths]\ndatabase = "{cfg.database}"\nfile_store = "{cfg.file_store}"\n')
-        calls = []
-        for ask in ASKS:
+
+        def workspace(name, **kw):              # Core's seed makes one deck per workspace: one workspace per case
+            ws = tmp / name
+            ws.mkdir()
+            cfg = Config(database=ws / 'opm.db', file_store=ws / 'files')
+            db.init_db(cfg.database)
+            run_id = _geo(cfg, ws, **kw)
+            toml = ws / 'arsnt.toml'
+            toml.write_text(f'[paths]\ndatabase = "{cfg.database}"\nfile_store = "{cfg.file_store}"\n')
+            return toml, run_id
+
+        def answer(toml, run_id, ask):
             code, stdout, stderr = _cli(['--config', str(toml), 'results', 'state', str(run_id), '--json', *ask])
-            calls.append({'args': ask, 'code': code, 'stdout': stdout.replace(d, '<workspace>'),
-                          'stderr': stderr.replace(d, '<workspace>')})
+            return {'args': ask, 'code': code, 'stdout': stdout.replace(d, '<workspace>'),
+                    'stderr': stderr.replace(d, '<workspace>')}
+        toml, run_id = workspace('main')
+        calls = [answer(toml, run_id, ask) for ask in ASKS]
+        geo_runs = {}
+        for name, kw in (('same', {'actnum': RUN_ACT}), ('dims', {'dims': (2, 2, 2)})):
+            toml_n, run_n = workspace(name, **kw)
+            geo_runs[name] = {'run_id': run_n, 'listing': answer(toml_n, run_n, [])}
     body = {'core': arsnt.__version__, 'run_id': run_id,
-            'contract': {'results state': contract.COMMANDS['results state']}, 'calls': calls}
+            'contract': {'results state': contract.COMMANDS['results state']}, 'calls': calls, 'geo_runs': geo_runs}
     with gzip.open(dest, 'wt', encoding='utf-8') as f:
         json.dump(body, f, indent=1, sort_keys=True)
-    return len(calls)
+    return len(calls) + len(geo_runs)
 
 
 if __name__ == '__main__':
