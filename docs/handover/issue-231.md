@@ -2,7 +2,7 @@
 
 **Owner:** Claude Code.
 **Decisions:** D1–D6 as approved on the issue: red for fail and amber for warn, all findings at once (maintainer's answers).
-**Branch:** `feature/231-qc-masks`, stacked on #228's `feature/228-region-selector` (ac2df5e, PR not yet open), since both change the restart state tab.
+**Branch:** `feature/231-qc-masks`, stacked on #228's `feature/228-region-selector` (PR #235, open), since both change the restart state tab.
 **Core:** agugun/arsnt#578, PR agugun/arsnt#579 (branch `feat/578-geo-qc-masks`, open). The fixture is recorded from that branch.
 
 **Environment:** Linux container, Python 3.13.18, PySide6 6.12.1, pytest 9.2.0, `QT_QPA_PLATFORM=offscreen`.
@@ -53,7 +53,7 @@
 
 - **Restart state, contract and canvas tests:** 177 passed, 1 skipped. `tests/test_sim_state_qc.py`: 14 passed, three runs.
 - **Live Core:** with Core #578 on `PYTHONPATH`, the `real_core` test passes.
-- **Full regression:** see the PR.
+- **Full regression** (file by file, `tests/test_review_decision.py` on its own): 969 passed, 24 skipped, 0 failed, on 70e207b. Then #228's branch with Studio `main` (#230, the M5 release gates) merged in: the M5 gates, restart state, contract and canvas tests, 187 passed, 1 skipped.
 
 ## Not verified
 
