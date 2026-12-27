@@ -2,8 +2,8 @@
 
 **Owner:** Claude Code.
 **Decisions:** D1–D6 as approved on the issue: a neutral colour outside the region, one choice per value (maintainer's answers).
-**Branch:** `feature/228-region-selector`, stacked on #226's `feature/226-well-overlay` (99c7559, PR #227 open), since both change the restart state tab.
-**Core:** agugun/arsnt#573, PR agugun/arsnt#574 (branch `feat/573-region-slices`, open). The fixture is recorded from that branch.
+**Branch:** `feature/228-region-selector`, from #226's `feature/226-well-overlay` (99c7559), since both change the restart state tab; PR #227 has merged and `main` is merged in.
+**Core:** agugun/arsnt#573, PR agugun/arsnt#574, merged. The fixture is recorded from its branch.
 
 **Environment:** Linux container, Python 3.13.18, PySide6 6.12.1, pytest 9.2.0, `QT_QPA_PLATFORM=offscreen`.
 
@@ -64,7 +64,7 @@
 
 - **Restart state and contract tests:** `tests/test_sim_state_regions.py`, `test_sim_state.py`, `test_sim_state_link.py`, `test_sim_state_wells.py` and `test_cross_repo_contract.py`: 134 passed, 1 skipped (three runs).
 - **Live Core:** with Core #573 on `PYTHONPATH`, the `real_core` test passes.
-- **Full regression:** see the PR.
+- **Full regression** (file by file, `tests/test_review_decision.py` on its own): 955 passed, 24 skipped, 0 failed, on ac2df5e. Then Studio `main` (#227's merge, no content) merged in: the restart state, contract and canvas tests, 163 passed, 1 skipped.
 
 ## Not verified
 
@@ -72,4 +72,4 @@
 
 ## Next step
 
-Core PR agugun/arsnt#574 and Studio PR #227 merge first; then this branch is brought up to date with `main`. ChatGPT reviews at the end of the release.
+Both dependencies have merged (Core agugun/arsnt#574, Studio #227) and `main` is merged in. ChatGPT reviews at the end of the release.
