@@ -98,3 +98,122 @@ def test_study_reader_rejects_invalid_id_before_subprocess(_cmd_name, _mod, meth
     fn = getattr(reader, method_name)
     with pytest.raises(ValueError):
         fn(bad_id)
+
+
+# --- M5.2: Additive v1 diagnostic sections (Core #530/#532/#536; Studio #192/#195/#198/#200) ---
+
+ADDITIVE_DIAGNOSTICS = [
+    ('well qc-data', well_data, 'well_checks'),
+    ('results qc-data', sim_data, 'numerical_diagnostics'),
+    ('deck qc-data', init_data, 'fip_reconciliation'),
+]
+
+
+@pytest.mark.parametrize('cmd_name,mod,additive_key', ADDITIVE_DIAGNOSTICS)
+def test_additive_v1_diagnostic_contract_keys_optional_and_accepted(cmd_name, mod, additive_key):
+    base = _canonical_core_v1_contract()
+
+    # Older Core without additive key in contract -> still accepted
+    without = copy.deepcopy(base)
+    without['commands'][cmd_name]['json'] = [
+        k for k in without['commands'][cmd_name]['json'] if k != additive_key
+    ]
+    mod.check_declaration(without)
+
+    # Newer Core declaring additive key in contract -> accepted
+    with_key = copy.deepcopy(without)
+    with_key['commands'][cmd_name]['json'].append(additive_key)
+    mod.check_declaration(with_key)
+
+
+def test_additive_v1_diagnostics_view_and_csv_compatibility_matrix(qtbot):
+    from arsnt_studio.init_view import NativeInitQCView
+    from arsnt_studio.sim_view import NativeSimQCView
+    from arsnt_studio.well_view import NativeWellQCView
+    from tests.test_init_qc import _accepted_dataset
+    from tests.test_sim_qc import _done_dataset
+    from tests.test_well_qc import _populated_dataset
+
+    # 1. Well QC: well_checks omitted vs present
+    w_view = NativeWellQCView()
+    qtbot.addWidget(w_view)
+    w_old = _populated_dataset(42)
+    w_old.pop('well_checks', None)
+    well_data.parse_dataset(json.dumps(w_old), 0, 42)
+    w_view.set_dataset(w_old)
+    assert not w_view.export_checks_btn.isEnabled()
+    assert 'not provided by this Core version' in w_view.checks_table.topLevelItem(0).text(4)
+    with pytest.raises(ValueError, match='not provided'):
+        well_data.export_well_checks_csv(w_old)
+
+    w_new = copy.deepcopy(w_old)
+    w_new['well_checks'] = {
+        'status': 'available',
+        'reason': None,
+        'counts': {'pass': 1, 'warn': 0, 'fail': 0},
+        'checks': [{'area': 'trajectory', 'check': 'md_monotonic', 'well_name': 'P-1', 'status': 'pass', 'detail': 'ok'}],
+    }
+    well_data.parse_dataset(json.dumps(w_new), 0, 42)
+    w_view.set_dataset(w_new)
+    assert w_view.export_checks_btn.isEnabled()
+    assert 'trajectory,md_monotonic,P-1,pass,ok' in well_data.export_well_checks_csv(w_new)
+
+    # 2. Sim QC: numerical_diagnostics omitted vs present
+    s_view = NativeSimQCView()
+    qtbot.addWidget(s_view)
+    s_old = _done_dataset(7)
+    s_old.pop('numerical_diagnostics', None)
+    sim_data.parse_dataset(json.dumps(s_old), 0, 7)
+    s_view.set_dataset(s_old)
+    assert not s_view.export_numerical_btn.isEnabled()
+    assert 'not provided by this Core version' in s_view.numerical_table.topLevelItem(0).text(1)
+    with pytest.raises(ValueError, match='not provided'):
+        sim_data.export_numerical_csv(s_old)
+
+    s_new = copy.deepcopy(s_old)
+    s_new['numerical_diagnostics'] = {
+        'status': 'available',
+        'reason': None,
+        'total_time_steps': 50,
+        'nonlinear_iterations': 120,
+        'linear_iterations': 600,
+        'failed_time_steps': 0,
+        'timestep_cuts': 0,
+        'solver_time_s': 12.5,
+        'convergence_warnings': [],
+    }
+    sim_data.parse_dataset(json.dumps(s_new), 0, 7)
+    s_view.set_dataset(s_new)
+    assert s_view.export_numerical_btn.isEnabled()
+    assert 'total_time_steps,50' in sim_data.export_numerical_csv(s_new)
+
+    # 3. Init QC: fip_reconciliation omitted vs present
+    i_view = NativeInitQCView()
+    qtbot.addWidget(i_view)
+    i_old = _accepted_dataset(5)
+    i_old.pop('fip_reconciliation', None)
+    init_data.parse_dataset(json.dumps(i_old), 0, 5)
+    i_view.set_dataset(i_old)
+    assert not i_view.export_fip_closure_btn.isEnabled()
+    assert 'not provided by this Core version' in i_view.fip_closure_table.topLevelItem(0).text(1)
+    with pytest.raises(ValueError, match='not provided'):
+        init_data.export_fip_closure_csv(i_old)
+
+    i_new = copy.deepcopy(i_old)
+    i_new['fip_reconciliation'] = {
+        'status': 'available',
+        'reason': None,
+        'basis': 'stored_region_sum_vs_field_total',
+        'relative_tolerance': 1e-4,
+        'phases': [{
+            'phase': 'oil', 'field_key': 'FOIP', 'region_key': 'ROIP', 'region_count': 2,
+            'field_value': 1250000.0, 'region_sum': 1250000.0, 'abs_delta': 0.0, 'rel_delta': 0.0,
+            'unit': 'SM3', 'closed': True,
+        }],
+        'all_closed': True,
+    }
+    init_data.parse_dataset(json.dumps(i_new), 0, 5)
+    i_view.set_dataset(i_new)
+    assert i_view.export_fip_closure_btn.isEnabled()
+    assert 'oil,FOIP,ROIP,2,1250000,1250000,0,0,SM3,true' in init_data.export_fip_closure_csv(i_new)
+
