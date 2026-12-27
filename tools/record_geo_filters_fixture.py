@@ -41,9 +41,34 @@ def build(tmp: Path) -> dict:
     return {k: v for k, v in models.items() if k in ('imported', 'built')}
 
 
+def follow_core_reads():
+    """The workbench reads Core in the background (#214): a recorder drives it step by step, so each read it starts
+    (directly or through a widget) is waited for before the next step, through the workbench's own background path."""
+    from arsnt_studio.workbench import NativeQCWorkbench
+    if getattr(NativeQCWorkbench, '_recorder_waits', False):
+        return
+    depth = {'n': 0}
+    for name in ('reload_session', '_fetch_and_render_view', '_on_canvas_clicked'):
+        original = getattr(NativeQCWorkbench, name)
+
+        def waiting(self, *args, _original=original, **kwargs):
+            out = _original(self, *args, **kwargs)
+            if depth['n'] == 0:
+                depth['n'] += 1
+                try:
+                    if not self.wait_for_core():
+                        raise SystemExit('ARSNT Core did not answer the workbench in time')
+                finally:
+                    depth['n'] -= 1
+            return out
+        setattr(NativeQCWorkbench, name, waiting)
+    NativeQCWorkbench._recorder_waits = True
+
+
 def recording_client(app, model: str, calls: list):
     """A ReviewClient that asks Core's ReviewApp in-process and records each answer."""
     from arsnt_studio.review_client import ReviewClient, ReviewClientError
+    follow_core_reads()
 
     class Recording(ReviewClient):
         def _request(self, method, path, payload=None, *, auth=False):

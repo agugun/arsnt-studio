@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from arsnt_studio import review_decision as rd
 from arsnt_studio.app import Studio
@@ -426,7 +426,8 @@ def test_back_to_the_task_the_review_was_opened_from(window, core):
     page = window.graph_page
     page.select('fluid')
     page.view.zoom(2)
-    centre = page.view.mapToScene(page.view.viewport().rect().center())
+    QApplication.processEvents()          # the view laid out before its centre is taken: the workbench's reads from
+    centre = page.view.mapToScene(page.view.viewport().rect().center())    # Core let events run later on (#214)
     review = next(page.details.item(i) for i in range(page.details.count())
                   if page.details.item(i).text().strip().startswith('Review fluid SPE1_Oil v2'))
     page.details.itemClicked.emit(review)
