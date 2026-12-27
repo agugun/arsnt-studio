@@ -105,6 +105,7 @@ def test_study_reader_rejects_invalid_id_before_subprocess(_cmd_name, _mod, meth
 ADDITIVE_DIAGNOSTICS = [
     ('well qc-data', well_data, 'well_checks'),
     ('results qc-data', sim_data, 'numerical_diagnostics'),
+    ('results qc-data', sim_data, 'summary_checks'),
     ('deck qc-data', init_data, 'fip_reconciliation'),
 ]
 

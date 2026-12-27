@@ -586,5 +586,71 @@ def test_export_numerical_csv_and_view_button(qtbot, tmp_path):
     assert not view.export_numerical_btn.isEnabled()
 
 
+# --- M4.9: Summary consistency checks tab, banner, and CSV export (#203) ---
+
+def test_native_sim_qc_view_summary_checks_tab_banner_and_csv_export(qtbot, tmp_path):
+    view = NativeSimQCView()
+    qtbot.addWidget(view)
+    assert not view.export_checks_btn.isEnabled()
+
+    # Older Core omits summary_checks -> graceful message, no banner, button disabled
+    ds_old = _done_dataset(7)
+    ds_old.pop('summary_checks', None)
+    view.set_dataset(ds_old)
+    assert 'SUMMARY CONSISTENCY CHECK FAILURES' not in view.notice_label.text()
+    assert not view.export_checks_btn.isEnabled()
+    assert _tree_rows(view.checks_table) == [
+        ['—', 'Summary checks', 'not provided', 'not provided by this Core version'],
+    ]
+    with pytest.raises(ValueError, match='not provided'):
+        sd.export_summary_checks_csv(ds_old)
+
+    # not_available -> graceful message, button disabled
+    ds_unavail = _done_dataset(7)
+    ds_unavail['summary_checks'] = {
+        'status': 'not_available',
+        'reason': 'no stored summary vectors',
+        'counts': {'pass': 0, 'warn': 0, 'fail': 0},
+        'checks': [],
+    }
+    view.set_dataset(ds_unavail)
+    assert not view.export_checks_btn.isEnabled()
+    assert _tree_rows(view.checks_table) == [
+        ['—', 'Summary checks', 'not_available', 'no stored summary vectors'],
+    ]
+    with pytest.raises(ValueError, match='not available'):
+        sd.export_summary_checks_csv(ds_unavail)
+
+    # available with failure -> prominent banner, table populated, CSV exported
+    ds_fail = _done_dataset(7)
+    ds_fail['summary_checks'] = {
+        'status': 'available',
+        'reason': None,
+        'counts': {'pass': 1, 'warn': 0, 'fail': 1},
+        'checks': [
+            {'vector': 'FPR', 'check': 'pressure_non_negative', 'status': 'pass', 'detail': 'all 3 point(s) >= 0'},
+            {'vector': 'FOPT', 'check': 'cumulative_monotonic', 'status': 'fail', 'detail': '1 step(s) decreased'},
+        ],
+    }
+    view.set_dataset(ds_fail)
+    assert 'SUMMARY CONSISTENCY CHECK FAILURES · ' in view.notice_label.text()
+    assert view.export_checks_btn.isEnabled()
+    assert _tree_rows(view.checks_table) == [
+        ['FPR', 'pressure_non_negative', 'pass', 'all 3 point(s) >= 0'],
+        ['FOPT', 'cumulative_monotonic', 'fail', '1 step(s) decreased'],
+    ]
+
+    out = view.export_summary_checks_csv(tmp_path / 'summary_checks.csv')
+    lines = out.read_text(encoding='utf-8').splitlines()
+    assert lines[0] == 'vector,check,status,detail'
+    assert lines[1] == 'FPR,pressure_non_negative,pass,all 3 point(s) >= 0'
+    assert lines[2] == 'FOPT,cumulative_monotonic,fail,1 step(s) decreased'
+
+    view.clear('Cleared')
+    assert view.checks_table.topLevelItemCount() == 0
+    assert not view.export_checks_btn.isEnabled()
+
+
+
 
 
