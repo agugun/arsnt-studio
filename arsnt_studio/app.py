@@ -5,7 +5,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from PySide6.QtCore import Qt, QTimer, QProcess, QProcessEnvironment, QUrl, QDir, QTime, QSize
+from PySide6.QtCore import Qt, QTimer, QProcess, QProcessEnvironment, QUrl, QDir, QTime, QSize, QThreadPool
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QComboBox, QCheckBox,
@@ -28,6 +28,8 @@ from .collaboration import continuation_prompt, task_handover_prompt
 from . import evidence as ev
 from .theme import apply_theme, make_icon, status_colors
 from . import overview as ov
+from . import readiness as readiness
+from .readiness_worker import ReadReadiness
 from . import remaster_view as rv
 from .graph_view import WorkflowGraphPage
 from . import review_decision as rd
@@ -1999,11 +2001,19 @@ class Studio(QMainWindow):
         models_note.setObjectName('sectionHint')
         models_note.setWordWrap(True)
         models_layout.addWidget(models_note)
-        self.overview_models = make_table(['Component', 'Revision', 'Recorded state', 'QC report', 'Review'])
+        self.overview_models = make_table(['Component', 'Revision', 'Recorded state', 'QC report', 'Review', 'Readiness'])
         self.overview_models_signature = None
         self.overview_models.setMaximumHeight(165)
         self.overview_models.setSelectionMode(QAbstractItemView.NoSelection)
         models_layout.addWidget(self.overview_models)
+        self.readiness_generation = 0
+        self.readiness_request = None
+        self.readiness_loading = False
+        self.readiness_label = QLabel()
+        self.readiness_label.setTextFormat(Qt.PlainText)
+        self.readiness_label.setWordWrap(True)
+        self.readiness_label.hide()
+        models_layout.addWidget(self.readiness_label)
         self.overview_models_panel.hide()
         lay.addWidget(self.overview_models_panel)
         self.overview_list = QListWidget()
@@ -2141,6 +2151,7 @@ class Studio(QMainWindow):
     def show_overview(self):
         """Fill the overview from the board just read, or with guidance when there is no board."""
         self.overview_list.setEnabled(True)
+        self._invalidate_changed_readiness()
         self.overview_review = None
         self.overview_review_btn.hide()
         self.overview_review_btn.setEnabled(False)
@@ -2212,13 +2223,21 @@ class Studio(QMainWindow):
             return
         self.overview_models_signature = signature
         table.setRowCount(0)
-        fill_table(table, [[r.component, r.revision, r.state, r.report, ''] for r in rows],
+        fill_table(table, [[r.component, r.revision, r.state, r.report, '', ''] for r in rows],
                    status_columns=(2,), theme=self.theme_name)
         for index, row in enumerate(rows):
             table.item(index, 2).setText({'qc_ready': 'QC ready', 'approved': 'Approved',
                                           'draft': 'Draft', 'rejected': 'Rejected'}.get(row.state, row.state))
             if row.action is None:
                 continue
+            _, _, kind, version_id = row.action.target
+            check = QPushButton('Check')
+            check.setToolTip('Read Core review readiness for this exact revision (optional, no decision).')
+            check.setEnabled(not self.readiness_loading)
+            check.clicked.connect(
+                lambda checked=False, k=kind, v=version_id, sid=study_id, conn=connection:
+                self._check_overview_readiness(k, v, sid, conn))
+            table.setCellWidget(index, 5, check)
             if self.overview_review == row.action:
                 table.item(index, 4).setText('Review above')
                 continue
@@ -2232,7 +2251,70 @@ class Studio(QMainWindow):
         table.setEnabled(self.board_fresh and self.process is None)
         self.overview_models_panel.show()
 
+    def _readiness_is_current(self):
+        if self.readiness_request is None:
+            return False
+        connection, study_id, target = self.readiness_request
+        return (self.board_fresh and self.connection is connection and self.current is not None
+                and self.current['study']['id'] == study_id and self.selector.currentData() == study_id
+                and readiness.target_for(self.current, target.kind, target.version_id) == target)
+
+    def _set_readiness_checks_enabled(self, enabled):
+        for row in range(self.overview_models.rowCount()):
+            button = self.overview_models.cellWidget(row, 5)
+            if button is not None:
+                button.setEnabled(enabled)
+
+    def _clear_overview_readiness(self):
+        self.readiness_generation += 1
+        self.readiness_request = None
+        self.readiness_loading = False
+        self._set_readiness_checks_enabled(True)
+        self.readiness_label.clear()
+        self.readiness_label.hide()
+
+    def _invalidate_changed_readiness(self):
+        if self.readiness_request is not None and not self._readiness_is_current():
+            self._clear_overview_readiness()
+
+    def _check_overview_readiness(self, kind, version_id, study_id, connection):
+        if (not self.board_fresh or self.process is not None or self.connection is not connection
+                or self.current is None or self.current['study']['id'] != study_id
+                or self.selector.currentData() != study_id):
+            return
+        target = readiness.target_for(self.current, kind, version_id)
+        if target is None or self.readiness_loading:
+            return
+        self._clear_overview_readiness()
+        self.readiness_loading = True
+        self._set_readiness_checks_enabled(False)
+        self.readiness_request = (connection, study_id, target)
+        self.readiness_label.setText(f'{target.title} — reading Core review readiness…')
+        self.readiness_label.show()
+        job = ReadReadiness(self.readiness_generation, connection, target)
+        job.signals.finished.connect(self._overview_readiness_finished, Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
+
+    def _overview_readiness_finished(self, generation, data, error):
+        if generation != self.readiness_generation or not self._readiness_is_current():
+            return
+        # Refresh before showing a result; the revision may have changed while Core was reading.
+        self.refresh()
+        if generation != self.readiness_generation or not self._readiness_is_current():
+            return
+        self.readiness_loading = False
+        self._set_readiness_checks_enabled(True)
+        target = self.readiness_request[2]
+        text = f'{target.title} — Core observation at {QTime.currentTime().toString(Qt.ISODate)}'
+        if error:
+            text += f'\nReadiness unavailable: {error}'
+        else:
+            text += '\n' + readiness.summary(data)
+        text += '\nPoint-in-time observation only; does not authorize acceptance. Recheck if evidence changes.'
+        self.readiness_label.setText(text)
+
     def _overview_stale(self, reason: str):
+        self._clear_overview_readiness()
         when = QTime.currentTime().toString(Qt.ISODate)
         last = f' Last successful refresh: {self.last_refresh_at}.' if self.last_refresh_at else ''
         self.overview_fresh.setText(f'STALE since {when}')
