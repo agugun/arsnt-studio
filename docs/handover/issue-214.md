@@ -32,7 +32,11 @@ Environment: Linux container, Python 3.13.18, PySide6 6.12.1, pytest 9.2.0, `QT_
 Tests and tools:
 - `tests/conftest.py`: an autouse fixture (`workbench_waits_for_core`) waits, after each workbench read a test starts
   (directly or through a widget), until the workbench is idle, through the real background path.
-  - This is a change of plan from the issue's per-file helper: no test file needed changing.
+  - This is a change of plan from the issue's per-file helper. One existing test needed a change:
+    `test_review_decision.py::test_back_to_the_task_the_review_was_opened_from` took the Workflow Graph's centre
+    before the view had laid out. The wait lets events run afterwards, which moved it 4.5 px (against a 2 px
+    tolerance), and `main` does the same once events run. The test now lets the view lay out before taking the
+    centre. The back navigation itself is unchanged.
   - Tests marked `core_async` wait themselves.
 - `tools/record_geo_filters_fixture.py`: `follow_core_reads()`, called by `recording_client`, does the same for the eight
   recorders that drive the workbench. The map-layer recorder re-recorded the same 14 calls in the same order.
