@@ -177,6 +177,50 @@ def _resolve_colorscale(
     return _colormap_lut('Viridis'), None
 
 
+FLAT_3D = ('mesh3d', 'scatter3d')
+
+
+def _unsupported_3d(figure: dict) -> str | None:
+    """#208 D2: a figure with 3D traces is drawn only as Core's top-down map (an orthographic camera looking straight
+    down); anything else is refused, never projected."""
+    traces = [t for t in figure.get('data') or [] if isinstance(t, dict)]
+    kinds = {(t.get('type') or '').lower() for t in traces}
+    if not kinds & {'mesh3d', 'scatter3d', 'surface', 'volume', 'isosurface', 'cone', 'streamtube'}:
+        return None
+    if kinds - set(FLAT_3D):                    # another 3D kind, or 3D mixed with 2D: not Core's map
+        return 'a 3D view Studio does not draw'
+    cam = ((figure.get('layout') or {}).get('scene') or {}).get('camera') or {}
+    eye = cam.get('eye') or {}
+    proj = (cam.get('projection') or {}).get('type')
+    ex, ey, ez = (_to_float(eye.get(k)) for k in ('x', 'y', 'z'))
+    if proj != 'orthographic' or ex != 0 or ey != 0 or not (ez and ez > 0):
+        return 'a 3D view Studio does not draw'
+    return None
+
+
+def _mesh_triangles(tr: dict) -> list[tuple[tuple[float, float], ...]]:
+    """A mesh3d's triangles in x, y (i, j, k index its vertices); a triangle with a missing vertex is left out."""
+    xs = [_to_float(v) for v in tr.get('x') or []]
+    ys = [_to_float(v) for v in tr.get('y') or []]
+    out = []
+    for a, b, c in zip(tr.get('i') or [], tr.get('j') or [], tr.get('k') or []):
+        try:
+            pts = tuple((xs[int(n)], ys[int(n)]) for n in (a, b, c))
+        except (IndexError, TypeError, ValueError):
+            continue
+        if all(x is not None and y is not None for x, y in pts):
+            out.append(pts)
+    return out
+
+
+def _point_in_triangle(p, a, b, c) -> bool:
+    def side(u, v, w):
+        return (u[0] - w[0]) * (v[1] - w[1]) - (v[0] - w[0]) * (u[1] - w[1])
+    d1, d2, d3 = side(p, a, b), side(p, b, c), side(p, c, a)
+    neg, pos = d1 < 0 or d2 < 0 or d3 < 0, d1 > 0 or d2 > 0 or d3 > 0
+    return not (neg and pos)
+
+
 def _segment_distance(p: QPointF, a: QPointF, b: QPointF) -> float:
     """Pixels from p to the segment a-b."""
     dx, dy = b.x() - a.x(), b.y() - a.y()
@@ -504,6 +548,7 @@ class _Subplot:
     y_ticks: list[tuple[float, str]] | None = None
     x_date: bool = False
     y_date: bool = False
+    equal: bool = False              # #208 D3: one data unit is as long on x as on y (plotly's aspectmode "data")
 
 
 class NativePlotCanvas(QWidget):
@@ -551,6 +596,10 @@ class NativePlotCanvas(QWidget):
         except TypedArrayError as exc:
             self.clear(f'ARSNT Core sent a figure Studio cannot read: {exc}')
             return
+        refused = _unsupported_3d(figure)
+        if refused:
+            self.clear(f'ARSNT Core sent {refused}: not drawn.')
+            return
         self._figure = figure
         layout = figure.get('layout') or {}
         title = layout.get('title')
@@ -584,16 +633,20 @@ class NativePlotCanvas(QWidget):
         for idx, tr in enumerate(traces):
             if not isinstance(tr, dict):
                 continue
-            xk = _axis_key(tr.get('xaxis'), 'x')
-            yk = _axis_key(tr.get('yaxis'), 'y')
+            if (tr.get('type') or '').lower() in FLAT_3D:      # #208: Core's top-down scene, drawn flat
+                xk = yk = 'scene'
+            else:
+                xk = _axis_key(tr.get('xaxis'), 'x')
+                yk = _axis_key(tr.get('yaxis'), 'y')
             groups.setdefault((xk, yk), []).append((idx, tr))
 
         subplots: list[_Subplot] = []
         base_ranges: list[tuple[float, float, float, float]] = []
 
         for (xk, yk), grp in groups.items():
-            x_cfg = layout.get(xk) or {}
-            y_cfg = layout.get(yk) or {}
+            scene = (layout.get('scene') or {}) if xk == 'scene' else None
+            x_cfg = (scene.get('xaxis') or {}) if scene is not None else (layout.get(xk) or {})
+            y_cfg = (scene.get('yaxis') or {}) if scene is not None else (layout.get(yk) or {})
             x_dom = tuple(x_cfg.get('domain') or (0.0, 1.0))
             y_dom = tuple(y_cfg.get('domain') or (0.0, 1.0))
             x_log = x_cfg.get('type') == 'log'
@@ -671,6 +724,23 @@ class NativePlotCanvas(QWidget):
                             title=str(cb_title or ''),
                             ticks=_parse_explicit_ticks(cb),
                         )
+                elif ttype == 'mesh3d':                       # #208 D2: Core's cells, flat in x, y
+                    xs_all.extend(f for v in (tr.get('x') or []) if (f := _to_float(v)) is not None)
+                    ys_all.extend(f for v in (tr.get('y') or []) if (f := _to_float(v)) is not None)
+                    ivals = [f for v in (tr.get('intensity') or []) if (f := _to_float(v)) is not None]
+                    cmin, cmax = _to_float(tr.get('cmin')), _to_float(tr.get('cmax'))
+                    if (ivals or (cmin is not None and cmax is not None)) and self._colorbar is None \
+                            and tr.get('showscale') is not False:
+                        lut, stops = _resolve_colorscale(tr.get('colorscale'))
+                        cb = tr.get('colorbar') if isinstance(tr.get('colorbar'), dict) else {}
+                        cb_title = cb.get('title')
+                        if isinstance(cb_title, dict):
+                            cb_title = cb_title.get('text', '')
+                        self._colorbar = _Colorbar(
+                            lut=lut, stops=stops,
+                            zmin=cmin if cmin is not None else min(ivals),
+                            zmax=cmax if cmax is not None else max(ivals),
+                            title=str(cb_title or ''), ticks=_parse_explicit_ticks(cb))
                 elif ttype == 'histogram':
                     vals = [f for v in (tr.get('x') or []) if (f := _to_float(v)) is not None]
                     if vals:
@@ -740,6 +810,7 @@ class NativePlotCanvas(QWidget):
                 traces=grp,
                 x_ticks=x_ticks, y_ticks=y_ticks,
                 x_date=x_date, y_date=y_date,
+                equal=scene is not None and scene.get('aspectmode') == 'data',
             )
             subplots.append(sp)
             base_ranges.append((x_min, x_max, y_min, y_max))
@@ -857,6 +928,11 @@ class NativePlotCanvas(QWidget):
             py_top = top + (1.0 - y1) * avail_h + (16.0 if y1 < 0.98 else 0.0)
             py_bot = top + (1.0 - y0) * avail_h - (28.0 if y0 > 0.02 else 0.0)
             sp.rect = QRectF(px0, py_top, max(40.0, px1 - px0), max(40.0, py_bot - py_top))
+            if sp.equal and sp.x_max > sp.x_min and sp.y_max > sp.y_min:   # #208 D3: same scale on x and y
+                r = sp.rect
+                per = max((sp.x_max - sp.x_min) / r.width(), (sp.y_max - sp.y_min) / r.height())
+                w, h = (sp.x_max - sp.x_min) / per, (sp.y_max - sp.y_min) / per
+                sp.rect = QRectF(r.left() + (r.width() - w) / 2.0, r.top() + (r.height() - h) / 2.0, w, h)
 
     def paintEvent(self, _event):
         painter = QPainter(self)
@@ -1005,6 +1081,10 @@ class NativePlotCanvas(QWidget):
             self._draw_heatmap(painter, sp, tr)
             return
 
+        if ttype == 'mesh3d':
+            self._draw_mesh(painter, sp, tr)
+            return
+
         if ttype == 'histogram':
             vals = [f for v in (tr.get('x') or []) if (f := _to_float(v)) is not None]
             bins = self._histogram_bins(vals)
@@ -1131,6 +1211,41 @@ class NativePlotCanvas(QWidget):
             for pt, lbl in pts:
                 if lbl:
                     painter.drawText(QPointF(pt.x() + 5, pt.y() - 4), lbl)
+
+    def _draw_mesh(self, painter: QPainter, sp: _Subplot, tr: dict):
+        """#208 D2: Core's flat mesh3d as filled triangles in x, y (z ignored): each coloured from its intensity
+        through Core's colorscale, cmin and cmax (intensitymode "cell"), or all in the trace's own colour."""
+        tris = _mesh_triangles(tr)
+        if not tris:
+            return
+        inten = [_to_float(v) for v in tr.get('intensity') or []]
+        own = tr.get('color')
+        lut = stops = None
+        lo = hi = None
+        if own is None and inten:
+            lut, stops = _resolve_colorscale(tr.get('colorscale'))
+            vals = [v for v in inten if v is not None]
+            lo = _to_float(tr.get('cmin'))
+            hi = _to_float(tr.get('cmax'))
+            lo = lo if lo is not None else (min(vals) if vals else 0.0)
+            hi = hi if hi is not None else (max(vals) if vals else 1.0)
+        fixed = _parse_color(own, '#888888') if own is not None else None
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, False)       # shared edges tile exactly: no seams
+        painter.setPen(Qt.NoPen)
+        for n, tri in enumerate(tris):
+            if fixed is not None:
+                col = fixed
+            else:
+                v = inten[n] if n < len(inten) else None
+                if v is None:
+                    continue
+                t = max(0.0, min(1.0, (v - lo) / (hi - lo))) if hi > lo else 0.5
+                rr, gg, bb = lut[int(round(t * 255))] if lut is not None else _sample_stops(stops, t)
+                col = QColor(rr, gg, bb, 255)
+            painter.setBrush(QBrush(col))
+            painter.drawPolygon(QPolygonF([self._data_to_px(sp, x, y) for x, y in tri]))
+        painter.restore()
 
     def _draw_heatmap(self, painter: QPainter, sp: _Subplot, tr: dict):
         z = tr.get('z') or []
@@ -1545,7 +1660,7 @@ class NativePlotCanvas(QWidget):
             ttype = (tr.get('type') or 'scatter').lower()
             meta = tr.get('meta') if isinstance(tr.get('meta'), dict) else {}
             role = str(meta.get('role') or '')
-            if ttype == 'heatmap' or not role or role in ('skip', 'faults'):   # #202 D2: faults by their line
+            if ttype in ('heatmap', 'mesh3d') or not role or role in ('skip', 'faults'):   # #202, #208 D4
                 continue
             raw_x = tr.get('x') or []
             raw_y = tr.get('y') or []
@@ -1583,6 +1698,13 @@ class NativePlotCanvas(QWidget):
         x, y = self._px_to_data(sp, pos)
         out_x = _format_date_day(x, 30.0) if sp.x_date else x
         out_y = _format_date_day(y, 30.0) if sp.y_date else y
+        for curve_idx, tr in reversed(sp.traces):          # #208 D4: the mesh drawn on top that holds the point
+            meta = tr.get('meta') if isinstance(tr.get('meta'), dict) else {}
+            role = str(meta.get('role') or '')
+            if (tr.get('type') or '').lower() == 'mesh3d' and role and \
+                    any(_point_in_triangle((x, y), *t) for t in _mesh_triangles(tr)):
+                self.point_clicked.emit(role, {'x': out_x, 'y': out_y, 'curveNumber': curve_idx})
+                return
         for curve_idx, tr in sp.traces:
             meta = tr.get('meta') if isinstance(tr.get('meta'), dict) else {}
             role = str(meta.get('role') or '')
