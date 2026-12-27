@@ -527,6 +527,10 @@ class NativeQCWorkbench(QWidget):
         self.picture_filter_label.setWordWrap(True)
         self.picture_filter_label.setVisible(False)
         plot_layout.addWidget(self.picture_filter_label)
+        self.picture_faults_label = QLabel('')               # #202 D4: the FAULTS Core drew on a map or section
+        self.picture_faults_label.setWordWrap(True)
+        self.picture_faults_label.setVisible(False)
+        plot_layout.addWidget(self.picture_faults_label)
         self.viz_stack = QStackedWidget()
         self.canvas = NativePlotCanvas(self)
         self.canvas.point_clicked.connect(self._on_canvas_clicked)
@@ -1043,6 +1047,7 @@ class NativeQCWorkbench(QWidget):
         self.view_combo.blockSignals(False)
         self.canvas.clear('No QC visualization session active.')
         self.basis_label.setText('')
+        self.picture_faults_label.setVisible(False)
         self._notice('')
         self.viz_stack.setCurrentWidget(self.canvas)
         self.spec_tree.clear()
@@ -1752,6 +1757,7 @@ class NativeQCWorkbench(QWidget):
         With a cell filter, Core's own line on what it left comes first (#157)."""
         if not fig:                                       # a refused view, a mismatch or a table: no filter line
             self.picture_filter_label.setVisible(False)
+            self.picture_faults_label.setVisible(False)
         self._render_stats_body(fig, stats)
         f = stats.get('filter') if isinstance(stats, dict) else None
         if not isinstance(f, dict) or not self.stats_table.isVisibleTo(self):
@@ -2187,20 +2193,53 @@ class NativeQCWorkbench(QWidget):
                 return f'Core answered a different section ({key} {got!r}, asked {want!r}); not drawn.'
         return None
 
-    def _show_basis(self, figure: dict):
-        """Physical coordinates or grid indices, from Core's meta and the figure's own axis titles; nothing inferred."""
+    SECTION_BY_DEPTH = 'by depth from the cell geometry'       # Core's served basis (agugun/arsnt#535)
+    SECTION_BY_INDEX = 'by layer index (no cell geometry)'
+
+    def _show_basis(self, figure: dict, stats=None):
+        """Physical coordinates or grid indices, from Core's meta, its served section basis (#202 D3) and the
+        figure's own axis titles; nothing inferred."""
         meta = self._meta or {}
         layout = figure.get('layout') or {}
 
         def title(axis):
             t = (layout.get(axis) or {}).get('title')
             return (t.get('text') if isinstance(t, dict) else t) or None
+        served = stats.get('basis') if isinstance(stats, dict) and isinstance(stats.get('basis'), str) else None
+        section = self.view_combo.currentText() == 'section'
+        axes = [f'{a}: {t}' for a, t in (('horizontal', title('xaxis')), ('vertical', title('yaxis'))) if t]
+        self.basis_label.setToolTip('')
+        if section and served == self.SECTION_BY_DEPTH:
+            basis = served[0].upper() + served[1:]
+            unit = stats.get('length_unit')
+            self.basis_label.setToolTip(f"Core: {served}; length unit "
+                                        f"{unit if unit else 'not recorded by Core'}")
+            self.basis_label.setText(' · '.join([basis, *axes]))
+            return
         basis = ('Physical coordinates (Core areal grid)' if meta.get('areal')
                  else 'Grid-index view (i, j: cell indices, not distances)')
-        axes = [f'{a}: {t}' for a, t in (('horizontal', title('xaxis')), ('vertical', title('yaxis'))) if t]
-        if self.view_combo.currentText() == 'section' and meta.get('db_only'):
+        if section and (served == self.SECTION_BY_INDEX or (served is None and meta.get('db_only'))):
             axes.append('layers by index: no depths in this model')
         self.basis_label.setText(' · '.join([basis, *axes]))
+
+    def _render_picture_faults(self, fig: str, stats):
+        """#202 D4: the FAULTS Core drew on a layer map or section (agugun/arsnt#535), each with its number of
+        records; nothing where Core sends no list."""
+        faults = stats.get('faults') if isinstance(stats, dict) else None
+        if fig not in ('layer_map', 'section') or not isinstance(faults, list):
+            self.picture_faults_label.setVisible(False)
+            return
+        if faults:
+            parts = []
+            for f in faults:
+                n = f.get('segments') if isinstance(f, dict) else None
+                count = f"{n} record{'s' if n != 1 else ''}" if isinstance(n, int) else 'records not given by Core'
+                parts.append(f"{f.get('name') if isinstance(f, dict) else f} ({count})")
+            text = 'Faults drawn: ' + ', '.join(parts)
+        else:
+            text = 'No FAULTS on this layer' if fig == 'layer_map' else 'No FAULTS cross this section'
+        self.picture_faults_label.setText(text)
+        self.picture_faults_label.setVisible(True)
 
     def _notice(self, text: str):
         self.selection_notice.setText(text)
@@ -2316,9 +2355,10 @@ class NativeQCWorkbench(QWidget):
             self._draw_core_figure()
         else:
             self.canvas.set_figure(res.get('figure'))          # the canvas says what it cannot read
-        self._show_basis(self._core_figure or {})
+        self._show_basis(self._core_figure or {}, res.get('stats'))
         self._render_stats(echoed.get('fig', ''), res.get('stats'))
         self._render_picture_filter(echoed.get('fig', ''), res.get('stats'))
+        self._render_picture_faults(echoed.get('fig', ''), res.get('stats'))
         meta = self._meta or {}
         self._carry = {'kind': meta.get('kind', ''), 'model_name': meta.get('model_name', ''),
                        'spec': {k: v for k, v in echoed.items() if k not in ('version_id', 'preview_id')}}
@@ -3012,6 +3052,9 @@ class NativeQCWorkbench(QWidget):
 
     def _on_canvas_clicked(self, role: str, point: dict):
         if self._client is None or not self._current_spec:
+            return
+        if role == 'faults':                       # #202 D2: Core gives a fault no anchor; its own hover text
+            self._notice(f"Fault: {point.get('text') or 'no description from Core'} (nothing pinned)")
             return
         try:
             res = self._client.locate(self._current_spec, role, point)
