@@ -2,8 +2,8 @@
 
 **Owner:** Claude Code.
 **Decisions:** D1–D6 as approved on the issue. A cell Core lists as active on one side only is offered the link, with a notice quoting Core (maintainer's answer).
-**Branch:** `feature/222-linked-cell`, stacked on #219's `feature/219-sim-restart-state` (5fd80c1, PR #221 open), since it extends the restart state tab.
-**Core:** agugun/arsnt#550, PR agugun/arsnt#553 (branch `feat/550-run-grid-identity`, ca2d5c8, open). The fixture is recorded from that branch.
+**Branch:** `feature/222-linked-cell`, started on #219's branch (5fd80c1) and brought up to date with Studio `main` 8cc30e1 once PR #221 merged.
+**Core:** agugun/arsnt#550, PR agugun/arsnt#553 (merged). The fixture was recorded from its branch (ca2d5c8), the same code as merged.
 
 **Environment:** Linux container, Python 3.13.18, PySide6 6.12.1, pytest 9.2.0, `QT_QPA_PLATFORM=offscreen`.
 
@@ -58,7 +58,7 @@
 ## Commands and observed counts
 
 - **`tests/test_sim_state_link.py` + `tests/test_sim_state.py`:** 36 passed, 1 skipped. With Core #550 on `PYTHONPATH`, the `real_core` test passes.
-- **Full regression:** see the PR.
+- **Full regression, file by file (`test_review_decision.py` separately):** 928 passed, 24 skipped, 0 failed.
 
 ## Not verified
 
@@ -67,4 +67,4 @@
 
 ## Next step
 
-Core PR agugun/arsnt#553 and Studio PR #221 merge first; then this branch's PR is retargeted at `main`. ChatGPT reviews at the end of the release.
+Both dependencies have merged (Core PR agugun/arsnt#553, Studio PR #221). ChatGPT reviews at the end of the release.
