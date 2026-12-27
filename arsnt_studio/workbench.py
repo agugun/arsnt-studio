@@ -802,6 +802,7 @@ class NativeQCWorkbench(QWidget):
         self.sim_state = NativeSimStateView(self)
         self.stored_sim.plot_tabs.addTab(self.sim_state, 'Restart state')
         self.stored_sim.changed.connect(self._follow_sim_run)
+        self.sim_state.open_geo_cell.connect(self.open_geo_cell)
         self.stored_init = NativeInitQCView(self)
         self.stored_init.changed.connect(self._update_buttons)
         self.session_stack.addWidget(self.stored_init)
@@ -979,6 +980,8 @@ class NativeQCWorkbench(QWidget):
         target = self.stored_sim.target
         if target == self.sim_state.target:
             return
+        if target is not None:
+            self._pending_cell = None                   # #222: a cell asked from another run is not shown
         if target is None:
             self.sim_state.invalidate()
         else:
@@ -1045,6 +1048,46 @@ class NativeQCWorkbench(QWidget):
             self.resinsight_requested.emit('geo', target)
 
     _pending_comment: tuple | None = None       # (kind, version_id, comment id) to show once that revision loads
+    _pending_cell: tuple | None = None          # ('geo', version_id, [I, J, K], where from) to pin once it loads (#222)
+
+    def open_geo_cell(self, version_id: int, ijk: list, source: str):
+        """The deck's geo version from a run's restart state cell (#222 D4): opened through the normal load path,
+        then the layer map at the cell's layer with the cell pinned."""
+        if not self._active:
+            return
+        if not self.select_model_version('geo', version_id):
+            self.sim_state.show_link_notice(f"Geo version #{version_id} is not in Studio's model list; refresh the "
+                                            'study first.')
+            return
+        self._pending_comment = None
+        self._pending_cell = ('geo', int(version_id), [int(n) for n in ijk], source)
+        self._emit_open_selected()
+
+    def _show_pending_cell(self, ijk: list, source: str):
+        i, j, k = ijk
+        grid = (self._meta or {}).get('grid') or []
+        if len(grid) >= 3 and not all(1 <= ijk[n] <= int(grid[n]) for n in range(3)):
+            self.clear_anchor()
+            self._notice(f"Cell ({i}, {j}, {k}) {source} is outside the grid of this revision "
+                         f"({' x '.join(map(str, grid[:3]))}); not pinned.")
+            return
+        anchor, label = {'cell': [i, j, k]}, f'cell {i},{j},{k} {source}'
+
+        def pin():
+            self._set_anchor(anchor, label)
+            self._pinned = {'label': label, 'anchor': anchor, 'figure': self.view_combo.currentText(),
+                            'source': f'ARSNT simulation run restart state, {source} (Core)'}
+            self._show_cell_actions(anchor)                 # IJK only: the run's values are not the geo model's
+        if 'layer_map' not in ((self._meta or {}).get('views') or []):
+            pin()
+            self._notice("This revision has no layer map; the cell is pinned on the view shown.")
+            return
+        self._building_controls = True
+        self.view_combo.setCurrentText('layer_map')
+        self._building_controls = False
+        self._rebuild_view_controls()
+        self._restore_controls(self._checked_selection({'fig': 'layer_map', 'layer': k}, self._meta or {}, False))
+        self._fetch_and_render_view(after=pin)
 
     def open_model_workbench(self, program: str, args: list[str], working_dir: Path,
                              kind: str, version_id: int, label: str):
@@ -1291,6 +1334,9 @@ class NativeQCWorkbench(QWidget):
                 self.show_comment_on_view(c)
             else:
                 self._notice(f'Comment #{pending[2]} is not listed for this revision.')
+        cell, self._pending_cell = self._pending_cell, None
+        if cell is not None and cell[:2] == (kind, self._version_id):
+            self._show_pending_cell(cell[2], cell[3])
 
         self._update_buttons()
         self._update_decision_buttons()
@@ -3578,6 +3624,7 @@ class NativeQCWorkbench(QWidget):
         if not self.select_model_version(kind, vid):
             self._notice(f"v{c.get('version', '?')} is not in Studio's model list; refresh the study first.")
             return
+        self._pending_cell = None
         self._pending_comment = (kind, vid, c.get('id'))
         self._emit_open_selected()
 

@@ -5,12 +5,16 @@ then one keyword at one step on a layer, row or column, drawn on cell-index axes
 values, inactive cells (null), the unit by the Eclipse convention, and the slice's min, max and counts, which are also
 its colour range (#219: per-slice range). Reads run on a worker with a generation counter; only the newest answer is
 shown.
+
+A click pins a cell (#222). Where Core's comparison of the run's grid with its deck's geo version allows it
+(agugun/arsnt#550: same dimensions, ACTNUM compared), "Open in geo model" asks the workbench to open that geo version
+at the cell; a cell Core lists as active on one side only is offered with Core's words as a notice.
 """
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QFormLayout, QHBoxLayout, QLabel, QSpinBox, QSplitter, QVBoxLayout, QWidget,
+    QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QSpinBox, QSplitter, QVBoxLayout, QWidget,
 )
 
 from .backend import Connection, StudyReader
@@ -18,6 +22,7 @@ from . import sim_state_data as ssd
 from .plot_canvas import NativePlotCanvas
 
 BUSY_TEXT = 'Asking ARSNT Core…'
+PIN_COLOUR = '#FF3B30'
 
 
 class _Signals(QObject):
@@ -58,21 +63,32 @@ class StateCanvas(NativePlotCanvas):
         if text:
             self.hover_changed.emit(text)
 
-    def cell_text_at(self, pos) -> str:
-        """I, J, K and the value with its unit, for the cell under pos; '' off the slice."""
-        hit = self._subplot_at(pos)
+    def cell_at(self, x: float, y: float) -> dict | None:
+        """The slice's cell at data (x, y): its I, J, K, its place in the slice and Core's value; None off it."""
         d = self.slice_data
-        if hit is None or not d:
-            return ''
-        x, y = self._px_to_data(hit[1], pos)
+        if not d:
+            return None
         rows, cols = d['slice']['shape']
         c, r = round(x), round(y)
         if not (1 <= c <= cols and 1 <= r <= rows):
-            return ''
+            return None
         sl = d['slice']
         ijk = {sl['rows']: r, sl['columns']: c, ssd.AXES[sl['axis']]: sl['index']}
-        v = d['values'][r - 1][c - 1]
-        where = f"I {ijk['I']}  J {ijk['J']}  K {ijk['K']}"
+        return {'ijk': [ijk['I'], ijk['J'], ijk['K']], 'xy': (c, r), 'value': d['values'][r - 1][c - 1]}
+
+    def cell_text_at(self, pos) -> str:
+        """I, J, K and the value with its unit, for the cell under pos; '' off the slice."""
+        hit = self._subplot_at(pos)
+        if hit is None or not self.slice_data:
+            return ''
+        cell = self.cell_at(*self._px_to_data(hit[1], pos))
+        return self.cell_text(cell) if cell else ''
+
+    def cell_text(self, cell: dict) -> str:
+        d = self.slice_data
+        i, j, k = cell['ijk']
+        v = cell['value']
+        where = f"I {i}  J {j}  K {k}"
         if v is None:
             what = 'inactive cell' if not d['stats']['non_finite'] else 'inactive cell or value not finite'
             return f'{where}   {what}'
@@ -82,6 +98,7 @@ class StateCanvas(NativePlotCanvas):
 
 class NativeSimStateView(QWidget):
     changed = Signal()
+    open_geo_cell = Signal(int, list, str)     # geo version id, [I, J, K], where the cell came from (#222)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -91,6 +108,8 @@ class NativeSimStateView(QWidget):
         self.listing: dict | None = None
         self.slice: dict | None = None
         self.pending: tuple | None = None          # what is being asked of Core now (None: nothing)
+        self.pinned: dict | None = None            # the clicked cell (#222): ijk, xy, value, step
+        self.offered = False                       # whether Core's comparison allows the link for it (#222 D3)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(4, 4, 4, 4)
@@ -115,12 +134,13 @@ class NativeSimStateView(QWidget):
         split = QSplitter(Qt.Horizontal)
         self.canvas = StateCanvas()
         self.canvas.hover_changed.connect(self._hover)
+        self.canvas.point_clicked.connect(self._clicked)
         split.addWidget(self.canvas)
         panel = QWidget()
         self.form = QFormLayout(panel)
         self.fields: dict[str, QLabel] = {}
         for name in ('Run', 'Step', 'Keyword', 'Unit', 'Slice', 'Min', 'Max', 'Cells with a value', 'Inactive cells',
-                     'Values not finite', 'Grid', 'UNRST', 'EGRID'):
+                     'Values not finite', 'Grid', 'Geo model', 'UNRST', 'EGRID'):
             lab = QLabel('—')
             lab.setWordWrap(True)
             lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -128,6 +148,18 @@ class NativeSimStateView(QWidget):
             self.form.addRow(name, lab)
         self.hover_label = QLabel('')
         self.form.addRow('Under the pointer', self.hover_label)
+        self.pin_label = QLabel('')
+        self.pin_label.setWordWrap(True)
+        self.pin_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.form.addRow('Pinned cell', self.pin_label)
+        self.open_geo_btn = QPushButton('Open in geo model')
+        self.open_geo_btn.setToolTip("The deck's geo version, opened in the workbench at this cell's layer, "
+                                     'with the cell pinned')
+        self.open_geo_btn.clicked.connect(self._open_geo)
+        self.form.addRow('', self.open_geo_btn)
+        self.link_notice = QLabel('')
+        self.link_notice.setWordWrap(True)
+        self.form.addRow('', self.link_notice)
         split.addWidget(panel)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 1)
@@ -167,6 +199,7 @@ class NativeSimStateView(QWidget):
     # ---- reads
     def _ask(self, ask: tuple) -> None:
         connection, run_id = self.target
+        self.unpin()                                   # a cell is pinned on the slice it was clicked on
         self._generation += 1
         self.pending = ask
         what = 'the run\'s report steps' if not ask else f'{ask[1]} at step {ask[0]}, {ask[2]} {ask[3]}'
@@ -211,6 +244,7 @@ class NativeSimStateView(QWidget):
         for lab in self.fields.values():
             lab.setText('—')
         self.hover_label.setText('')
+        self.unpin()
 
     def _enable(self, on: bool) -> None:
         for w in (self.step_combo, self.kw_combo, self.axis_combo, self.index_spin):
@@ -222,10 +256,12 @@ class NativeSimStateView(QWidget):
         f = self.fields
         f['Run'].setText(f"#{data['run']['id']}" + (f" · {data['run']['status']}" if data['run'].get('status') else ''))
         f['Grid'].setText(f"{' x '.join(map(str, data['grid']['dims']))} · {data['grid']['active_cells']} active cells")
+        f['Geo model'].setText(ssd.geo_text(data))
         self._files(data)
         if not steps:
             self.clear('The run\'s restart file has no cell keywords at any report step.')
             self.listing = data
+            f['Geo model'].setText(ssd.geo_text(data))
             return
         self._building = True
         self.step_combo.clear()
@@ -304,6 +340,7 @@ class NativeSimStateView(QWidget):
         self._files(data)
         self.status_label.setText(f"Core's values · colour range: this slice's min and max · unit "
                                   f"{ssd.unit_text(data)}")
+        self.pin_label.setText('Click a cell to pin it.')
 
     def _show_refusal(self, error: str) -> None:
         self.slice = None
@@ -313,3 +350,54 @@ class NativeSimStateView(QWidget):
 
     def _hover(self, text: str) -> None:
         self.hover_label.setText(text)
+
+    # ---- a pinned cell and its link to the geo model (#222)
+    def unpin(self) -> None:
+        if self.pinned is not None and self.slice is not None:
+            self._draw(ssd.figure(self.slice))
+        self.pinned = None
+        self.offered = False
+        self.pin_label.setText('Click a cell to pin it.' if self.slice else '')
+        self.open_geo_btn.setVisible(False)
+        self.link_notice.setText('')
+
+    def _clicked(self, role: str, point: dict) -> None:
+        if self.slice is None or self.busy or self.target is None:
+            return
+        cell = self.canvas.cell_at(float(point.get('x', 0)), float(point.get('y', 0)))
+        if cell is None:
+            return
+        self.pin(cell)
+
+    def pin(self, cell: dict) -> None:
+        """Pin the cell, mark it, and offer the geo model where Core's comparison allows it (#222 D2, D3)."""
+        self.pinned = {**cell, 'step': self.slice['step']}
+        fig = ssd.figure(self.slice)
+        c, r = cell['xy']
+        fig['data'].append({'type': 'scatter', 'mode': 'markers', 'x': [c], 'y': [r], 'showlegend': False,
+                            'marker': {'symbol': 'diamond', 'size': 12, 'color': PIN_COLOUR},
+                            'hoverinfo': 'skip', 'meta': {'role': 'skip'}})
+        self._draw(fig)
+        self.pin_label.setText(self.canvas.cell_text(cell))
+        self.offered, notice = ssd.cell_link(self.listing or {}, cell['ijk'])
+        self.open_geo_btn.setVisible(self.offered)
+        self.link_notice.setText(notice)
+
+    def _draw(self, fig: dict) -> None:
+        """The same slice redrawn (a pin marked or taken off), with the zoom and pan kept."""
+        ranges = self.canvas.view_ranges()
+        self.canvas.set_figure(fig)
+        self.canvas.restore_ranges(ranges)
+
+    def source_text(self) -> str:
+        _, run_id = self.target
+        return f"from run #{run_id}, {ssd.step_text(self.pinned['step'])}"
+
+    def _open_geo(self) -> None:
+        if self.pinned is None or self.target is None or not self.offered:
+            return
+        g = self.listing['geo_link']['geo']
+        self.open_geo_cell.emit(g['geo_version_id'], list(self.pinned['ijk']), self.source_text())
+
+    def show_link_notice(self, text: str) -> None:
+        self.link_notice.setText(text)
