@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add automated offline M5 release-gate verification suite (`tests/test_m5_release_gates.py`) covering schema 25/26/27 negotiation and refusal, Remaster/ResInsight handoff preservation, approval/failed-run/stale-acceptance isolation across native QC views, and packaging/license/import hygiene (#229)
+
 - Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `c1684e2` (adding `results state` from `agugun/arsnt#546`/`#553`) and verify `results state` declaration and older-Core `NotDeclared` degradation in `tests/test_cross_repo_contract.py` and `docs/COMPATIBILITY.md` (#224)
 
 - Simulation run: in the "Restart state" tab a click pins a cell, and "Open in geo model" opens the deck's geo version in the workbench at the cell's layer with the cell pinned, offered only where Core's comparison of the run's grid with the geo version (agugun/arsnt#550) allows it: same dimensions and ACTNUM compared. A cell Core lists as active on one side only is offered with Core's words as a notice; the comparison is shown in a "Geo model" row, geometry not compared (#222)
