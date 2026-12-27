@@ -9,12 +9,15 @@ shown.
 A click pins a cell (#222). Where Core's comparison of the run's grid with its deck's geo version allows it
 (agugun/arsnt#550: same dimensions, ACTNUM compared), "Open in geo model" asks the workbench to open that geo version
 at the cell; a cell Core lists as active on one side only is offered with Core's words as a notice.
+
+The step's well connections in the slice (#226, agugun/arsnt#558) are drawn in their cells, open filled and shut
+hollow, each well named once, as Core lists them; a "Wells" checkbox hides them.
 """
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QSpinBox, QSplitter, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QSpinBox, QSplitter, QVBoxLayout, QWidget,
 )
 
 from .backend import Connection, StudyReader
@@ -91,9 +94,14 @@ class StateCanvas(NativePlotCanvas):
         where = f"I {i}  J {j}  K {k}"
         if v is None:
             what = 'inactive cell' if not d['stats']['non_finite'] else 'inactive cell or value not finite'
-            return f'{where}   {what}'
+            return f'{where}   {what}' + self._wells(cell)
         unit = d.get('unit') or f"unit not given: {d.get('reason') or 'no reason given'}"
-        return f"{where}   {d['keyword']} {v:.6g} {unit}"
+        return f"{where}   {d['keyword']} {v:.6g} {unit}" + self._wells(cell)
+
+    def _wells(self, cell: dict) -> str:
+        """Core's connections in the cell (#226 D3), after the value."""
+        conns = ssd.connections_at(self.slice_data, cell['ijk'])
+        return ''.join(f'   {ssd.connection_text(c)}' for c in conns)
 
 
 class NativeSimStateView(QWidget):
@@ -125,6 +133,12 @@ class NativeSimStateView(QWidget):
                          ('Index', self.index_spin)):
             bar.addWidget(QLabel(label))
             bar.addWidget(w)
+        self.wells_check = QCheckBox('Wells')
+        self.wells_check.setChecked(True)
+        self.wells_check.setToolTip("The step's well connections in this slice, as Core reads them from the restart "
+                                    'file: open filled, shut hollow')
+        self.wells_check.toggled.connect(self._redraw)
+        bar.addWidget(self.wells_check)
         bar.addStretch(1)
         root.addLayout(bar)
         self.status_label = QLabel('No stored simulation run loaded.')
@@ -140,7 +154,7 @@ class NativeSimStateView(QWidget):
         self.form = QFormLayout(panel)
         self.fields: dict[str, QLabel] = {}
         for name in ('Run', 'Step', 'Keyword', 'Unit', 'Slice', 'Min', 'Max', 'Cells with a value', 'Inactive cells',
-                     'Values not finite', 'Grid', 'Geo model', 'UNRST', 'EGRID'):
+                     'Values not finite', 'Wells in slice', 'Grid', 'Geo model', 'UNRST', 'EGRID'):
             lab = QLabel('—')
             lab.setWordWrap(True)
             lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -322,12 +336,13 @@ class NativeSimStateView(QWidget):
     def _set_slice(self, data: dict) -> None:
         self.slice = data
         self.canvas.slice_data = data
-        self.canvas.set_figure(ssd.figure(data))
+        self.canvas.set_figure(self._picture())
         if not data['stats']['count']:
             self.canvas.clear(f"No {data['keyword']} value in this slice: every cell is inactive or not finite.")
         st, f = data['stats'], self.fields
         f['Step'].setText(ssd.step_text(data['step']))
         f['Keyword'].setText(data['keyword'])
+        f['Wells in slice'].setText(ssd.wells_text(data))
         f['Unit'].setText(ssd.unit_text(data))
         f['Slice'].setText(f"{ssd.AXIS_LABELS[data['slice']['axis']]} {data['slice']['index']} · "
                            f"{data['slice']['rows']} x {data['slice']['columns']} "
@@ -353,9 +368,10 @@ class NativeSimStateView(QWidget):
 
     # ---- a pinned cell and its link to the geo model (#222)
     def unpin(self) -> None:
-        if self.pinned is not None and self.slice is not None:
-            self._draw(ssd.figure(self.slice))
+        was = self.pinned
         self.pinned = None
+        if was is not None and self.slice is not None:
+            self._draw(self._picture())
         self.offered = False
         self.pin_label.setText('Click a cell to pin it.' if self.slice else '')
         self.open_geo_btn.setVisible(False)
@@ -372,16 +388,27 @@ class NativeSimStateView(QWidget):
     def pin(self, cell: dict) -> None:
         """Pin the cell, mark it, and offer the geo model where Core's comparison allows it (#222 D2, D3)."""
         self.pinned = {**cell, 'step': self.slice['step']}
-        fig = ssd.figure(self.slice)
-        c, r = cell['xy']
-        fig['data'].append({'type': 'scatter', 'mode': 'markers', 'x': [c], 'y': [r], 'showlegend': False,
-                            'marker': {'symbol': 'diamond', 'size': 12, 'color': PIN_COLOUR},
-                            'hoverinfo': 'skip', 'meta': {'role': 'skip'}})
-        self._draw(fig)
+        self._draw(self._picture())
         self.pin_label.setText(self.canvas.cell_text(cell))
         self.offered, notice = ssd.cell_link(self.listing or {}, cell['ijk'])
         self.open_geo_btn.setVisible(self.offered)
         self.link_notice.setText(notice)
+
+    def _picture(self) -> dict:
+        """The slice, with Core's well connections where the checkbox shows them, and the pin on top."""
+        fig = ssd.figure(self.slice)
+        if self.wells_check.isChecked():
+            fig['data'] += ssd.overlay_traces(self.slice)
+        if self.pinned is not None:
+            c, r = self.pinned['xy']
+            fig['data'].append({'type': 'scatter', 'mode': 'markers', 'x': [c], 'y': [r], 'showlegend': False,
+                                'marker': {'symbol': 'diamond', 'size': 12, 'color': PIN_COLOUR},
+                                'hoverinfo': 'skip', 'meta': {'role': 'skip'}})
+        return fig
+
+    def _redraw(self, *_) -> None:
+        if self.slice is not None and self.slice['stats']['count']:
+            self._draw(self._picture())
 
     def _draw(self, fig: dict) -> None:
         """The same slice redrawn (a pin marked or taken off), with the zoom and pan kept."""

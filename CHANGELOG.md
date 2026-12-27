@@ -4,6 +4,8 @@
 
 - Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `c1684e2` (adding `results state` from `agugun/arsnt#546`/`#553`) and verify `results state` declaration and older-Core `NotDeclared` degradation in `tests/test_cross_repo_contract.py` and `docs/COMPATIBILITY.md` (#224)
 
+- Simulation run: the "Restart state" tab draws the step's well connections in the slice as Core reads them from the restart file (agugun/arsnt#558): open filled, shut hollow, each well named once, with a "Wells" checkbox; hover and the pinned cell say each connection's well, open or shut and ICON status, and a "Wells in slice" row counts them per well or gives Core's reason. The native canvas draws a hollow "circle-open" marker (#226)
+
 - Simulation run: in the "Restart state" tab a click pins a cell, and "Open in geo model" opens the deck's geo version in the workbench at the cell's layer with the cell pinned, offered only where Core's comparison of the run's grid with the geo version (agugun/arsnt#550) allows it: same dimensions and ACTNUM compared. A cell Core lists as active on one side only is offered with Core's words as a notice; the comparison is shown in a "Geo model" row, geometry not compared (#222)
 
 - Inspect Core read-only review readiness on exact pending engineering model revisions from Study Overview, separately showing legacy guards and engineering acceptance state, without adding an approval gate (#215)

@@ -154,7 +154,7 @@ def test_the_view_follows_the_listing_and_draws_the_first_slice(qtbot, core):
     assert core.asked == [[], ['--step', '0', '--kw', 'PRESSURE', '--layer', '1']]
     assert v.fields['Unit'].text() == 'barsa (Eclipse METRIC)'
     assert v.fields['Inactive cells'].text() == '1' and v.fields['Cells with a value'].text() == '5'
-    assert v.fields['UNRST'].text().startswith('<workspace>/main/run1/CASE.UNRST\n7,380 bytes')
+    assert v.fields['UNRST'].text().startswith('<workspace>/main/run1/CASE.UNRST\n10,980 bytes')
     v.step_combo.setCurrentIndex(1)
     _idle(qtbot, v)
     assert [v.kw_combo.itemText(i) for i in range(v.kw_combo.count())] == ['PRESSURE', 'SWAT']
@@ -246,8 +246,9 @@ def test_live_core_answers_as_recorded(tmp_path):
     pytest.importorskip('arsnt')
     from arsnt import contract
     from arsnt.sim import state
-    if 'results state' not in contract.COMMANDS or not hasattr(state, 'compare_grids'):
-        pytest.skip('this Core is older than agugun/arsnt#550 (the recording carries its grid comparison, #222)')
+    if 'results state' not in contract.COMMANDS or not hasattr(state, 'well_connections'):
+        pytest.skip('this Core is older than agugun/arsnt#558 (the recording carries its grid comparison, #222, and '
+                    'its well connections, #226)')
     import importlib.util
     spec = importlib.util.spec_from_file_location('rec', Path(__file__).parent.parent / 'tools' /
                                                   'record_sim_state_fixture.py')
@@ -276,3 +277,6 @@ def test_live_core_answers_as_recorded(tmp_path):
         want = REC['geo_runs'][name]
         assert same(got['listing']['stdout']) == same(want['listing']['stdout'])
         assert ssd.parse_listing(got['listing']['stdout'], 0, got['run_id'])['geo_link']['geo'] is not None
+    for name, got in live['slices'].items():                              # #226: Core's reason for unread wells
+        want = REC['slices'][name]
+        assert same(got['slice']['stdout']) == same(want['slice']['stdout'])
