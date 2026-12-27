@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add live Core–Studio paired read-only integration test (`tests/test_m5_live_core_pair.py`, `@pytest.mark.real_core`) verifying real `contract`, `well qc-data`, `results qc-data`, and `deck qc-data` end-to-end with unchanged SQLite SHA-256, and record the v1.3.0 pre-release development pair and remaining release gates in `docs/COMPATIBILITY.md` (#232)
+
 - Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `c1684e2` (adding `results state` from `agugun/arsnt#546`/`#553`) and verify `results state` declaration and older-Core `NotDeclared` degradation in `tests/test_cross_repo_contract.py` and `docs/COMPATIBILITY.md` (#224)
 
 - Simulation run: the "Restart state" tab draws the step's well connections in the slice as Core reads them from the restart file (agugun/arsnt#558): open filled, shut hollow, each well named once, with a "Wells" checkbox; hover and the pinned cell say each connection's well, open or shut and ICON status, and a "Wells in slice" row counts them per well or gives Core's reason. The native canvas draws a hollow "circle-open" marker (#226)
