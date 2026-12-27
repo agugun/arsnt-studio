@@ -203,6 +203,19 @@
         "1": "refused or failed, the reason on stderr"
       }
     },
+    "results state": {
+      "args": "<run_id> --json [--step N --kw NAME (--layer K | --row J | --column I)]",
+      "json": [
+        "run",
+        "files",
+        "grid",
+        "unit_system"
+      ],
+      "exit": {
+        "0": "the listing, or the slice asked for",
+        "1": "refused or failed (no restart file, grid mismatch, step or keyword not written, slice outside the grid), the reason on stderr"
+      }
+    },
     "deck qc-data": {
       "args": "<deck_id> --json",
       "json": [
