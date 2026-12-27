@@ -261,3 +261,33 @@ def export_numerical_csv(dataset: dict) -> str:
         writer.writerow([f'warning_{i}', str(warn)])
     return buf.getvalue()
 
+
+def export_summary_checks_csv(dataset: dict) -> str:
+    """Export Core's additive summary_checks section as deterministic CSV."""
+    import csv
+    import io
+
+    sc = dataset.get('summary_checks')
+    if not isinstance(sc, dict):
+        raise ValueError('Summary consistency checks are not provided by this Core version.')
+    status = str(sc.get('status') or 'not_available')
+    if status != 'available':
+        reason = sc.get('reason') or 'unavailable'
+        raise ValueError(f'Summary consistency checks are not available ({status}: {reason}).')
+    checks = [c for c in (sc.get('checks') or []) if isinstance(c, dict)]
+    if not checks:
+        raise ValueError('No summary consistency checks available for CSV export.')
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator='\n')
+    writer.writerow(['vector', 'check', 'status', 'detail'])
+    for c in checks:
+        writer.writerow([
+            str(c.get('vector') or ''),
+            str(c.get('check') or ''),
+            str(c.get('status') or ''),
+            str(c.get('detail') or ''),
+        ])
+    return buf.getvalue()
+
+

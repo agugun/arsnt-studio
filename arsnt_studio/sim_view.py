@@ -115,6 +115,12 @@ class NativeSimQCView(QWidget):
         self.export_numerical_btn.clicked.connect(self._export_numerical_dialog)
         self.export_numerical_btn.setEnabled(False)
         ctrl.addWidget(self.export_numerical_btn)
+
+        self.export_checks_btn = QPushButton('Export Checks CSV…')
+        self.export_checks_btn.setToolTip('Export Core simulation summary consistency checks as CSV')
+        self.export_checks_btn.clicked.connect(self._export_checks_dialog)
+        self.export_checks_btn.setEnabled(False)
+        ctrl.addWidget(self.export_checks_btn)
         root.addLayout(ctrl)
 
         self.overlay_label = QLabel('')
@@ -133,17 +139,19 @@ class NativeSimQCView(QWidget):
         self.plot_tabs.addTab(self.field_canvas, 'Field Overview')
         splitter.addWidget(self.plot_tabs)
 
-        # Lower: Summary vectors, Log diagnostics, Numerical convergence, Output artifacts
+        # Lower: Summary vectors, Summary checks, Log diagnostics, Numerical convergence, Output artifacts
         self.table_tabs = QTabWidget()
         self.vectors_table = _make_tree([
             'Vector', 'Scope', 'Quantity', 'Entity', 'Points',
             't_min (d)', 't_max (d)', 'Min', 'Max', 'Last',
         ])
+        self.checks_table = _make_tree(['Vector', 'Check', 'Status', 'Detail'])
         self.log_table = _make_tree(['Field', 'Value'])
         self.numerical_table = _make_tree(['Metric', 'Value'])
         self.artifacts_table = _make_tree(['File', 'Type', 'Size (bytes)'])
 
         self.table_tabs.addTab(self.vectors_table, 'Summary Vectors')
+        self.table_tabs.addTab(self.checks_table, 'Summary Checks')
         self.table_tabs.addTab(self.log_table, 'Log Diagnostics')
         self.table_tabs.addTab(self.numerical_table, 'Numerical Convergence')
         self.table_tabs.addTab(self.artifacts_table, 'Output Artifacts')
@@ -209,7 +217,7 @@ class NativeSimQCView(QWidget):
         self.vector_combo.blockSignals(False)
         for canvas in self._all_canvases:
             canvas.clear(message)
-        for tbl in (self.vectors_table, self.log_table, self.numerical_table, self.artifacts_table):
+        for tbl in (self.vectors_table, self.checks_table, self.log_table, self.numerical_table, self.artifacts_table):
             tbl.clear()
         self._update_overlay_controls()
 
@@ -248,8 +256,16 @@ class NativeSimQCView(QWidget):
 
         gaps = ', '.join(str(g) for g in dataset.get('scope_gaps') or []) or 'none'
         qc_note = 'QC not evaluated (execution != engineering approval)' if not evq.get('qc_evaluated') else 'QC evaluated'
+        sc = dataset.get('summary_checks')
+        sc_fail = (
+            'SUMMARY CONSISTENCY CHECK FAILURES · '
+            if isinstance(sc, dict)
+            and sc.get('status') == 'available'
+            and int((sc.get('counts') or {}).get('fail', 0) or 0) > 0
+            else ''
+        )
         self.notice_label.setText(
-            f"Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
+            f"{sc_fail}Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
             f"{qc_note} · scope gaps: {gaps}"
         )
 
@@ -272,6 +288,28 @@ class NativeSimQCView(QWidget):
                 _fmt(v.get('time_min_days')), _fmt(v.get('time_max_days')),
                 _fmt(v.get('value_min')), _fmt(v.get('value_max')), _fmt(v.get('value_last')),
             ])
+
+        self.checks_table.clear()
+        sc = dataset.get('summary_checks')
+        if not isinstance(sc, dict):
+            QTreeWidgetItem(self.checks_table, [
+                '—', 'Summary checks', 'not provided', 'not provided by this Core version',
+            ])
+        else:
+            sc_status = str(sc.get('status') or 'not_available')
+            sc_rows = [c for c in (sc.get('checks') or []) if isinstance(c, dict)]
+            if sc_status != 'available' or not sc_rows:
+                QTreeWidgetItem(self.checks_table, [
+                    '—', 'Summary checks', sc_status, str(sc.get('reason') or 'not available'),
+                ])
+            else:
+                for chk in sc_rows:
+                    QTreeWidgetItem(self.checks_table, [
+                        _fmt(chk.get('vector')),
+                        _fmt(chk.get('check')),
+                        _fmt(chk.get('status')),
+                        _fmt(chk.get('detail')),
+                    ])
 
         self.log_table.clear()
         log_diag = dataset['log_diagnostics']
@@ -428,16 +466,46 @@ class NativeSimQCView(QWidget):
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, 'Could not export numerical CSV', str(exc))
 
+    def export_summary_checks_csv(self, path: str | Path) -> Path:
+        """Write Core simulation summary consistency checks to CSV at ``path``."""
+        if self._dataset is None:
+            raise ValueError('No simulation dataset loaded for summary checks CSV export.')
+        csv_text = sd.export_summary_checks_csv(self._dataset)
+        dest = Path(path)
+        dest.write_text(csv_text, encoding='utf-8')
+        return dest
+
+    def _export_checks_dialog(self) -> None:
+        if self._dataset is None:
+            return
+        run_id = (self._dataset.get('run') or {}).get('id', 'run')
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Export summary consistency checks as CSV', f'run_{run_id}_summary_checks.csv', 'CSV files (*.csv)',
+        )
+        if not path:
+            return
+        try:
+            self.export_summary_checks_csv(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Could not export summary checks CSV', str(exc))
+
     def _update_overlay_controls(self) -> None:
         has_ds = self._dataset is not None
         has_vec = bool(self.vector_combo.currentText().strip())
         has_active = bool(self.active_vectors())
         num_diag = self._dataset.get('numerical_diagnostics') if has_ds else None
         has_num = isinstance(num_diag, dict) and str(num_diag.get('status') or 'not_available') != 'not_available'
+        sc = self._dataset.get('summary_checks') if has_ds else None
+        has_checks = (
+            isinstance(sc, dict)
+            and sc.get('status') == 'available'
+            and any(isinstance(c, dict) for c in (sc.get('checks') or []))
+        )
         self.overlay_btn.setEnabled(has_ds and has_vec and len(self._overlay_vectors) < 6)
         self.clear_overlays_btn.setEnabled(bool(self._overlay_vectors))
         self.export_csv_btn.setEnabled(has_ds and has_active)
         self.export_numerical_btn.setEnabled(has_num)
+        self.export_checks_btn.setEnabled(has_checks)
         if self._overlay_vectors:
             self.overlay_label.setText('Overlays: ' + ', '.join(self._overlay_vectors))
         else:

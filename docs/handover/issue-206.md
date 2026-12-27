@@ -38,3 +38,12 @@ Independent review and required CI before maintainer merge. Then measure a full 
 SPE1 baseline and iterate on multi-model navigation and consolidated reviews under #110/#446,
 without silently accepting components. Protected guides untouched; the Studio user guide should
 document the shortcut upon maintainer authorization.
+
+## Conflict resolution — 2026-12-27
+
+Merged Studio main `8c5c055a6a4ea7a622ae11dbeb95e5b77c2693b6` (PR #204) into
+the PR head `6979d1b74e1a8419e43b111723e29f14bacf9199`. Only CHANGELOG.md
+conflicted; preserved both #206 and #203 entries. No feature code changed in the resolution.
+`QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_overview.py -k direct_review`:
+7 passed, 20 deselected, 1 dependency deprecation warning (11.01 s).
+`git diff --cached --check origin/main` passed. Full CI and independent review pending.
