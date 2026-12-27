@@ -306,3 +306,33 @@ def export_fip_closure_csv(dataset: dict) -> str:
         ])
     return buf.getvalue()
 
+
+def export_deck_checks_csv(dataset: dict) -> str:
+    """Export Core's additive deck_checks section as deterministic CSV."""
+    import csv
+    import io
+
+    dc = dataset.get('deck_checks')
+    if not isinstance(dc, dict):
+        raise ValueError('Deck consistency checks are not provided by this Core version.')
+    status = str(dc.get('status') or 'not_available')
+    if status != 'available':
+        reason = dc.get('reason') or 'unavailable'
+        raise ValueError(f'Deck consistency checks are not available ({status}: {reason}).')
+    checks = [c for c in (dc.get('checks') or []) if isinstance(c, dict)]
+    if not checks:
+        raise ValueError('No deck consistency checks available for CSV export.')
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator='\n')
+    writer.writerow(['area', 'check', 'status', 'detail'])
+    for c in checks:
+        writer.writerow([
+            str(c.get('area') or ''),
+            str(c.get('check') or ''),
+            str(c.get('status') or ''),
+            str(c.get('detail') or ''),
+        ])
+    return buf.getvalue()
+
+

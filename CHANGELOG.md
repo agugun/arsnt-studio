@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Display Core's additive deck/initialization consistency checks (`Deck Checks` tab and failure banner in `NativeInitQCView`) and add deterministic CSV export (`export_deck_checks_csv`, `Export Checks CSV…` in `init_data.py`/`init_view.py`), degrading gracefully when omitted by older Core versions (#209)
+
 - Display Core's additive simulation summary consistency checks (`Summary Checks` tab and failure banner in `NativeSimQCView`) and add deterministic CSV export (`export_summary_checks_csv`, `Export Checks CSV…` in `sim_data.py`/`sim_view.py`), degrading gracefully when omitted by older Core versions (#203)
 
 - Extend the cross-repo v1 QC contract compatibility test matrix (`tests/test_cross_repo_contract.py`) and `docs/COMPATIBILITY.md` to cover Core's three additive v1 diagnostic sections (`well_checks`, `numerical_diagnostics`, and `fip_reconciliation`) across both newer and older Core payloads (#200)

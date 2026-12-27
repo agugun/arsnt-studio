@@ -551,5 +551,71 @@ def test_export_fip_closure_csv_and_view_button(qtbot, tmp_path):
     assert not view.export_fip_closure_btn.isEnabled()
 
 
+# --- M3.9: Deck consistency checks tab, banner, and CSV export (#209) ---
+
+def test_native_init_qc_view_deck_checks_tab_banner_and_csv_export(qtbot, tmp_path):
+    view = NativeInitQCView()
+    qtbot.addWidget(view)
+    assert not view.export_deck_checks_btn.isEnabled()
+
+    # Older Core omits deck_checks -> graceful message, no banner, button disabled
+    ds_old = _accepted_dataset(5)
+    ds_old.pop('deck_checks', None)
+    view.set_dataset(ds_old)
+    assert 'DECK CONSISTENCY CHECK FAILURES' not in view.notice_label.text()
+    assert not view.export_deck_checks_btn.isEnabled()
+    assert _init_tree_rows(view.deck_checks_table) == [
+        ['—', 'Deck checks', 'not provided', 'not provided by this Core version'],
+    ]
+    with pytest.raises(ValueError, match='not provided'):
+        idata.export_deck_checks_csv(ds_old)
+
+    # not_available -> graceful message, button disabled
+    ds_unavail = _accepted_dataset(5)
+    ds_unavail['deck_checks'] = {
+        'status': 'not_available',
+        'reason': 'unavailable',
+        'counts': {'pass': 0, 'warn': 0, 'fail': 0},
+        'checks': [],
+    }
+    view.set_dataset(ds_unavail)
+    assert not view.export_deck_checks_btn.isEnabled()
+    assert _init_tree_rows(view.deck_checks_table) == [
+        ['—', 'Deck checks', 'not_available', 'unavailable'],
+    ]
+    with pytest.raises(ValueError, match='not available'):
+        idata.export_deck_checks_csv(ds_unavail)
+
+    # available with failure -> prominent banner, table populated, CSV exported
+    ds_fail = _accepted_dataset(5)
+    ds_fail['deck_checks'] = {
+        'status': 'available',
+        'reason': None,
+        'counts': {'pass': 1, 'warn': 0, 'fail': 1},
+        'checks': [
+            {'area': 'components', 'check': 'components_approved', 'status': 'pass', 'detail': 'all 4 approved'},
+            {'area': 'fip', 'check': 'fip_non_negative', 'status': 'fail', 'detail': 'negative value(s): Field FOIP=-10'},
+        ],
+    }
+    view.set_dataset(ds_fail)
+    assert 'DECK CONSISTENCY CHECK FAILURES · ' in view.notice_label.text()
+    assert view.export_deck_checks_btn.isEnabled()
+    assert _init_tree_rows(view.deck_checks_table) == [
+        ['components', 'components_approved', 'pass', 'all 4 approved'],
+        ['fip', 'fip_non_negative', 'fail', 'negative value(s): Field FOIP=-10'],
+    ]
+
+    out = view.export_deck_checks_csv(tmp_path / 'deck_checks.csv')
+    lines = out.read_text(encoding='utf-8').splitlines()
+    assert lines[0] == 'area,check,status,detail'
+    assert lines[1] == 'components,components_approved,pass,all 4 approved'
+    assert lines[2] == 'fip,fip_non_negative,fail,negative value(s): Field FOIP=-10'
+
+    view.clear('Cleared')
+    assert view.deck_checks_table.topLevelItemCount() == 0
+    assert not view.export_deck_checks_btn.isEnabled()
+
+
+
 
 
