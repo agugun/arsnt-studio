@@ -305,3 +305,24 @@ workspaces were checked with all five native data adapters and the read-only
 board; the prior schema-26 pair also reads fluid and rock. The synthetic
 fixtures do not prove engineering acceptance or field-model accuracy.
 See [#188 handover](handover/issue-188.md).
+
+## Additive v1 diagnostic sections (#192, #195, #198, #200)
+
+Three optional additive diagnostic sections were added to existing v1 QC
+dataset payloads in Core without bumping contract revision 1, database schema
+27, or any dataset schema version:
+
+| Command | Additive v1 field | First Core merge | Studio view & CSV export |
+| --- | --- | --- | --- |
+| `results qc-data <run_id> --json` | `numerical_diagnostics` | `agugun/arsnt#530` (`7e899f9`) | `NativeSimQCView` **Numerical Convergence** tab & `Export Numerical CSV…` (#192, #195) |
+| `deck qc-data <deck_id> --json` | `fip_reconciliation` | `agugun/arsnt#532` (`800bec7`) | `NativeInitQCView` **FIP Closure** tab, mismatch notice banner & `Export FIP Closure CSV…` (#192, #195) |
+| `well qc-data <version_id> --json` | `well_checks` | `agugun/arsnt#536` (`b68d174`) | `NativeWellQCView` **Consistency Checks** tab, failure notice banner & `Export Checks CSV…` (#198) |
+
+All three fields are optional for backward compatibility: older Cores that omit
+any of these keys continue to pass reader validation, display `not provided by
+this Core version` in the corresponding tab, and keep the corresponding CSV
+export button disabled. Both presence and omission are verified across the
+contract matrix and native Qt views in `tests/test_cross_repo_contract.py`.
+None of these diagnostics modify the database or replace human engineering
+acceptance. See [#200 handover](handover/issue-200.md).
+
