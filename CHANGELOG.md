@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open the exact pending model revision directly in the existing QA/QC workbench from Study Overview when only one model awaits review, rechecking the board before navigation and leaving all Core approval controls unchanged (#206)
+
 - Display Core's additive simulation summary consistency checks (`Summary Checks` tab and failure banner in `NativeSimQCView`) and add deterministic CSV export (`export_summary_checks_csv`, `Export Checks CSV…` in `sim_data.py`/`sim_view.py`), degrading gracefully when omitted by older Core versions (#203)
 
 - Workbench: an imported grid's layer map can be shown in map coordinates (agugun/arsnt#540) where Core offers it: an "Axes" choice on layer maps, Core's flat cell mesh drawn at equal x and y scale with its colour bar, left-out cells in grey, a click inside a cell reaching Core's locate, faults as in #202, and a basis line saying it's each cell's top face; other 3D figures are refused, not projected (#208)
