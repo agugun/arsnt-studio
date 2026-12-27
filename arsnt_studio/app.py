@@ -1463,6 +1463,7 @@ class Studio(QMainWindow):
         self.open_file.setEnabled(can_folder)
         self.refresh_action.setEnabled(self.reader is not None)
         self.workbench_page.set_active(active and self.process is None)
+        self.overview_review_btn.setEnabled(active and self.process is None and self.overview_review is not None)
         self.update_workflow_actions()
         self.update_resinsight_actions()
         self.update_artifact_action()
@@ -1973,6 +1974,12 @@ class Studio(QMainWindow):
         self.overview_definition.setObjectName('sectionHint')
         self.overview_definition.setWordWrap(True)
         lay.addWidget(self.overview_definition)
+        self.overview_review = None
+        self.overview_review_btn = QPushButton()
+        self.overview_review_btn.setToolTip('Open the existing QA/QC workbench for this exact revision. No approval is recorded.')
+        self.overview_review_btn.clicked.connect(self.open_overview_review)
+        self.overview_review_btn.hide()
+        lay.addWidget(self.overview_review_btn)
         self.overview_list = QListWidget()
         self.overview_list.setMaximumHeight(170)
         self.overview_list.setToolTip('Click an item to go to it.')
@@ -2108,6 +2115,9 @@ class Studio(QMainWindow):
     def show_overview(self):
         """Fill the overview from the board just read, or with guidance when there is no board."""
         self.overview_list.setEnabled(True)
+        self.overview_review = None
+        self.overview_review_btn.hide()
+        self.overview_review_btn.setEnabled(False)
         if self.connection is not None and self.current is None and self.remaster is not None:
             r = self.remaster
             self.overview_study = f"remaster:{r['id']}"
@@ -2151,6 +2161,11 @@ class Studio(QMainWindow):
         self.overview_bar.setValue(progress.done)
         self.overview_definition.setText(progress.definition)
         self.overview_fresh.setText(f'Refreshed {self.last_refresh_at}')
+        self.overview_review = ov.direct_model_review(snap)
+        if self.overview_review is not None:
+            self.overview_review_btn.setText(self.overview_review.text.replace('&', '&&'))
+            self.overview_review_btn.setVisible(True)
+            self.overview_review_btn.setEnabled(self.board_fresh and self.process is None)
         lines = ov.attention(snap)
         self._show_overview_lines((lines or [ov.Line('Nothing needs your attention now.')]) + ov.next_steps(snap))
 
@@ -2161,6 +2176,35 @@ class Studio(QMainWindow):
         self.overview_definition.setText(f'STALE: {reason}.{last} What is shown is the last recorded board; links '
                                          f'and actions are off until a refresh succeeds.')
         self.overview_list.setEnabled(False)
+        self.overview_review_btn.setEnabled(False)
+
+    def open_overview_review(self):
+        """Navigate to a still-pending exact revision, using the existing review session."""
+        action, study_id = self.overview_review, self.overview_study
+        connection = self.connection
+        if (action is None or not self.board_fresh or self.process is not None
+                or connection is None or self.selector.currentData() != study_id):
+            return
+
+        def still_pending():
+            return (self.board_fresh and self.connection is connection and self.process is None
+                    and self.current is not None and self.current['study']['id'] == study_id
+                    and self.overview_review == action)
+
+        self.refresh()
+        if not still_pending():
+            self._overview_target_gone('Pending model review changed; select the current revision')
+            return
+        self._set_review_origin()
+        self.tabs.setCurrentWidget(self.workbench_page)  # entering this page refreshes again
+        if not still_pending():
+            self._overview_target_gone('Pending model review changed; select the current revision')
+            return
+        _, _, kind, version_id = action.target
+        if not self.workbench_page.select_model_version(kind, version_id):
+            self._overview_target_gone('Model revision is no longer in the study')
+            return
+        self.launch_embedded_workbench(kind, version_id, action.text.removeprefix('Review '))
 
     def open_overview_target(self, item):
         self.open_target(item.data(Qt.UserRole), self.overview_study)

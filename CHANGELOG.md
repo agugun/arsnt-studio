@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open the exact pending model revision directly in the existing QA/QC workbench from Study Overview when only one model awaits review, rechecking the board before navigation and leaving all Core approval controls unchanged (#206)
+
 - Extend the cross-repo v1 QC contract compatibility test matrix (`tests/test_cross_repo_contract.py`) and `docs/COMPATIBILITY.md` to cover Core's three additive v1 diagnostic sections (`well_checks`, `numerical_diagnostics`, and `fip_reconciliation`) across both newer and older Core payloads (#200)
 
 - Workbench: an imported grid's section by depth (agugun/arsnt#535) is drawn with its uneven columns where they are, a click on it reaches the cell rather than a layer line, a click on a fault shows Core's fault text and pins nothing, the basis line says what Core drew it by, and a line under each layer map and section lists the faults Core drew (#202)
