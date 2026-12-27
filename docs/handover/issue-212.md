@@ -59,3 +59,12 @@ review shortcut. Existing small-window tests were not weakened.
 `QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_review_decision.py tests/test_overview.py -k 'small_window or keeps_the_context or dashboard or direct_review'`:
 13 passed, 84 deselected, 1 dependency deprecation warning (98.29 s).
 Full CI rerun pending.
+
+## Conflict resolution after #210 / #211
+
+Merged main `8e5bab14275ce91c2ac006c33e646d2e52ce5b5b` into PR head
+`f7ceedeccd94b35c52c009183a001db785964a3e`. The only conflict was
+CHANGELOG.md; retained #212, #209 and #208. No feature code altered.
+`QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_review_decision.py tests/test_overview.py -k 'small_window or keeps_the_context or dashboard or direct_review'`:
+13 passed, 84 deselected, 1 dependency deprecation warning (112.68 s).
+`git diff --cached --check origin/main`: clean. Full CI pending.

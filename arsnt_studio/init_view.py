@@ -97,6 +97,12 @@ class NativeInitQCView(QWidget):
         self.export_fip_closure_btn.clicked.connect(self._export_fip_closure_dialog)
         self.export_fip_closure_btn.setEnabled(False)
         ctrl.addWidget(self.export_fip_closure_btn)
+
+        self.export_deck_checks_btn = QPushButton('Export Checks CSV…')
+        self.export_deck_checks_btn.setToolTip('Export Core deck/initialization consistency checks as CSV')
+        self.export_deck_checks_btn.clicked.connect(self._export_deck_checks_dialog)
+        self.export_deck_checks_btn.setEnabled(False)
+        ctrl.addWidget(self.export_deck_checks_btn)
         ctrl.addStretch(1)
         root.addLayout(ctrl)
 
@@ -112,19 +118,21 @@ class NativeInitQCView(QWidget):
         self.plot_tabs.addTab(self.region_canvas, 'Regional Fluids-in-Place')
         splitter.addWidget(self.plot_tabs)
 
-        # Lower: Components, FIP table, FIP Closure, Init Checks, Acceptance Gate
+        # Lower: Components, FIP table, FIP Closure, Deck Checks, Init Checks, Acceptance Gate
         self.table_tabs = QTabWidget()
         self.components_table = _make_tree(['Kind', 'Model', 'Version', 'Version ID', 'Status', 'Unit System'])
         self.fip_table = _make_tree(['Scope / Region', 'Quantity', 'Value', 'Unit'])
         self.fip_closure_table = _make_tree([
             'Phase', 'Field Key', 'Field Total', 'Region Sum', 'Abs Delta', 'Rel Delta', 'Unit', 'Closed',
         ])
+        self.deck_checks_table = _make_tree(['Area', 'Check', 'Status', 'Detail'])
         self.checks_table = _make_tree(['Check', 'Status', 'Detail'])
         self.gate_table = _make_tree(['Field', 'Value'])
 
         self.table_tabs.addTab(self.components_table, 'Components')
         self.table_tabs.addTab(self.fip_table, 'Fluids-in-Place')
         self.table_tabs.addTab(self.fip_closure_table, 'FIP Closure')
+        self.table_tabs.addTab(self.deck_checks_table, 'Deck Checks')
         self.table_tabs.addTab(self.checks_table, 'Init Checks')
         self.table_tabs.addTab(self.gate_table, 'Acceptance Gate')
         splitter.addWidget(self.table_tabs)
@@ -190,9 +198,16 @@ class NativeInitQCView(QWidget):
             and fip_rec.get('status') == 'available'
             and any(isinstance(p, dict) for p in (fip_rec.get('phases') or []))
         )
+        dc = self._dataset.get('deck_checks') if has_ds else None
+        has_deck_checks = (
+            isinstance(dc, dict)
+            and dc.get('status') == 'available'
+            and any(isinstance(c, dict) for c in (dc.get('checks') or []))
+        )
         self.export_fip_btn.setEnabled(bool(has_fip))
         self.export_components_btn.setEnabled(bool(has_comps))
         self.export_fip_closure_btn.setEnabled(bool(has_closure))
+        self.export_deck_checks_btn.setEnabled(bool(has_deck_checks))
 
     def export_fip_csv(self, path: str | Path) -> Path:
         """Write stored field & regional Fluids-in-Place to CSV at ``path``."""
@@ -216,6 +231,14 @@ class NativeInitQCView(QWidget):
             raise ValueError('No initialization dataset loaded for FIP closure CSV export.')
         dest = Path(path)
         dest.write_text(idata.export_fip_closure_csv(self._dataset), encoding='utf-8')
+        return dest
+
+    def export_deck_checks_csv(self, path: str | Path) -> Path:
+        """Write Core deck/initialization consistency checks to CSV at ``path``."""
+        if self._dataset is None:
+            raise ValueError('No initialization dataset loaded for deck checks CSV export.')
+        dest = Path(path)
+        dest.write_text(idata.export_deck_checks_csv(self._dataset), encoding='utf-8')
         return dest
 
     def _export_fip_dialog(self) -> None:
@@ -260,6 +283,20 @@ class NativeInitQCView(QWidget):
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, 'Could not export FIP closure CSV', str(exc))
 
+    def _export_deck_checks_dialog(self) -> None:
+        if self._dataset is None:
+            return
+        deck_id = (self._dataset.get('deck') or {}).get('id', 'deck')
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Export deck consistency checks as CSV', f'deck_{deck_id}_checks.csv', 'CSV files (*.csv)',
+        )
+        if not path:
+            return
+        try:
+            self.export_deck_checks_csv(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Could not export deck checks CSV', str(exc))
+
     def clear(self, message: str = 'No initialization / FIP QA/QC dataset loaded.') -> None:
         self._dataset = None
         self.header_label.setText(message)
@@ -268,7 +305,8 @@ class NativeInitQCView(QWidget):
         for canvas in self._all_canvases:
             canvas.clear(message)
         for tbl in (
-            self.components_table, self.fip_table, self.fip_closure_table, self.checks_table, self.gate_table,
+            self.components_table, self.fip_table, self.fip_closure_table,
+            self.deck_checks_table, self.checks_table, self.gate_table,
         ):
             tbl.clear()
         self._update_export_controls()
@@ -317,8 +355,16 @@ class NativeInitQCView(QWidget):
             and fip_rec.get('all_closed') is False
             else ''
         )
+        dc = dataset.get('deck_checks')
+        dc_warn = (
+            'DECK CONSISTENCY CHECK FAILURES · '
+            if isinstance(dc, dict)
+            and dc.get('status') == 'available'
+            and int((dc.get('counts') or {}).get('fail', 0) or 0) > 0
+            else ''
+        )
         self.notice_label.setText(
-            f"{stale_warn}{fip_warn}Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
+            f"{stale_warn}{fip_warn}{dc_warn}Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
             f"scope gaps: {gaps} · human acceptance required."
         )
 
@@ -393,6 +439,28 @@ class NativeInitQCView(QWidget):
                         _fmt(ph.get('rel_delta')),
                         _fmt(ph.get('unit')),
                         closed_txt,
+                    ])
+
+        self.deck_checks_table.clear()
+        dc = dataset.get('deck_checks')
+        if not isinstance(dc, dict):
+            QTreeWidgetItem(self.deck_checks_table, [
+                '—', 'Deck checks', 'not provided', 'not provided by this Core version',
+            ])
+        else:
+            dc_status = str(dc.get('status') or 'not_available')
+            dc_rows = [c for c in (dc.get('checks') or []) if isinstance(c, dict)]
+            if dc_status != 'available' or not dc_rows:
+                QTreeWidgetItem(self.deck_checks_table, [
+                    '—', 'Deck checks', dc_status, str(dc.get('reason') or 'not available'),
+                ])
+            else:
+                for chk in dc_rows:
+                    QTreeWidgetItem(self.deck_checks_table, [
+                        _fmt(chk.get('area')),
+                        _fmt(chk.get('check')),
+                        _fmt(chk.get('status')),
+                        _fmt(chk.get('detail')),
                     ])
 
         self.checks_table.clear()

@@ -1326,6 +1326,17 @@ class NativeQCWorkbench(QWidget):
                 spin.valueChanged.connect(self._on_control_changed)
                 self.dynamic_controls.addWidget(spin)
                 self._arg_widgets['layer'] = spin
+            axes = [str(a) for a in self._meta.get('layer_map_axes') or []]
+            if fig == 'layer_map' and 'map' in axes:      # #208 D1: only where Core offers map coordinates
+                self.dynamic_controls.addWidget(QLabel('Axes:'))
+                a_box = QComboBox()
+                for value, label in self.AXES_LABELS.items():
+                    if value in axes:
+                        a_box.addItem(label, value)
+                a_box.setToolTip("Cell indices (i, j), or map x, y: each cell's top face as Core draws it")
+                a_box.currentIndexChanged.connect(self._on_control_changed)
+                self.dynamic_controls.addWidget(a_box)
+                self._arg_widgets['axes'] = a_box
             if fig == 'section':
                 self._add_section_controls(grid, wells)
             if fig == 'profile':                          # #151: down a well's column or a column (I, J)
@@ -1400,6 +1411,8 @@ class NativeQCWorkbench(QWidget):
             spec.pop('base_version_id', None)
         if spec.get('fig') == 'property_stats' and not spec.get('by'):         # #187: "None", the whole version
             spec.pop('by', None)
+        if spec.get('axes') == 'index':                   # #208: Core's default, which it doesn't echo
+            spec.pop('axes')
         if spec['fig'] == 'cells':                        # #162: Core's page, or the page holding a cell
             spec['limit'] = self.cells_limit.value()
             if self._cells_goto:
@@ -2161,6 +2174,10 @@ class NativeQCWorkbench(QWidget):
         vol = meta.get('volumes') if isinstance(meta.get('volumes'), dict) else {}
         if spec.get('fig') == 'volumes' and spec.get('by') and spec['by'] not in (vol.get('by') or []):
             notes.append(f"volumes by {spec.pop('by')} are not available in {where}")
+        if spec.get('fig') == 'layer_map' and spec.get('axes') == 'map' and \
+                'map' not in [str(a) for a in meta.get('layer_map_axes') or []]:     # #208 D1
+            spec.pop('axes')
+            notes.append(f'map coordinates are not available in {where}')
         if spec.get('fig') == 'property_stats' and spec.get('by') and \
                 spec['by'] not in [str(k) for k in meta.get('regions') or []]:
             notes.append(f"statistics by {spec.pop('by')} are not available in {where}")
@@ -2193,6 +2210,7 @@ class NativeQCWorkbench(QWidget):
                 return f'Core answered a different section ({key} {got!r}, asked {want!r}); not drawn.'
         return None
 
+    AXES_LABELS = {'index': 'Cell indices', 'map': 'Map coordinates'}       # #208 D1
     SECTION_BY_DEPTH = 'by depth from the cell geometry'       # Core's served basis (agugun/arsnt#535)
     SECTION_BY_INDEX = 'by layer index (no cell geometry)'
 
@@ -2205,6 +2223,14 @@ class NativeQCWorkbench(QWidget):
         def title(axis):
             t = (layout.get(axis) or {}).get('title')
             return (t.get('text') if isinstance(t, dict) else t) or None
+        if not layout.get('xaxis') and isinstance(layout.get('scene'), dict):    # #208: Core's top-down map
+            layout = {**layout, **{k: layout['scene'].get(k) for k in ('xaxis', 'yaxis')}}
+        if isinstance(stats, dict) and stats.get('axes') == 'map' and self.view_combo.currentText() == 'layer_map':
+            axes = [f'{a}: {t}' for a, t in (('horizontal', title('xaxis')), ('vertical', title('yaxis'))) if t]
+            unit = stats.get('length_unit')
+            self.basis_label.setText(' · '.join(["Map coordinates (each cell's top face)", *axes]))
+            self.basis_label.setToolTip(f"Core: axes map; length unit {unit if unit else 'not recorded by Core'}")
+            return
         served = stats.get('basis') if isinstance(stats, dict) and isinstance(stats.get('basis'), str) else None
         section = self.view_combo.currentText() == 'section'
         axes = [f'{a}: {t}' for a, t in (('horizontal', title('xaxis')), ('vertical', title('yaxis'))) if t]
@@ -3005,6 +3031,8 @@ class NativeQCWorkbench(QWidget):
             return [], [], ''
         nx, ny, nz = (int(v) for v in grid[:3])
         name = spec.get('fig')
+        if name == 'layer_map' and spec.get('axes') == 'map':     # #208 D6: Core's mesh has no position per cell
+            return [], [], 'cells are marked on layer maps on cell indices'
         role = {'layer_map': 'layer', 'section': 'section'}.get(name)
         trace = next((t for t in fig.get('data') or [] if (t.get('meta') or {}).get('role') == role), None) \
             if role else None

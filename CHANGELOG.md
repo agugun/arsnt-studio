@@ -4,9 +4,13 @@
 
 - Show Geological, Fluid, Rock and Well model revisions together in Study Overview with recorded status and QC report presence, plus explicit one-click QA/QC navigation for multiple pending revisions; no baseline or approval policy change (#212)
 
+- Display Core's additive deck/initialization consistency checks (`Deck Checks` tab and failure banner in `NativeInitQCView`) and add deterministic CSV export (`export_deck_checks_csv`, `Export Checks CSV…` in `init_data.py`/`init_view.py`), degrading gracefully when omitted by older Core versions (#209)
+
 - Open the exact pending model revision directly in the existing QA/QC workbench from Study Overview when only one model awaits review, rechecking the board before navigation and leaving all Core approval controls unchanged (#206)
 
 - Display Core's additive simulation summary consistency checks (`Summary Checks` tab and failure banner in `NativeSimQCView`) and add deterministic CSV export (`export_summary_checks_csv`, `Export Checks CSV…` in `sim_data.py`/`sim_view.py`), degrading gracefully when omitted by older Core versions (#203)
+
+- Workbench: an imported grid's layer map can be shown in map coordinates (agugun/arsnt#540) where Core offers it: an "Axes" choice on layer maps, Core's flat cell mesh drawn at equal x and y scale with its colour bar, left-out cells in grey, a click inside a cell reaching Core's locate, faults as in #202, and a basis line saying it's each cell's top face; other 3D figures are refused, not projected (#208)
 
 - Extend the cross-repo v1 QC contract compatibility test matrix (`tests/test_cross_repo_contract.py`) and `docs/COMPATIBILITY.md` to cover Core's three additive v1 diagnostic sections (`well_checks`, `numerical_diagnostics`, and `fip_reconciliation`) across both newer and older Core payloads (#200)
 

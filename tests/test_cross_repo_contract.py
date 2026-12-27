@@ -107,6 +107,7 @@ ADDITIVE_DIAGNOSTICS = [
     ('results qc-data', sim_data, 'numerical_diagnostics'),
     ('results qc-data', sim_data, 'summary_checks'),
     ('deck qc-data', init_data, 'fip_reconciliation'),
+    ('deck qc-data', init_data, 'deck_checks'),
 ]
 
 
