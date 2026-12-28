@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `c9c63db` (adding `fluid review-data` and `fluid review-evidence` from `agugun/arsnt#580` plus updated `results state` metadata), verify `fluid_review_data` contract declaration and older-Core degradation in `tests/test_cross_repo_contract.py` and `tests/test_m5_release_gates.py`, and update the v1.3.0 pre-release pair pins in `docs/COMPATIBILITY.md` (#241)
+
 - Add live Core–Studio paired read-only integration test (`tests/test_m5_live_core_pair.py`, `@pytest.mark.real_core`) verifying real `contract`, `well qc-data`, `results qc-data`, and `deck qc-data` end-to-end with unchanged SQLite SHA-256, and record the v1.3.0 pre-release development pair and remaining release gates in `docs/COMPATIBILITY.md` (#232)
 
 - Add automated offline M5 release-gate verification suite (`tests/test_m5_release_gates.py`) covering schema 25/26/27 negotiation and refusal, Remaster/ResInsight handoff preservation, approval/failed-run/stale-acceptance isolation across native QC views, and packaging/license/import hygiene (#229)
