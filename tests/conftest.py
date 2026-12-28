@@ -5,6 +5,24 @@ from hashlib import sha256
 import pytest
 from arsnt_studio.backend import Connection
 
+
+@pytest.fixture(autouse=True)
+def no_window_outlives_its_test():
+    """Each test's windows are deleted after it, not only closed (qtbot closes them). A closed Studio window is
+    kept alive by its own signal connections, so without this every later test's windows got slower to build:
+    about 2,100 widgets more per Studio window left behind. Defined first, so it is torn down last, after qtbot."""
+    yield
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance()
+    if app is None:
+        return
+    for w in app.topLevelWidgets():
+        w.close()
+        w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 @pytest.fixture(autouse=True)
 def own_home(tmp_path_factory, monkeypatch):
     """A home folder of the test's own: Studio reads the AI clients' user configs there (#59), so the developer's
