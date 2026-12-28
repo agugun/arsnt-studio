@@ -753,6 +753,86 @@ def test_native_sim_qc_view_material_balance_and_timestep_plot(qtbot, tmp_path):
     assert not view.export_mb_btn.isEnabled()
 
 
+# --- M4.14: Operational Controls and History Alignment tabs & CSV exports (#269) ---
+
+def test_native_sim_qc_view_operational_controls_and_history_alignment(qtbot, tmp_path):
+    view = NativeSimQCView()
+    qtbot.addWidget(view)
+
+    # 1. Older Core omitting operational_controls and history_alignment degrades cleanly
+    ds_old = _done_dataset(7)
+    ds_old.pop('operational_controls', None)
+    ds_old.pop('history_alignment', None)
+    view.set_dataset(ds_old)
+    assert not view.export_controls_btn.isEnabled()
+    assert not view.export_history_btn.isEnabled()
+    assert 'not provided by this Core version' in view.controls_table.topLevelItem(0).text(10)
+    assert 'not provided by this Core version' in view.history_table.topLevelItem(0).text(3)
+    with pytest.raises(ValueError, match='not provided'):
+        sd.export_operational_controls_csv(ds_old)
+    with pytest.raises(ValueError, match='not provided'):
+        sd.export_history_alignment_csv(ds_old)
+
+    # 2. Populated operational_controls (including shortfall_info — never a failure banner) + history_alignment
+    ds = _done_dataset(7)
+    ds['series']['WOPRH:P1'] = {'time_days': [30.0, 60.0], 'values': [510.0, 490.0]}
+    ds['series']['WOPR:P1'] = {'time_days': [30.0, 60.0], 'values': [500.0, 480.0]}
+    ds['operational_controls'] = {
+        'status': 'available',
+        'reason': None,
+        'shortfall_tolerance': 0.05,
+        'counts': {'met': 0, 'shortfall_info': 1, 'bhp_limit_reached': 0, 'not_tested': 0},
+        'wells': [{
+            'well_name': 'P1', 'control': 'ORAT', 'target_vector': 'WOPR:P1',
+            'scheduled_target': 600.0, 'achieved_peak': 500.0, 'achieved_last': 480.0,
+            'shortfall_pct': 16.67, 'bhp_limit': 150.0, 'min_bhp': 172.5,
+            'status': 'shortfall_info',
+            'detail': 'target shortfall alone is not an error',
+        }],
+    }
+    ds['history_alignment'] = {
+        'status': 'available',
+        'reason': None,
+        'counts': {'pairs': 1, 'independent_observations': 0, 'imposed_controls': 1},
+        'pairs': [{
+            'observed_vector': 'WOPRH:P1', 'simulated_vector': 'WOPR:P1',
+            'entity': 'P1', 'role': 'imposed_control_or_rate',
+            'n_points': 2, 'observed_points': 2, 'coverage_pct': 100.0,
+            'rmse': 10.0, 'mae': 10.0, 'bias': -10.0,
+        }],
+    }
+
+    view.set_dataset(ds)
+    assert view.export_controls_btn.isEnabled()
+    assert view.export_history_btn.isEnabled()
+    assert 'FAILURES' not in view.notice_label.text()
+    assert view.controls_table.topLevelItemCount() == 1
+    assert view.controls_table.topLevelItem(0).text(9) == 'shortfall_info'
+    assert view.history_table.topLevelItemCount() == 1
+    assert view.history_table.topLevelItem(0).text(0) == 'WOPRH:P1'
+
+    # Double-clicking a history pair overlays observed + simulated on Selected Vector
+    view._on_history_pair_activated(view.history_table.topLevelItem(0), 0)
+    assert view.plot_tabs.currentWidget() is view.vector_canvas
+    trace_names = [t['name'] for t in view.vector_canvas._figure['data']]
+    assert trace_names == ['WOPRH:P1', 'WOPR:P1']
+
+    # Deterministic CSV exports
+    ctrl_csv = view.export_operational_controls_csv(tmp_path / 'controls.csv').read_text(encoding='utf-8').splitlines()
+    assert ctrl_csv[0].startswith('well_name,control,target_vector,')
+    assert 'P1,ORAT,WOPR:P1,600,500,480,' in ctrl_csv[1]
+
+    hist_csv = view.export_history_alignment_csv(tmp_path / 'history.csv').read_text(encoding='utf-8').splitlines()
+    assert hist_csv[0].startswith('observed_vector,simulated_vector,entity,role,')
+    assert 'WOPRH:P1,WOPR:P1,P1,imposed_control_or_rate,2,2,100,10,10,-10' in hist_csv[1]
+
+    view.clear('Cleared')
+    assert view.controls_table.topLevelItemCount() == 0
+    assert view.history_table.topLevelItemCount() == 0
+    assert not view.export_controls_btn.isEnabled()
+    assert not view.export_history_btn.isEnabled()
+
+
 
 
 

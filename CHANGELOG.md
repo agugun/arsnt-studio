@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+
+- Add `Operational Controls` and `History Alignment` tabs, deterministic CSV exports (`Export Controls CSV…`, `Export History CSV…`), and double-click observed-vs-simulated overlay to `NativeSimQCView` with graceful older-Core degradation (#269)
+
 - Add an optional contextual Check review readiness action in native Fluid Review, displaying Core draft evidence, unresolved blockers and the separate legacy guard; discard results when the review or saved draft edits change (#262)
 - Add capability-checked Studio adapter operations for explicit Core fluid draft evidence registration, historical receipt lookup and stdin preflight; validate exact intent/evidence binding and preserve every Core blocker without changing approvals (#259)
 
