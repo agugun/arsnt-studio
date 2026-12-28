@@ -90,27 +90,60 @@ _AUTO_STATUS = {
     'not_submitted': 'This revision has no submitted automatic QC evidence.',
     'not_registered': 'No automatic QC receipt is registered for this submission.',
     'stale': 'Automatic QC evidence is stale.',
+    'pending': 'Automatic QC has no confirmed capture yet (it may have been interrupted).',
+    'failed': 'Automatic QC capture failed. The model submission is unchanged.',
 }
 
 
+def _captured_review(automatic):
+    receipt = automatic['receipt']
+    status = (f"Automatic draft QC evidence captured · file #{receipt['file_id']}. "
+              'Engineering acceptance not evaluated.')
+    return automatic['summary'], receipt, status, None
+
+
 def _load_review(reader, version_id, review_id):
-    """Prefer current submission evidence; unavailable discovery is not a QC result."""
+    """Prefer discovery v1; only unresolved capture needs a lifecycle observation."""
     try:
         automatic = reader.read_fluid_auto_review(version_id)
     except ValueError as exc:
         status = f'Automatic QC evidence unavailable: {exc}'
     else:
         if automatic['state'] == 'captured':
-            receipt = automatic['receipt']
-            status = (f"Automatic draft QC evidence captured · file #{receipt['file_id']}. "
-                      'Engineering acceptance not evaluated.')
-            return automatic['summary'], receipt, status
+            return _captured_review(automatic)
         status = _AUTO_STATUS[automatic['state']]
+
+    retry_target = None
+    try:
+        lifecycle, retry_supported = reader.read_fluid_auto_qc_status(version_id)
+    except ValueError:
+        # Older Core or refused status: keep v1/live review without retry.
+        status += ' Capture lifecycle status unavailable; retry not offered.'
+    else:
+        if lifecycle['state'] == 'captured':
+            # Capture may have finished between the two snapshots. Never
+            # combine a status receipt with an unrelated inventory.
+            try:
+                current = reader.read_fluid_auto_review(version_id)
+                if current['state'] == 'captured' and current['receipt'] == lifecycle['receipt']:
+                    return _captured_review(current)
+            except ValueError:
+                pass
+            status = 'Automatic QC observation changed during the read. Refresh review.'
+        else:
+            status = _AUTO_STATUS[lifecycle['state']]
+            if lifecycle['retry_allowed'] and retry_supported:
+                retry_target = lifecycle
+            elif lifecycle['retry_allowed']:
+                status += ' Installed Core does not declare compatible retry.'
+
     try:
         summary = reader.read_fluid_review_summary(version_id, review_id)
     except ValueError as exc:
-        raise ValueError(f'{status} Live review unavailable: {exc}') from None
-    return summary, None, status + ' Showing live draft findings instead.'
+        if retry_target is None:
+            raise ValueError(f'{status} Live review unavailable: {exc}') from None
+        return None, None, f'{status} Live review unavailable: {exc}', retry_target
+    return summary, None, status + ' Showing live draft findings instead.', retry_target
 
 
 class _Signals(QObject):
@@ -140,6 +173,8 @@ class FluidReviewWorkspace(QWidget):
         self._generation = 0
         self._summary = None
         self._auto_receipt = None
+        self._retry_target = None
+        self._retry_running = None
         self._attempted = False
         self._preflight_epoch = 0
         self._preflight_running = None
@@ -156,6 +191,9 @@ class FluidReviewWorkspace(QWidget):
                                          'drafts. This is diagnostic only, not acceptance.')
         self.readiness_button.clicked.connect(self.check_readiness)
         actions.addWidget(self.readiness_button)
+        self.retry_button = QPushButton('Retry automatic QC')
+        self.retry_button.clicked.connect(self.retry_automatic_qc)
+        actions.addWidget(self.retry_button)
         actions.addStretch(1)
         root.addLayout(actions)
         self.review_note = QLabel()
@@ -183,6 +221,9 @@ class FluidReviewWorkspace(QWidget):
         self._target = None
         self._summary = None
         self._auto_receipt = None
+        self._retry_target = None
+        self.panel.setEnabled(True)
+        self.retry_button.hide()
         self.review_note.clear()
         self._attempted = False
         self._reset_preflight()
@@ -206,6 +247,9 @@ class FluidReviewWorkspace(QWidget):
         self._generation += 1
         self._summary = None
         self._auto_receipt = None
+        self._retry_target = None
+        self.panel.setEnabled(True)
+        self.retry_button.hide()
         self.review_note.clear()
         self._attempted = True
         self._reset_preflight()
@@ -231,16 +275,21 @@ class FluidReviewWorkspace(QWidget):
             if error:
                 raise ValueError(error)
             self._check_workspace()
-            summary, receipt, status = result
-            self.panel.set_summary(summary)
-            self.panel.context.setToolTip(
-                f"Revision SHA-256: {summary['inventory']['revision_sha256']}\n"
-                f"Inventory SHA-256: {summary['inventory_sha256']}")
+            summary, receipt, status, retry_target = result
+            if summary is not None:
+                self.panel.set_summary(summary)
+                self.panel.context.setToolTip(
+                    f"Revision SHA-256: {summary['inventory']['revision_sha256']}\n"
+                    f"Inventory SHA-256: {summary['inventory_sha256']}")
+            else:
+                self.panel.clear('Live review unavailable. Retry automatic QC or refresh review.')
+                self.panel.context.setToolTip('')
+            self._retry_target = retry_target
             self._summary = summary
             self._auto_receipt = receipt
             self.review_note.setText(status + (
                 ' Readiness checks reuse this receipt.' if receipt else
-                ' Checking readiness explicitly registers draft evidence; not an approval.'))
+                ' Checking readiness explicitly registers draft evidence; not an approval.' if summary else ''))
             self.readiness_button.setToolTip(
                 'Checks the exact automatic receipt without registering new evidence; not acceptance.'
                 if receipt else 'Registers draft evidence in Core and checks saved warning drafts; not acceptance.')
@@ -251,6 +300,8 @@ class FluidReviewWorkspace(QWidget):
         except Exception as exc:
             self._summary = None
             self._auto_receipt = None
+            self._retry_target = None
+            self.retry_button.hide()
             self.review_note.clear()
             self.panel.context.setToolTip('')
             self.panel.clear(f'Review unavailable: {exc}')
@@ -275,6 +326,8 @@ class FluidReviewWorkspace(QWidget):
         except Exception as exc:
             self._summary = None
             self._auto_receipt = None
+            self._retry_target = None
+            self.retry_button.hide()
             self.review_note.clear()
             self.panel.clear(f'Review unavailable: {exc}')
             self.panel.context.setToolTip('')
@@ -296,12 +349,14 @@ class FluidReviewWorkspace(QWidget):
         self._draft_signature = None
         self._hide_preflight()
         self.readiness_button.setEnabled(False)
+        self._update_retry_button()
 
     def _update_readiness_button(self):
         self.readiness_button.setEnabled(
             self._target is not None and self._summary is not None
             and self.panel.preflight_available() and not self._preflight_refused
-            and self._preflight_running is None)
+            and self._preflight_running is None and self._retry_running is None)
+        self._update_retry_button()
 
     def _draft_state_changed(self):
         signature = (self.panel.warning_drafts(), self.panel.preflight_available())
@@ -315,6 +370,70 @@ class FluidReviewWorkspace(QWidget):
                 self.readiness_status.show()
         self._update_readiness_button()
 
+    def _update_retry_button(self):
+        target = self._retry_target
+        visible = self._target is not None and target is not None
+        self.retry_button.setVisible(visible)
+        draft_free = (not self.panel.warning_drafts()
+                      and (self._summary is None or self.panel.preflight_available()))
+        self.retry_button.setEnabled(visible and draft_free and self._retry_running is None
+                                     and self._preflight_running is None and not self._preflight_refused)
+        if visible:
+            text = (f"Retry the observed revision #{target['version_id']}, report #{target['report_file_id']}, "
+                    f"submitted {target['submitted_at']} (UTC). Not an approval.")
+            if not draft_free:
+                text += ' Clear saved or unsaved warning drafts before retrying.'
+            self.retry_button.setToolTip(text)
+
+    def retry_automatic_qc(self):
+        """One explicit retry, never a registration fallback or acceptance."""
+        if not self.retry_button.isEnabled() or self._retry_target is None:
+            return
+        try:
+            self._check_workspace()
+        except Exception as exc:
+            self.clear()
+            self.panel.clear(f'Review unavailable: {exc}')
+            return
+        target = self._retry_target
+        token = self._generation
+        self._retry_running = token
+        self._hide_preflight()
+        self.panel.setEnabled(False)
+        self.refresh_button.setEnabled(False)
+        self.review_note.setText('Retrying automatic QC for the observed submission… Not an approval.')
+        self._update_readiness_button()
+        job = _Read(token, self._target[0], lambda reader: reader.retry_fluid_auto_qc(target))
+        job.signals.finished.connect(self._retry_finished, Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
+
+    def _retry_finished(self, generation, result, error):
+        if generation != self._retry_running:
+            return
+        self._retry_running = None
+        if self._target is None or generation != self._generation:
+            self._update_readiness_button()
+            return
+        self.panel.setEnabled(True)
+        self.refresh_button.setEnabled(True)
+        try:
+            self._check_workspace()
+        except Exception as exc:
+            self.clear()
+            self.panel.clear(f'Review unavailable: {exc}')
+            return
+        if error:
+            # A timed-out or refused command may have committed. Never assume
+            # outcome, write another receipt, or repeat without a new observation.
+            self._retry_target = None
+            self._preflight_refused = True
+            self.review_note.setText(f'Automatic QC retry unavailable: {error} Refresh review before retrying.')
+            self._update_readiness_button()
+        else:
+            # Read current Core evidence afresh; the receipt returned by retry
+            # is not a guarantee the selected submission is still current.
+            self.refresh()
+
     def check_readiness(self):
         """Diagnose with the automatic receipt, or explicitly register live draft evidence."""
         if not self.readiness_button.isEnabled():
@@ -324,6 +443,8 @@ class FluidReviewWorkspace(QWidget):
         except Exception as exc:
             self._summary = None
             self._auto_receipt = None
+            self._retry_target = None
+            self.retry_button.hide()
             self.review_note.clear()
             self.panel.clear(f'Review unavailable: {exc}')
             self.panel.context.setToolTip('')
@@ -359,6 +480,8 @@ class FluidReviewWorkspace(QWidget):
         except Exception as exc:
             self._summary = None
             self._auto_receipt = None
+            self._retry_target = None
+            self.retry_button.hide()
             self.review_note.clear()
             self.panel.clear(f'Review unavailable: {exc}')
             self.panel.context.setToolTip('')
