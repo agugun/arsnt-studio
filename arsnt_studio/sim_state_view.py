@@ -12,6 +12,10 @@ at the cell; a cell Core lists as active on one side only is offered with Core's
 
 The step's well connections in the slice (#226, agugun/arsnt#558) are drawn in their cells, open filled and shut
 hollow, each well named once, as Core lists them; a "Wells" checkbox hides them.
+
+A "Region" choice (#228, agugun/arsnt#573) narrows the slice to one region of the run's INIT file, as Core lists them:
+Core's region slice, with the cells outside the region in a neutral colour apart from inactive ones (found from
+Core's whole slice of the same plane), the colour range over the region, and the region kept when the slice changes.
 """
 from __future__ import annotations
 
@@ -33,7 +37,8 @@ class _Signals(QObject):
 
 
 class ReadState(QRunnable):
-    """One read from Core: the listing (no slice) or one slice."""
+    """One read from Core: the listing (no slice) or one slice; for a region slice (#228), Core's whole slice too, to
+    tell the cells outside the region from inactive ones."""
 
     def __init__(self, generation: int, connection: Connection, run_id: int, ask: tuple = ()):
         super().__init__()
@@ -42,7 +47,12 @@ class ReadState(QRunnable):
 
     def run(self):
         try:
-            data = StudyReader(self.connection).read_sim_state(self.run_id, *self.ask)
+            reader = StudyReader(self.connection)
+            if len(self.ask) == 5 and self.ask[4] is not None:
+                data = reader.read_sim_state(self.run_id, *self.ask[:4], region=self.ask[4])
+                data = ssd.mark_outside(data, reader.read_sim_state(self.run_id, *self.ask[:4]))
+            else:
+                data = reader.read_sim_state(self.run_id, *self.ask[:4])
         except ssd.NotDeclared as exc:
             self.signals.finished.emit(self.generation, {'not_declared': str(exc)}, '')
         except Exception as exc:                        # an error with no message still says what it was
@@ -92,6 +102,9 @@ class StateCanvas(NativePlotCanvas):
         i, j, k = cell['ijk']
         v = cell['value']
         where = f"I {i}  J {j}  K {k}"
+        c, r = cell['xy']
+        if d.get('outside') and d['outside'][r - 1][c - 1]:
+            return f'{where}   outside {ssd.region_label(d)}' + self._wells(cell)     # #228 D4: no value
         if v is None:
             what = 'inactive cell' if not d['stats']['non_finite'] else 'inactive cell or value not finite'
             return f'{where}   {what}' + self._wells(cell)
@@ -118,6 +131,7 @@ class NativeSimStateView(QWidget):
         self.pending: tuple | None = None          # what is being asked of Core now (None: nothing)
         self.pinned: dict | None = None            # the clicked cell (#222): ijk, xy, value, step
         self.offered = False                       # whether Core's comparison allows the link for it (#222 D3)
+        self._repin: dict | None = None            # a pin carried over a change of region on the same plane (#228 D4)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(4, 4, 4, 4)
@@ -129,8 +143,10 @@ class NativeSimStateView(QWidget):
             self.axis_combo.addItem(label, axis)
         self.index_spin = QSpinBox()
         self.index_spin.setMinimum(1)
+        self.region_combo = QComboBox()
+        self.region_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         for label, w in (('Step', self.step_combo), ('Keyword', self.kw_combo), ('Slice', self.axis_combo),
-                         ('Index', self.index_spin)):
+                         ('Index', self.index_spin), ('Region', self.region_combo)):
             bar.addWidget(QLabel(label))
             bar.addWidget(w)
         self.wells_check = QCheckBox('Wells')
@@ -154,7 +170,7 @@ class NativeSimStateView(QWidget):
         self.form = QFormLayout(panel)
         self.fields: dict[str, QLabel] = {}
         for name in ('Run', 'Step', 'Keyword', 'Unit', 'Slice', 'Min', 'Max', 'Cells with a value', 'Inactive cells',
-                     'Values not finite', 'Wells in slice', 'Grid', 'Geo model', 'UNRST', 'EGRID'):
+                     'Values not finite', 'Wells in slice', 'Grid', 'Regions', 'Geo model', 'UNRST', 'EGRID', 'INIT'):
             lab = QLabel('—')
             lab.setWordWrap(True)
             lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -183,6 +199,7 @@ class NativeSimStateView(QWidget):
         self.kw_combo.currentIndexChanged.connect(self._ask_slice)
         self.axis_combo.currentIndexChanged.connect(self._axis_changed)
         self.index_spin.valueChanged.connect(self._ask_slice)
+        self.region_combo.currentIndexChanged.connect(self._ask_slice)
         self.clear('No stored simulation run loaded.')
 
     # ---- what the workbench calls
@@ -211,12 +228,15 @@ class NativeSimStateView(QWidget):
         return self.pending is not None
 
     # ---- reads
-    def _ask(self, ask: tuple) -> None:
+    def _ask(self, ask: tuple, keep_pin: dict | None = None) -> None:
         connection, run_id = self.target
         self.unpin()                                   # a cell is pinned on the slice it was clicked on
+        self._repin = keep_pin                         # ... or carried over a change of region (#228 D4)
         self._generation += 1
         self.pending = ask
         what = 'the run\'s report steps' if not ask else f'{ask[1]} at step {ask[0]}, {ask[2]} {ask[3]}'
+        if len(ask) == 5 and ask[4] is not None:
+            what += f', within {ask[4][0]} {ask[4][1]}'
         self.status_label.setText(f'{BUSY_TEXT} ({what})')
         if hasattr(self.canvas, 'set_busy') and self.canvas.slice_data:
             self.canvas.set_busy(BUSY_TEXT)           # #214's veil, where this Studio has it: the last picture stays
@@ -249,9 +269,10 @@ class NativeSimStateView(QWidget):
         self.listing = self.slice = None
         self.canvas.slice_data = None
         self._building = True
-        for combo in (self.step_combo, self.kw_combo):
+        for combo in (self.step_combo, self.kw_combo, self.region_combo):     # a new run: no region (#228 D4)
             combo.clear()
         self._building = False
+        self._repin = None
         self._enable(False)
         self.status_label.setText(message)
         self.canvas.clear(message)
@@ -263,6 +284,28 @@ class NativeSimStateView(QWidget):
     def _enable(self, on: bool) -> None:
         for w in (self.step_combo, self.kw_combo, self.axis_combo, self.index_spin):
             w.setEnabled(on)
+        self.region_combo.setEnabled(on and self.region_combo.count() > 1)
+
+    def region(self) -> tuple[str, int] | None:
+        """The chosen region as (keyword, value), or None for the whole slice."""
+        text = self.region_combo.currentData()
+        if not text:
+            return None
+        kw, value = text.split('=')
+        return kw, int(value)
+
+    def _set_regions(self, data: dict) -> None:
+        """The selector from Core's listing (#228 D1), or off with Core's reason (D5)."""
+        off = ssd.regions_off(data)
+        self._building = True
+        self.region_combo.clear()
+        for label, region in ssd.region_choices(data):           # Qt keeps text, not tuples: NAME=N as the data
+            self.region_combo.addItem(label, f'{region[0]}={region[1]}' if region else '')
+        self._building = False
+        self.region_combo.setToolTip(off or "Within one region of the run's INIT file, as Core lists them")
+        self.fields['Regions'].setText(off or ', '.join(
+            f"{r['keyword']} ({len(r['values'])} value{'' if len(r['values']) == 1 else 's'})"
+            for r in data['regions']))
 
     def _set_listing(self, data: dict) -> None:
         self.listing = data
@@ -272,6 +315,7 @@ class NativeSimStateView(QWidget):
         f['Grid'].setText(f"{' x '.join(map(str, data['grid']['dims']))} · {data['grid']['active_cells']} active cells")
         f['Geo model'].setText(ssd.geo_text(data))
         self._files(data)
+        self._set_regions(data)
         if not steps:
             self.clear('The run\'s restart file has no cell keywords at any report step.')
             self.listing = data
@@ -288,8 +332,12 @@ class NativeSimStateView(QWidget):
         self._step_changed()
 
     def _files(self, data: dict) -> None:
-        for name in ('UNRST', 'EGRID'):
-            fi = data['files'][name]
+        for name in ('UNRST', 'EGRID', 'INIT'):
+            fi = data['files'].get(name)
+            if fi is None:
+                if name == 'INIT' and 'INIT' not in (self.listing or {}).get('files', {}):
+                    self.fields[name].setText('—')
+                continue
             self.fields[name].setText(f"{fi['path']}\n{fi['size_bytes']:,} bytes · modified {fi['modified']}")
 
     def _step(self) -> dict | None:
@@ -330,15 +378,25 @@ class NativeSimStateView(QWidget):
         kw = self.kw_combo.currentText()
         if step is None or not kw:
             return
-        self._ask((step['index'], kw, self.axis_combo.currentData(), self.index_spin.value()))
+        ask = (step['index'], kw, self.axis_combo.currentData(), self.index_spin.value())
+        region = self.region()
+        same_plane = self.slice is not None and (self.slice['step']['index'], self.slice['keyword'],
+                                                 self.slice['slice']['axis'], self.slice['slice']['index']) == ask
+        self._ask(ask + (region,), keep_pin=dict(self.pinned) if same_plane and self.pinned else None)
 
     # ---- a slice
     def _set_slice(self, data: dict) -> None:
         self.slice = data
         self.canvas.slice_data = data
         self.canvas.set_figure(self._picture())
-        if not data['stats']['count']:
-            self.canvas.clear(f"No {data['keyword']} value in this slice: every cell is inactive or not finite.")
+        reg = data.get('region')
+        if reg and not reg['cells_in_slice']:
+            self.canvas.clear(f"No cell of {ssd.region_label(data)} in this slice "
+                              f"({data['stats']['outside_region']:,} active cells outside it).")
+        elif not data['stats']['count']:
+            within = f" of {ssd.region_label(data)}" if reg else ''
+            self.canvas.clear(f"No {data['keyword']} value{within} in this slice: every cell is inactive or not "
+                              'finite.')
         st, f = data['stats'], self.fields
         f['Step'].setText(ssd.step_text(data['step']))
         f['Keyword'].setText(data['keyword'])
@@ -346,18 +404,36 @@ class NativeSimStateView(QWidget):
         f['Unit'].setText(ssd.unit_text(data))
         f['Slice'].setText(f"{ssd.AXIS_LABELS[data['slice']['axis']]} {data['slice']['index']} · "
                            f"{data['slice']['rows']} x {data['slice']['columns']} "
-                           f"({data['slice']['shape'][0]} x {data['slice']['shape'][1]})")
+                           f"({data['slice']['shape'][0]} x {data['slice']['shape'][1]})"
+                           + (f"\n{ssd.region_text(data)}" if reg else ''))
         f['Min'].setText('—' if st['min'] is None else f"{st['min']:.6g}")
         f['Max'].setText('—' if st['max'] is None else f"{st['max']:.6g}")
         f['Cells with a value'].setText(str(st['count']))
         f['Inactive cells'].setText(str(st['inactive']))
         f['Values not finite'].setText(str(st['non_finite']))
         self._files(data)
-        self.status_label.setText(f"Core's values · colour range: this slice's min and max · unit "
-                                  f"{ssd.unit_text(data)}")
+        rng = f"{ssd.region_label(data)}'s min and max in this slice" if reg else "this slice's min and max"
+        self.status_label.setText(f"Core's values · colour range: {rng} · unit {ssd.unit_text(data)}")
         self.pin_label.setText('Click a cell to pin it.')
+        self._carry_pin(data)
+
+    def _carry_pin(self, data: dict) -> None:
+        """A pin over a change of region (#228 D4): kept if its cell isn't outside the new region, else a note."""
+        keep, self._repin = self._repin, None
+        if keep is None:
+            return
+        c, r = keep['xy']
+        if data.get('outside') and data['outside'][r - 1][c - 1]:
+            i, j, k = keep['ijk']
+            self.pin_label.setText(f"The pinned cell (I {i}  J {j}  K {k}) is outside {ssd.region_label(data)}: "
+                                   'unpinned.')
+            return
+        cell = self.canvas.cell_at(c, r)
+        if cell is not None:
+            self.pin(cell)
 
     def _show_refusal(self, error: str) -> None:
+        self._repin = None
         self.slice = None
         self.canvas.slice_data = None
         self.canvas.clear(error)

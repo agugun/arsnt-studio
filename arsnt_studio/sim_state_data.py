@@ -5,6 +5,11 @@ Core's ``arsnt results state <run_id> --json`` lists a run's report steps and ce
 (inactive cells null), with its stats and its Eclipse-convention unit. This module validates both answers strictly
 and turns a slice into a NativePlotCanvas figure. It computes nothing: the colour range is the slice's own min and
 max as Core gives them (#219: per-slice range, maintainer's decision), and no value is derived.
+
+Regions (#228, agugun/arsnt#573): the listing's `regions` (the run's INIT NUM keywords, as Core reads them) become
+the selector's choices, one per keyword and value; a region slice is Core's answer to `--region NAME=N`. Core's nulls
+don't say which cells are outside the region and which inactive, so Studio also asks Core for the whole slice: a cell
+with a value there and none in the region slice is outside it (`mark_outside`, checked against Core's counts).
 """
 from __future__ import annotations
 
@@ -102,6 +107,7 @@ def parse_listing(stdout: str, code: int, run_id: int, stderr: str = '') -> dict
                                              and all(isinstance(k, str) for k in s['keywords']) for s in steps),
              'steps must be a list of {index, date, elapsed_days, keywords}')
     data['geo_link'] = _geo_link(data)
+    _check_regions(data)
     return data
 
 
@@ -205,8 +211,9 @@ def cell_link(data: dict, ijk) -> tuple[bool, str]:
 
 
 def parse_slice(stdout: str, code: int, run_id: int, step: int, keyword: str, axis: str, index: int,
-                stderr: str = '') -> dict:
-    """One keyword at one step on one layer, row or column, as asked; its shape, nulls and stats checked."""
+                stderr: str = '', region: tuple[str, int] | None = None) -> dict:
+    """One keyword at one step on one layer, row or column, as asked, within one region if asked (#228); its shape,
+    nulls and stats checked."""
     data = _common(stdout, code, run_id, stderr)
     missing = sorted(SLICE_FIELDS - set(data))
     _require(not missing, f'missing slice fields: {", ".join(missing)}')
@@ -227,9 +234,10 @@ def parse_slice(stdout: str, code: int, run_id: int, step: int, keyword: str, ax
     st = data['stats']
     shown = [v for r in values for v in r if v is not None]
     nulls = shape[0] * shape[1] - len(shown)
+    outside = _check_region(data, region)
     _require(isinstance(st, dict) and type(st.get('count')) is int and type(st.get('inactive')) is int
              and type(st.get('non_finite')) is int and st['count'] == len(shown)
-             and st['inactive'] + st['non_finite'] == nulls
+             and st['inactive'] + st['non_finite'] + outside == nulls
              and (st.get('min') is None if not shown else _num(st.get('min')) and _num(st.get('max'))),
              'stats must match the values (count, inactive, non_finite, min, max)')
     _require(data['unit'] is None or isinstance(data['unit'], str), 'unit')
@@ -317,6 +325,104 @@ def overlay_traces(data: dict) -> list[dict]:
     return traces
 
 
+# ---- regions (#228, agugun/arsnt#573)
+NO_REGIONS_FIELD = "This Core doesn't give the run's regions (agugun/arsnt#573)."
+WHOLE = 'Whole slice'
+OUTSIDE_COLOUR = '#E6DFCF'                    # neutral, apart from the inactive grey (#228 D2, maintainer's decision)
+
+
+def _check_regions(data: dict) -> None:
+    """Core's listing regions: each NUM keyword's values and cells, adding up to the active cells; null needs a
+    reason. An older Core gives none (`regions_given` False)."""
+    data['regions_given'] = 'regions' in data
+    if not data['regions_given']:
+        return
+    regs = data['regions']
+    if regs is None:
+        _require(isinstance(data.get('regions_reason'), str), 'null regions need a reason')
+        return
+    active = data['grid']['active_cells']
+    _require(isinstance(regs, list) and all(
+        isinstance(r, dict) and isinstance(r.get('keyword'), str) and r['keyword'].endswith('NUM')
+        and isinstance(r.get('values'), list) and r['values']
+        and all(isinstance(v, dict) and type(v.get('value')) is int and type(v.get('cells')) is int and v['cells'] > 0
+                for v in r['values'])
+        and sum(v['cells'] for v in r['values']) == active for r in regs),
+        'regions must be NUM keywords, each with {value, cells} adding up to the active cells')
+
+
+def _check_region(data: dict, region) -> int:
+    """A region slice's echo and outside count, as asked; a whole slice has neither. The cells outside it."""
+    st = data['stats']
+    if region is None:
+        _require('region' not in data and 'outside_region' not in (st if isinstance(st, dict) else {}),
+                 'a region in the answer that was not asked for')
+        return 0
+    kw, value = region
+    r = data.get('region')
+    _require(isinstance(r, dict) and r.get('keyword') == kw and r.get('value') == value
+             and type(r.get('cells_in_slice')) is int, f'region mismatch (expected {kw} {value})')
+    _require(isinstance(st, dict) and type(st.get('outside_region')) is int and st['outside_region'] >= 0
+             and type(st.get('count')) is int and type(st.get('non_finite')) is int
+             and st['count'] + st['non_finite'] == r['cells_in_slice'],
+             "stats must count the region's cells in the slice and those outside it")
+    return st['outside_region']
+
+
+def region_choices(data: dict) -> list[tuple[str, tuple | None]]:
+    """The selector (#228 D1): "Whole slice", then one choice per keyword and value with its cells, in Core's order."""
+    out = [(WHOLE, None)]
+    for r in data.get('regions') or []:
+        for v in r['values']:
+            cells = f"{v['cells']:,} cell" + ('' if v['cells'] == 1 else 's')
+            out.append((f"{r['keyword']} {v['value']} ({cells})", (r['keyword'], v['value'])))
+    return out
+
+
+def regions_off(data: dict) -> str:
+    """Why the selector is off (#228 D5), or '' when Core lists regions."""
+    if not data.get('regions_given'):
+        return NO_REGIONS_FIELD
+    if data['regions'] is None:
+        return f"No regions: {data.get('regions_reason') or 'no reason given'}"
+    if not data['regions']:
+        return "No regions: the run's INIT file has no NUM keyword"
+    return ''
+
+
+def mark_outside(data: dict, whole: dict) -> dict:
+    """Which of a region slice's null cells are outside the region (#228 D2): those with a value in Core's whole slice
+    of the same step, keyword and plane. Checked: the same slice, the same values where the region has one, the same
+    inactive cells, and no more outside than Core counts. Sets data['outside'] (rows x columns of booleans)."""
+    _require(whole['step'] == data['step'] and whole['keyword'] == data['keyword'] and whole['slice'] == data['slice']
+             and whole['stats']['inactive'] == data['stats']['inactive'],
+             'the whole slice must be the same step, keyword and plane')
+    outside = []
+    for rr, rw in zip(data['values'], whole['values']):
+        for a, b in zip(rr, rw):
+            _require(a is None or a == b, 'the region slice and the whole slice disagree on a value')
+        outside.append([a is None and b is not None for a, b in zip(rr, rw)])
+    _require(sum(map(sum, outside)) <= data['stats']['outside_region'],
+             'more cells outside the region than Core counts')
+    data['outside'] = outside
+    return data
+
+
+def region_label(data: dict) -> str:
+    r = data.get('region')
+    return f"{r['keyword']} {r['value']}" if r else ''
+
+
+def region_text(data: dict) -> str:
+    """The Slice row's addition (#228 D3), from Core's region and stats.outside_region; '' for a whole slice."""
+    r = data.get('region')
+    if not r:
+        return ''
+    n, out = r['cells_in_slice'], data['stats']['outside_region']
+    cells = 'no cell of it in this slice' if not n else f"{n:,} cell{'' if n == 1 else 's'} in this slice"
+    return f"within {region_label(data)}: {cells}, {out:,} active outside"
+
+
 def unit_text(data: dict) -> str:
     if data.get('unit'):
         return f"{data['unit']} ({data.get('convention') or 'convention not named'})"
@@ -340,19 +446,32 @@ def figure(data: dict) -> dict:
     unit = data.get('unit')
     title = f"{data['keyword']} ({unit})" if unit else data['keyword']
     traces = []
+    outside = data.get('outside') or [[False] * n_cols for _ in range(n_rows)]
+    what = 'inactive cell' if not st['non_finite'] else 'inactive cell or value not finite'
     if st['inactive']:
         # which nulls are inactive and which non-finite the answer doesn't say per cell: null cells are grey, named
         # by what the slice holds
-        what = 'inactive cell' if not st['non_finite'] else 'inactive cell or value not finite'
         traces.append({'type': 'heatmap', 'x': x, 'y': y, 'showscale': False,
-                       'z': [[0 if v is None else None for v in r] for r in values],
+                       'z': [[0 if v is None and not o else None for v, o in zip(r, orow)]
+                             for r, orow in zip(values, outside)],
                        'colorscale': [[0, INACTIVE_GREY], [1, INACTIVE_GREY]], 'zmin': 0, 'zmax': 1,
                        'hovertemplate': f'{what}<extra></extra>', 'meta': {'role': 'inactive'}})
+    if any(map(any, outside)):                  # #228 D2: outside the region, neutral, apart from inactive cells
+        traces.append({'type': 'heatmap', 'x': x, 'y': y, 'showscale': False,
+                       'z': [[0 if o else None for o in orow] for orow in outside],
+                       'colorscale': [[0, OUTSIDE_COLOUR], [1, OUTSIDE_COLOUR]], 'zmin': 0, 'zmax': 1,
+                       'hovertemplate': f'outside {region_label(data)}<extra></extra>', 'meta': {'role': 'outside'}})
+        for name, colour, shown_ in ((f'Outside {region_label(data)}', OUTSIDE_COLOUR, True),
+                                     (what[0].upper() + what[1:], INACTIVE_GREY, st['inactive'] > 0)):
+            if shown_:                          # legend entries only: no points
+                traces.append({'type': 'scatter', 'mode': 'markers', 'x': [], 'y': [], 'name': name,
+                               'marker': {'color': colour}, 'hoverinfo': 'skip', 'meta': {'role': 'skip'}})
     if st['count']:
         traces.append({'type': 'heatmap', 'x': x, 'y': y, 'z': values, 'zmin': st['min'], 'zmax': st['max'],
                        'colorscale': 'Viridis', 'colorbar': {'title': {'text': title}}, 'meta': {'role': 'state'}})
     yaxis = {'title': {'text': rows}, 'autorange': 'reversed'}      # J and K grow downwards, as in Core's views
+    within = f" · within {region_label(data)}" if data.get('region') else ''
     return {'data': traces,
             'layout': {'title': {'text': f"{data['keyword']} · {step_text(data['step'])} · "
-                                         f"{AXIS_LABELS[sl['axis']].split()[0]} {sl['index']}"},
+                                         f"{AXIS_LABELS[sl['axis']].split()[0]} {sl['index']}{within}"},
                        'xaxis': {'title': {'text': cols}}, 'yaxis': yaxis}}
