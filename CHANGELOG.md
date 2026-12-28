@@ -4,6 +4,8 @@
 
 - Extend M5 release-gate verification with live schema-26 -> schema-27 upgrade and failed/missing run read-only tests (`tests/test_m5_live_core_pair.py`) plus packaging, dependency hygiene, and offline QC view performance smoke tests (`tests/test_m5_packaging_smoke.py`) (#246)
 
+- Open consolidated Core fluid review findings in the native stored-fluid workspace, with background summary and selected-evidence reads, explicit refresh and stale-result isolation; retain existing plots and acceptance controls (#242)
+
 - Tests: each test's windows are deleted after it, not only closed. A closed Studio window was kept alive by its own signal connections, so every later test built its windows more slowly: the suite in one process took about 51 minutes and now takes about 3. The tmux tests wait until the stand-in client is in raw mode, so a paste can't be lost before it. CI runs the full suite on Python 3.12 and a short install, compile and import check on 3.11, under the same check names (#240)
 
 - Add live Core–Studio paired read-only integration test (`tests/test_m5_live_core_pair.py`, `@pytest.mark.real_core`) verifying real `contract`, `well qc-data`, `results qc-data`, and `deck qc-data` end-to-end with unchanged SQLite SHA-256, and record the v1.3.0 pre-release development pair and remaining release gates in `docs/COMPATIBILITY.md` (#232)
