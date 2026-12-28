@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `Operational Controls` and `History Alignment` tabs, deterministic CSV exports (`Export Controls CSV…`, `Export History CSV…`), and double-click observed-vs-simulated overlay to `NativeSimQCView` with graceful older-Core degradation (#269)
+
 - Add `ActivityTimelinePanel` (`arsnt_studio/activity_view.py`) on the Activity tab with Task, Actor, Origin (`Human approval` / `AI / agent` / `System / Core`), and search filtering, explicit Core `study_events` 100-row history-limit indicator, refresh deduplication, and study-switch isolation (#266)
 
 - Add an optional contextual Check review readiness action in native Fluid Review, displaying Core draft evidence, unresolved blockers and the separate legacy guard; discard results when the review or saved draft edits change (#262)

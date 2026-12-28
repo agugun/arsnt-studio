@@ -127,6 +127,18 @@ class NativeSimQCView(QWidget):
         self.export_mb_btn.clicked.connect(self._export_mb_dialog)
         self.export_mb_btn.setEnabled(False)
         ctrl.addWidget(self.export_mb_btn)
+
+        self.export_controls_btn = QPushButton('Export Controls CSV…')
+        self.export_controls_btn.setToolTip('Export Core operational controls comparison as CSV')
+        self.export_controls_btn.clicked.connect(self._export_controls_dialog)
+        self.export_controls_btn.setEnabled(False)
+        ctrl.addWidget(self.export_controls_btn)
+
+        self.export_history_btn = QPushButton('Export History CSV…')
+        self.export_history_btn.setToolTip('Export Core observed-vs-simulated history alignment metrics as CSV')
+        self.export_history_btn.clicked.connect(self._export_history_dialog)
+        self.export_history_btn.setEnabled(False)
+        ctrl.addWidget(self.export_history_btn)
         root.addLayout(ctrl)
 
         self.overlay_label = QLabel('')
@@ -147,7 +159,7 @@ class NativeSimQCView(QWidget):
         self.plot_tabs.addTab(self.convergence_canvas, 'Timestep Sizes')
         splitter.addWidget(self.plot_tabs)
 
-        # Lower: Summary vectors, Summary checks, Material balance, Log diagnostics, Numerical convergence, Output artifacts
+        # Lower: Summary vectors, Summary checks, Material balance, Controls, History, Log, Numerical, Artifacts
         self.table_tabs = QTabWidget()
         self.vectors_table = _make_tree([
             'Vector', 'Scope', 'Quantity', 'Entity', 'Points',
@@ -158,6 +170,15 @@ class NativeSimQCView(QWidget):
             'Phase', 'Status', 'Initial IP', 'Final IP', 'Net Prod',
             'Injected', 'Influx', 'Max Abs Res', 'Max Rel (%)', 'Worst Day', 'Detail',
         ])
+        self.controls_table = _make_tree([
+            'Well', 'Control', 'Vector', 'Target', 'Peak', 'Last',
+            'Shortfall (%)', 'BHP Limit', 'Min BHP', 'Status', 'Detail',
+        ])
+        self.history_table = _make_tree([
+            'Observed', 'Simulated', 'Entity', 'Role', 'Points',
+            'Coverage (%)', 'RMSE', 'MAE', 'Bias',
+        ])
+        self.history_table.itemDoubleClicked.connect(self._on_history_pair_activated)
         self.log_table = _make_tree(['Field', 'Value'])
         self.numerical_table = _make_tree(['Metric', 'Value'])
         self.artifacts_table = _make_tree(['File', 'Type', 'Size (bytes)'])
@@ -165,6 +186,8 @@ class NativeSimQCView(QWidget):
         self.table_tabs.addTab(self.vectors_table, 'Summary Vectors')
         self.table_tabs.addTab(self.checks_table, 'Summary Checks')
         self.table_tabs.addTab(self.material_balance_table, 'Material Balance')
+        self.table_tabs.addTab(self.controls_table, 'Operational Controls')
+        self.table_tabs.addTab(self.history_table, 'History Alignment')
         self.table_tabs.addTab(self.log_table, 'Log Diagnostics')
         self.table_tabs.addTab(self.numerical_table, 'Numerical Convergence')
         self.table_tabs.addTab(self.artifacts_table, 'Output Artifacts')
@@ -232,6 +255,7 @@ class NativeSimQCView(QWidget):
             canvas.clear(message)
         for tbl in (
             self.vectors_table, self.checks_table, self.material_balance_table,
+            self.controls_table, self.history_table,
             self.log_table, self.numerical_table, self.artifacts_table,
         ):
             tbl.clear()
@@ -371,6 +395,66 @@ class NativeSimQCView(QWidget):
                         rel_txt,
                         _fmt(p.get('worst_time_days')),
                         str(detail),
+                    ])
+
+        self.controls_table.clear()
+        oc = dataset.get('operational_controls')
+        if not isinstance(oc, dict):
+            QTreeWidgetItem(self.controls_table, [
+                '—', '—', '—', '—', '—', '—', '—', '—', '—', 'not provided',
+                'not provided by this Core version',
+            ])
+        else:
+            oc_wells = [w for w in (oc.get('wells') or []) if isinstance(w, dict)]
+            if not oc_wells:
+                QTreeWidgetItem(self.controls_table, [
+                    '—', '—', '—', '—', '—', '—', '—', '—', '—', str(oc.get('status') or 'not_available'),
+                    str(oc.get('reason') or 'not available'),
+                ])
+            else:
+                for w in oc_wells:
+                    sf = w.get('shortfall_pct')
+                    sf_txt = f'{float(sf):.3g}%' if isinstance(sf, (int, float)) and not isinstance(sf, bool) else '—'
+                    QTreeWidgetItem(self.controls_table, [
+                        _fmt(w.get('well_name')),
+                        _fmt(w.get('control')),
+                        _fmt(w.get('target_vector')),
+                        _fmt(w.get('scheduled_target')),
+                        _fmt(w.get('achieved_peak')),
+                        _fmt(w.get('achieved_last')),
+                        sf_txt,
+                        _fmt(w.get('bhp_limit')),
+                        _fmt(w.get('min_bhp')),
+                        _fmt(w.get('status')),
+                        _fmt(w.get('detail')),
+                    ])
+
+        self.history_table.clear()
+        ha = dataset.get('history_alignment')
+        if not isinstance(ha, dict):
+            QTreeWidgetItem(self.history_table, [
+                '—', '—', '—', 'not provided by this Core version', '—', '—', '—', '—', '—',
+            ])
+        else:
+            ha_pairs = [p for p in (ha.get('pairs') or []) if isinstance(p, dict)]
+            if str(ha.get('status') or 'not_available') != 'available' or not ha_pairs:
+                QTreeWidgetItem(self.history_table, [
+                    '—', '—', '—', str(ha.get('reason') or 'not available'), '—', '—', '—', '—', '—',
+                ])
+            else:
+                for p in ha_pairs:
+                    cov = p.get('coverage_pct')
+                    cov_txt = f'{float(cov):.4g}%' if isinstance(cov, (int, float)) and not isinstance(cov, bool) else '—'
+                    QTreeWidgetItem(self.history_table, [
+                        _fmt(p.get('observed_vector')),
+                        _fmt(p.get('simulated_vector')),
+                        _fmt(p.get('entity')),
+                        _fmt(p.get('role')),
+                        _fmt(p.get('n_points')),
+                        cov_txt,
+                        _fmt(p.get('rmse')),
+                        _fmt(p.get('mae')),
+                        _fmt(p.get('bias')),
                     ])
 
         self.log_table.clear()
@@ -578,6 +662,64 @@ class NativeSimQCView(QWidget):
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, 'Could not export material balance CSV', str(exc))
 
+    def export_operational_controls_csv(self, path: str | Path) -> Path:
+        """Write Core operational controls comparison to CSV at ``path``."""
+        if self._dataset is None:
+            raise ValueError('No simulation dataset loaded for operational controls CSV export.')
+        csv_text = sd.export_operational_controls_csv(self._dataset)
+        dest = Path(path)
+        dest.write_text(csv_text, encoding='utf-8')
+        return dest
+
+    def _export_controls_dialog(self) -> None:
+        if self._dataset is None:
+            return
+        run_id = (self._dataset.get('run') or {}).get('id', 'run')
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Export operational controls comparison as CSV', f'run_{run_id}_controls.csv', 'CSV files (*.csv)',
+        )
+        if not path:
+            return
+        try:
+            self.export_operational_controls_csv(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Could not export operational controls CSV', str(exc))
+
+    def export_history_alignment_csv(self, path: str | Path) -> Path:
+        """Write Core observed-vs-simulated history alignment metrics to CSV at ``path``."""
+        if self._dataset is None:
+            raise ValueError('No simulation dataset loaded for history alignment CSV export.')
+        csv_text = sd.export_history_alignment_csv(self._dataset)
+        dest = Path(path)
+        dest.write_text(csv_text, encoding='utf-8')
+        return dest
+
+    def _export_history_dialog(self) -> None:
+        if self._dataset is None:
+            return
+        run_id = (self._dataset.get('run') or {}).get('id', 'run')
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Export history alignment metrics as CSV', f'run_{run_id}_history_alignment.csv', 'CSV files (*.csv)',
+        )
+        if not path:
+            return
+        try:
+            self.export_history_alignment_csv(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Could not export history alignment CSV', str(exc))
+
+    def _on_history_pair_activated(self, item: QTreeWidgetItem, _column: int) -> None:
+        if self._dataset is None or item is None:
+            return
+        obs = item.text(0).strip()
+        sim = item.text(1).strip()
+        if not obs or obs == '—' or not sim or sim == '—':
+            return
+        fig = sd.summary_figure(self._dataset, [obs, sim], title=f'Observed vs Simulated — {obs} / {sim}')
+        if fig is not None:
+            self.vector_canvas.set_figure(fig)
+            self.plot_tabs.setCurrentWidget(self.vector_canvas)
+
     def _update_overlay_controls(self) -> None:
         has_ds = self._dataset is not None
         has_vec = bool(self.vector_combo.currentText().strip())
@@ -596,12 +738,26 @@ class NativeSimQCView(QWidget):
             and str(mb.get('status') or 'not_available') != 'not_available'
             and any(isinstance(p, dict) for p in (mb.get('phases') or []))
         )
+        oc = self._dataset.get('operational_controls') if has_ds else None
+        has_controls = (
+            isinstance(oc, dict)
+            and str(oc.get('status') or 'not_available') != 'not_available'
+            and any(isinstance(w, dict) for w in (oc.get('wells') or []))
+        )
+        ha = self._dataset.get('history_alignment') if has_ds else None
+        has_history = (
+            isinstance(ha, dict)
+            and ha.get('status') == 'available'
+            and any(isinstance(p, dict) for p in (ha.get('pairs') or []))
+        )
         self.overlay_btn.setEnabled(has_ds and has_vec and len(self._overlay_vectors) < 6)
         self.clear_overlays_btn.setEnabled(bool(self._overlay_vectors))
         self.export_csv_btn.setEnabled(has_ds and has_active)
         self.export_numerical_btn.setEnabled(has_num)
         self.export_checks_btn.setEnabled(has_checks)
         self.export_mb_btn.setEnabled(has_mb)
+        self.export_controls_btn.setEnabled(has_controls)
+        self.export_history_btn.setEnabled(has_history)
         if self._overlay_vectors:
             self.overlay_label.setText('Overlays: ' + ', '.join(self._overlay_vectors))
         else:

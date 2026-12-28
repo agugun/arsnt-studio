@@ -387,3 +387,82 @@ def export_summary_checks_csv(dataset: dict) -> str:
             str(c.get('detail') or ''),
         ])
     return buf.getvalue()
+
+
+def export_operational_controls_csv(dataset: dict) -> str:
+    """Export Core's additive operational_controls comparison table as deterministic CSV."""
+    import csv
+    import io
+
+    oc = dataset.get('operational_controls')
+    if not isinstance(oc, dict):
+        raise ValueError('Operational controls comparison is not provided by this Core version.')
+    status = str(oc.get('status') or 'not_available')
+    if status == 'not_available':
+        reason = oc.get('reason') or 'unavailable'
+        raise ValueError(f'Operational controls comparison is not available ({reason}).')
+    wells = [w for w in (oc.get('wells') or []) if isinstance(w, dict)]
+    if not wells:
+        raise ValueError('No operational control rows available for CSV export.')
+
+    def _v(val) -> str:
+        if val is None:
+            return ''
+        if isinstance(val, float):
+            return f'{val:.12g}'
+        return str(val)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator='\n')
+    writer.writerow([
+        'well_name', 'control', 'target_vector', 'scheduled_target',
+        'achieved_peak', 'achieved_last', 'shortfall_pct',
+        'bhp_limit', 'min_bhp', 'status', 'detail',
+    ])
+    for w in wells:
+        writer.writerow([
+            _v(w.get('well_name')), _v(w.get('control')), _v(w.get('target_vector')),
+            _v(w.get('scheduled_target')), _v(w.get('achieved_peak')), _v(w.get('achieved_last')),
+            _v(w.get('shortfall_pct')), _v(w.get('bhp_limit')), _v(w.get('min_bhp')),
+            _v(w.get('status')), _v(w.get('detail')),
+        ])
+    return buf.getvalue()
+
+
+def export_history_alignment_csv(dataset: dict) -> str:
+    """Export Core's additive history_alignment metrics table as deterministic CSV."""
+    import csv
+    import io
+
+    ha = dataset.get('history_alignment')
+    if not isinstance(ha, dict):
+        raise ValueError('History alignment diagnostics are not provided by this Core version.')
+    status = str(ha.get('status') or 'not_available')
+    if status != 'available':
+        reason = ha.get('reason') or 'unavailable'
+        raise ValueError(f'History alignment diagnostics are not available ({reason}).')
+    pairs = [p for p in (ha.get('pairs') or []) if isinstance(p, dict)]
+    if not pairs:
+        raise ValueError('No history alignment pairs available for CSV export.')
+
+    def _v(val) -> str:
+        if val is None:
+            return ''
+        if isinstance(val, float):
+            return f'{val:.12g}'
+        return str(val)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator='\n')
+    writer.writerow([
+        'observed_vector', 'simulated_vector', 'entity', 'role',
+        'n_points', 'observed_points', 'coverage_pct', 'rmse', 'mae', 'bias',
+    ])
+    for p in pairs:
+        writer.writerow([
+            _v(p.get('observed_vector')), _v(p.get('simulated_vector')), _v(p.get('entity')),
+            _v(p.get('role')), _v(p.get('n_points')), _v(p.get('observed_points')),
+            _v(p.get('coverage_pct')), _v(p.get('rmse')), _v(p.get('mae')), _v(p.get('bias')),
+        ])
+    return buf.getvalue()
+
