@@ -577,7 +577,11 @@ class Studio(QMainWindow):
         self.workbench_page.stored_rock_requested.connect(self.launch_stored_rock)
         self.workbench_page.stored_well_requested.connect(self.launch_stored_well)
         self.workbench_page.resinsight_requested.connect(
-            lambda _kind, vid: self.open_in_resinsight(geo_version_id=vid, label=f'geo static view (ID {vid})')
+            lambda kind, vid: (
+                self.open_in_resinsight(run_id=vid, label=f'run #{vid}')
+                if kind == 'run'
+                else self.open_in_resinsight(geo_version_id=vid, label=f'geo static view (ID {vid})')
+            )
         )
         self.workbench_page.status_message.connect(self._log_info)
         self.workbench_page.decision_recorded.connect(self.refresh)

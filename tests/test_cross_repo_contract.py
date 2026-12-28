@@ -314,5 +314,5 @@ def test_post_m4_results_qc_data_keys_and_fluid_auto_review_declared():
     sim_json = set(cmds['results qc-data']['json'])
     assert {'material_balance', 'operational_controls', 'history_alignment'} <= sim_json
     assert 'fluid auto-review' in cmds
-    assert {'independent_fip', 'depth_profiles'} <= set(cmds['deck qc-data']['json'])
+    assert {'independent_fip', 'depth_profiles', 'region_references'} <= set(cmds['deck qc-data']['json'])
 

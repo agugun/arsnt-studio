@@ -1,6 +1,6 @@
 {
   "arsnt": "1.2.1",
-  "version_line": "arsnt 1.2.1 (main, 260 commits after v1.2.1, d894d46)",
+  "version_line": "arsnt 1.2.1 (main, 269 commits after v1.2.1, 8cdefd5)",
   "contract": 1,
   "schema": 27,
   "commands": {
@@ -361,6 +361,7 @@
         "fip_reconciliation",
         "independent_fip",
         "depth_profiles",
+        "region_references",
         "deck_checks",
         "init_review",
         "counts",
