@@ -21,7 +21,7 @@ def payload():
         finding = {'rule': {'rule_id': f'synthetic.{i}', 'description': f'Fixture finding {i}'},
                    'assessment': {'severity': severity, 'category': 'diagnostic' if i == 6 else 'physical',
                                   'outcome': outcome, 'blocker': blocker, 'finding_sha256': digest,
-                                  'reason': 'capture_unavailable' if i == 6 else 'fixture'},
+                                  'acknowledged': False, 'reason': 'capture_unavailable' if i == 6 else 'fixture'},
                    'evidence': [{'source': f'fixture:{i}', 'sha256': 'f' * 64, 'anchor': f'/outcomes/{i}'}]}
         scopes.append({'scope': scope, 'capture_state': 'recorded', 'findings': [finding]})
     return {'inventory_sha256': 'b' * 64, 'inventory': {
@@ -57,7 +57,7 @@ def test_scope_and_display(panel):
     assert 'Fluid revision #42' in panel.context.text()
     assert panel.model.data(panel.model.index(5, 4)) == 'Not evaluated'
     assert panel.model.data(panel.model.index(5, 5)) == 'capture unavailable'
-    assert set(b.text() for b in panel.findChildren(QPushButton)) == {'Inspect evidence'}
+    assert set(b.text() for b in panel.findChildren(QPushButton)) == {'Inspect evidence', 'Save draft justification', 'Remove draft'}
     assert panel.evidence.isReadOnly()
 
 
@@ -133,3 +133,101 @@ def test_unavailable_evidence_and_no_acceptance(panel, payload):
     with pytest.raises(ValueError):
         panel.set_summary(payload)
     assert panel.model.rowCount() == 0
+
+
+def test_warning_draft_requires_exact_success_and_explicit_nonblank_save(panel, qtbot):
+    panel.table.selectRow(1)
+    assert panel.evidence_tabs.isTabEnabled(2)
+    assert not panel.justification.isEnabled() and not panel.save_draft.isEnabled()
+    a = request(panel, qtbot, 1)
+    assert not panel.save_draft.isEnabled()
+    assert panel.set_evidence_result(a, text='exact evidence')
+    assert panel.justification.isEnabled()
+    panel.justification.setPlainText('  \n ')
+    assert not panel.save_draft.isEnabled()
+    panel.justification.setPlainText('  Engineering rationale.\nCheck sample basis.  ')
+    assert panel.save_draft.isEnabled() and not panel.warning_drafts()
+    panel.save_draft.click()
+    draft, = panel.warning_drafts()
+    assert draft.evidence == a and draft.confirmed is True
+    assert draft.justification == '  Engineering rationale.\nCheck sample basis.  '
+    assert panel.model.data(panel.model.index(1, 6)) == 'Draft saved'
+    assert panel.model.data(panel.model.index(1, 4)) == 'Material warning'
+    assert panel.model.rows[1][1]['assessment']['blocker'] == 'material_warning_unacknowledged'
+    assert '1 draft warning justification' in panel.draft_count.text()
+    assert not panel.save_draft.isEnabled()
+    panel.justification.setPlainText('Unsaved changes')
+    assert panel.save_draft.isEnabled() and 'Unsaved changes' in panel.draft_note.text()
+    assert panel.warning_drafts()[0] == draft
+    assert 'Engineering acceptance not evaluated' in panel.status.text()
+
+
+def test_drafts_survive_selection_and_filters_but_not_refresh(panel, qtbot, payload):
+    a = request(panel, qtbot, 1)
+    panel.set_evidence_result(a, text='first')
+    panel.justification.setPlainText('First')
+    panel.save_draft.click()
+    b = request(panel, qtbot, 2)
+    panel.set_evidence_result(b, text='second')
+    panel.justification.setPlainText('Second')
+    panel.save_draft.click()
+    assert {d.justification for d in panel.warning_drafts()} == {'First', 'Second'}
+    select_filter(panel.outcome_filter, 'material_warning')
+    panel.table.selectRow(0)
+    assert panel.justification.toPlainText() == 'First'
+    assert not panel.justification.isEnabled() and panel.remove_draft.isEnabled()
+    a2 = request(panel, qtbot, 0)
+    panel.set_evidence_result(a2, text='first again')
+    panel.justification.setPlainText('First revised')
+    panel.save_draft.click()
+    assert {d.justification for d in panel.warning_drafts()} == {'First revised', 'Second'}
+    panel.remove_draft.click()
+    assert [d.justification for d in panel.warning_drafts()] == ['Second']
+    panel.set_summary(deepcopy(payload))  # even exact same review data must re-confirm
+    assert not panel.warning_drafts()
+    assert '0 draft warning justifications' in panel.draft_count.text()
+
+
+def test_stale_success_or_error_cannot_affect_other_warning(panel, qtbot):
+    a = request(panel, qtbot, 1)
+    b = request(panel, qtbot, 2)
+    assert not panel.set_evidence_result(a, text='late success')
+    assert not panel.justification.isEnabled()
+    assert not panel.set_evidence_result(a, error='late error')
+    assert panel.set_evidence_result(b, text='correct')
+    panel.justification.setPlainText('Current')
+    panel.save_draft.click()
+    assert panel.warning_drafts()[0].evidence == b
+    c = request(panel, qtbot, 1)
+    assert panel.set_evidence_result(c, error='inventory changed; refresh review')
+    assert not panel.warning_drafts() and not panel.evidence_tabs.isTabEnabled(2)
+    assert 'discarded' in panel.draft_count.text()
+    d = request(panel, qtbot, 1)
+    assert panel.set_evidence_result(d, text='retry')
+    assert not panel.save_draft.isEnabled()  # refresh required after refusal
+    panel.clear()
+    assert not panel.warning_drafts() and not panel.evidence_tabs.isTabEnabled(2)
+
+
+def test_draft_controls_refuse_nonwarnings_missing_evidence_acknowledged_or_incomplete(panel, payload, qtbot):
+    for row in (0, 3, 4, 5):
+        a = request(panel, qtbot, row)
+        panel.set_evidence_result(a, text='not a warning')
+        assert not panel.evidence_tabs.isTabEnabled(2)
+        assert not panel.save_draft.isEnabled()
+    for change in ('no_refs', 'acknowledged', 'incomplete', 'wrong_severity'):
+        updated = deepcopy(payload)
+        finding = updated['inventory']['scopes'][1]['findings'][0]
+        if change == 'no_refs':
+            finding['evidence'] = []
+        elif change == 'acknowledged':
+            finding['assessment']['acknowledged'] = True
+        elif change == 'wrong_severity':
+            finding['assessment']['severity'] = 'mandatory'
+        else:
+            updated['inventory']['scopes'][3]['capture_state'] = 'incomplete'
+        panel.set_summary(updated)
+        select_filter(panel.outcome_filter, 'all')
+        panel.table.selectRow(1)
+        assert not panel.evidence_tabs.isTabEnabled(2)
+        assert not panel.save_draft.isEnabled()
