@@ -126,9 +126,11 @@ def test_hover_and_the_pinned_cell_add_the_connections(qtbot, core):
     v = _view(qtbot, core)
     _show(qtbot, v, 2)
     cell = v.canvas.cell_at(3, 2)
-    assert v.canvas.cell_text(cell) == 'I 3  J 2  K 2   PRESSURE 11 barsa   INJ connection · open (ICON status 2)'
+    said = ('I 3  J 2  K 2   PRESSURE 11 barsa   fail · geometry: nonpositive bulk volume'    # #231: QC first
+            '   warn · petrophysics: porosity range   INJ connection · open (ICON status 2)')
+    assert v.canvas.cell_text(cell) == said
     v.pin(cell)
-    assert v.pin_label.text() == 'I 3  J 2  K 2   PRESSURE 11 barsa   INJ connection · open (ICON status 2)'
+    assert v.pin_label.text() == said
     kinds = [(t.get('marker') or {}).get('symbol') for t in v.canvas._figure['data'] if t.get('type') == 'scatter']
     assert kinds[-1] == 'diamond' and 'circle' in kinds and 'circle-open' in kinds     # the pin drawn on top
     v.wells_check.setChecked(False)
