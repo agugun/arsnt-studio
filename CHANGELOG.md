@@ -3,6 +3,8 @@
 ## Unreleased
 - Add capability-checked Studio adapter operations for explicit Core fluid draft evidence registration, historical receipt lookup and stdin preflight; validate exact intent/evidence binding and preserve every Core blocker without changing approvals (#259)
 
+- Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `90dc76f` (adding `fluid review-register`, `fluid review-receipt`, and `fluid review-preflight` from `agugun/arsnt#602`/`#604`), assert the new declarations in `tests/test_cross_repo_contract.py`, and finalize `docs/COMPATIBILITY.md` `v1.3.0 (pre-release)` pair pins (`Studio 29577e2` / `Core 90dc76f`) (#258)
+
 - Add contextual in-memory draft warning justifications after exact evidence inspection in native fluid review; preserve unresolved blockers and discard on refresh or refusal (#255)
 
 - Simulation run: the "Restart state" tab stops a slice read that a newer one replaces, ending its Core process, and keeps Core's last 32 slice answers for the run, shown again without asking Core and noted in the status line ("from this session's cache: Refresh to read again"). A region slice takes its whole slice from them. They go on Refresh, a new run or listing, or when the workspace's storage paths change; refusals aren't kept (#252)
