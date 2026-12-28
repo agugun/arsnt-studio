@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Add an optional contextual Check review readiness action in native Fluid Review, displaying Core draft evidence, unresolved blockers and the separate legacy guard; discard results when the review or saved draft edits change (#262)
 - Add capability-checked Studio adapter operations for explicit Core fluid draft evidence registration, historical receipt lookup and stdin preflight; validate exact intent/evidence binding and preserve every Core blocker without changing approvals (#259)
 
 - Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `90dc76f` (adding `fluid review-register`, `fluid review-receipt`, and `fluid review-preflight` from `agugun/arsnt#602`/`#604`), assert the new declarations in `tests/test_cross_repo_contract.py`, and finalize `docs/COMPATIBILITY.md` `v1.3.0 (pre-release)` pair pins (`Studio 29577e2` / `Core 90dc76f`) (#258)
