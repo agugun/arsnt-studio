@@ -784,6 +784,30 @@ class StudyReader:
         self._same_workspace()
         return stdout, result.returncode
 
+    def read_fluid_auto_review(self, version_id):
+        """Discover current submission evidence without registration or writes."""
+        from . import fluid_auto_review as auto
+
+        if type(version_id) is not int or version_id <= 0:
+            raise ValueError('Invalid fluid revision ID.')
+        executable = self._verified_cli()
+        auto.check_declaration(self.contract)
+        stdout, code = self._fluid_draft_operation(
+            executable, ['fluid', 'auto-review', str(version_id), '--json'])
+        return auto.parse_capture(stdout, code, version_id)
+
+    def check_fluid_auto_preflight(self, summary, receipt, drafts):
+        """Check the exact discovered receipt; never register on this path."""
+        from . import fluid_preflight as fp
+
+        request, batch = fp.prepare_request(summary, drafts)
+        receipt = fp.parse_receipt(json.dumps(receipt), 0, summary, register=False)
+        executable = self._verified_cli()
+        fp.check_declaration(self.contract, 'fluid review-preflight')
+        stdout, code = self._fluid_draft_operation(
+            executable, ['fluid', 'review-preflight', '--request-stdin', '--json'], request=request)
+        return fp.parse_preflight(stdout, code, summary, receipt, batch)
+
     def read_fluid_review_receipt(self, summary):
         """Historical receipt only; does not establish source freshness."""
         from . import fluid_preflight as fp

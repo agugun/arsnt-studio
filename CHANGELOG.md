@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Discover and display current automatic fluid draft QC evidence in native Review, reusing its exact receipt for read-only readiness checks with an explicit live-review fallback (#268)
+
 - Add `Operational Controls` and `History Alignment` tabs, deterministic CSV exports (`Export Controls CSV…`, `Export History CSV…`), and double-click observed-vs-simulated overlay to `NativeSimQCView` with graceful older-Core degradation (#269)
 
 - Add `ActivityTimelinePanel` (`arsnt_studio/activity_view.py`) on the Activity tab with Task, Actor, Origin (`Human approval` / `AI / agent` / `System / Core`), and search filtering, explicit Core `study_events` 100-row history-limit indicator, refresh deduplication, and study-switch isolation (#266)
