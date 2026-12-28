@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add contextual in-memory draft warning justifications after exact evidence inspection in native fluid review; preserve unresolved blockers and discard on refresh or refusal (#255)
+
 - Refresh `docs/COMPATIBILITY.md` `v1.3.0 (pre-release)` pair pins to `Studio 691a725` / `Core 0c4ee12` and record the verified automated M5 release-gate matrix across Core and Studio (#253)
 
 - Plot selected captured PVT curve findings with exact Core-reported violating pairs, units and source-row selection in native Review findings; retain raw evidence and refuse unsupported plots (#249)
