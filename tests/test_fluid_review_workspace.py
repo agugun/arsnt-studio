@@ -152,3 +152,46 @@ def test_preview_is_bounded():
     assert _preview({'value': 'short'}) == '{\n  "value": "short"\n}'
     out = _preview({'value': 'x' * 100000}, limit=100)
     assert len(out) < 300 and 'Preview truncated' in out
+
+
+def test_contextual_warning_draft_real_core_fixture_no_writes(qtbot, workspace, monkeypatch, capture):
+    review = FluidReviewWorkspace()
+    qtbot.addWidget(review)
+    calls = []
+    monkeypatch.setattr(backend.StudyReader, 'read_fluid_review_summary',
+                        lambda _, version, rid: _summary(capture, version, rid))
+
+    def read(reader, summary, scope):
+        calls.append(scope)
+        return _evidence(capture, summary, scope)
+
+    monkeypatch.setattr(backend.StudyReader, 'read_fluid_review_evidence', read)
+    before_db = workspace.database.read_bytes()
+    before_store = {p: p.read_bytes() for p in workspace.file_store.rglob('*') if p.is_file()}
+    review.set_target(workspace, 1)
+    review.activate()
+    panel = review.panel
+    qtbot.waitUntil(lambda: panel.model.rowCount() > 0)
+    panel.outcome_filter.setCurrentIndex(panel.outcome_filter.findData('material_warning'))
+    panel.table.selectRow(0)
+    scope, finding = panel._selected()
+    assert panel.evidence_tabs.isTabEnabled(2) and not panel.justification.isEnabled()
+    panel.inspect.click()
+    qtbot.waitUntil(panel.justification.isEnabled)
+    panel.justification.setPlainText('Synthetic engineering rationale')
+    panel.save_draft.click()
+    draft, = panel.warning_drafts()
+    assert calls == [scope]
+    assert draft.evidence.scope == scope
+    assert draft.evidence.finding_sha256 == finding['assessment']['finding_sha256']
+    assert draft.evidence.inventory_sha256 == review._summary['inventory_sha256']
+    assert finding['assessment']['acknowledged'] is False
+    assert finding['assessment']['blocker'] == 'material_warning_unacknowledged'
+    assert workspace.database.read_bytes() == before_db
+    assert {p: p.read_bytes() for p in workspace.file_store.rglob('*') if p.is_file()} == before_store
+    review.refresh_button.click()
+    assert not panel.warning_drafts()
+    qtbot.waitUntil(lambda: panel.model.rowCount() > 0)
+    assert not panel.warning_drafts()
+    review.set_target(workspace, 2)
+    assert not panel.warning_drafts()

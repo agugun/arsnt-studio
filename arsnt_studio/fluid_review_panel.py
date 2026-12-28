@@ -5,7 +5,7 @@ off-thread. The panel has no Core, database, policy or approval authority.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtWidgets import (
@@ -51,17 +51,33 @@ class EvidenceRequest:
     evidence_refs: tuple[tuple[str, str, str], ...]  # source, SHA-256, JSON Pointer
 
 
+@dataclass(frozen=True)
+class WarningDraft:
+    """Local confirmed intent, not a Core acknowledgment or decision."""
+    evidence: EvidenceRequest
+    justification: str
+    confirmed: bool = field(default=True, init=False)
+
+
 class FindingRows(QAbstractTableModel):
-    HEADERS = ('Scope', 'Finding', 'Category', 'Severity', 'Outcome', 'Reason')
+    HEADERS = ('Scope', 'Finding', 'Category', 'Severity', 'Outcome', 'Reason', 'Justification')
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.rows = []
+        self.draft_keys = set()
 
     def replace(self, rows):
         self.beginResetModel()
         self.rows = list(rows)
         self.endResetModel()
+
+    def set_draft_keys(self, keys):
+        self.draft_keys = set(keys)
+        if self.rows:
+            column = len(self.HEADERS) - 1
+            self.dataChanged.emit(self.index(0, column), self.index(len(self.rows) - 1, column),
+                                  [Qt.DisplayRole, Qt.ToolTipRole])
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
@@ -82,7 +98,8 @@ class FindingRows(QAbstractTableModel):
         values = (SCOPE_LABELS.get(scope, scope), rule['description'], assessment['category'].replace('_', ' ').capitalize(),
                   assessment['severity'].capitalize(),
                   OUTCOME_LABELS.get(assessment['outcome'], assessment['outcome']),
-                  assessment['reason'].replace('_', ' '))
+                  assessment['reason'].replace('_', ' '),
+                  'Draft saved' if (scope, assessment['finding_sha256']) in self.draft_keys else '')
         if role in (Qt.DisplayRole, Qt.ToolTipRole):
             return values[index.column()]
         return None
@@ -98,6 +115,9 @@ class FluidReviewPanel(QWidget):
         self._all = []
         self._generation = 0
         self._pending = None
+        self._verified_request = None
+        self._drafts = {}
+        self._drafts_refused = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -126,6 +146,8 @@ class FluidReviewPanel(QWidget):
 
         self.count = _label()
         root.addWidget(self.count)
+        self.draft_count = _label()
+        root.addWidget(self.draft_count)
         self.model = FindingRows(self)
         self.table = QTableView()
         self.table.setModel(self.model)
@@ -135,7 +157,7 @@ class FluidReviewPanel(QWidget):
         self.table.setAlternatingRowColors(True)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
-        for column, width in enumerate((175, 305, 130, 100, 130, 200)):
+        for column, width in enumerate((175, 305, 130, 100, 130, 200, 120)):
             self.table.setColumnWidth(column, width)
 
         details = QWidget()
@@ -155,6 +177,24 @@ class FluidReviewPanel(QWidget):
         self.curve_view = CurveEvidenceView(self)
         self.evidence_tabs.addTab(self.curve_view, 'Curve evidence')
         self.evidence_tabs.setTabEnabled(1, False)
+        self.warning_tab = QWidget()
+        warning_layout = QVBoxLayout(self.warning_tab)
+        self.draft_note = _label()
+        warning_layout.addWidget(self.draft_note)
+        self.justification = QPlainTextEdit()
+        self.justification.setPlaceholderText('Enter the engineering reason for accepting this warning…')
+        warning_layout.addWidget(self.justification, 1)
+        draft_actions = QHBoxLayout()
+        self.save_draft = QPushButton('Save draft justification')
+        self.remove_draft = QPushButton('Remove draft')
+        draft_actions.addWidget(self.save_draft)
+        draft_actions.addWidget(self.remove_draft)
+        draft_actions.addStretch(1)
+        warning_layout.addLayout(draft_actions)
+        self.evidence_tabs.addTab(self.warning_tab, 'Warning justification')
+        self.justification.textChanged.connect(self._draft_buttons)
+        self.save_draft.clicked.connect(self._save_draft)
+        self.remove_draft.clicked.connect(self._remove_draft)
         detail_layout.addWidget(self.evidence_tabs, 1)
         splitter = QSplitter(Qt.Vertical)
         splitter.addWidget(self.table)
@@ -171,6 +211,7 @@ class FluidReviewPanel(QWidget):
     def _invalidate_evidence(self):
         self._generation += 1
         self._pending = None
+        self._verified_request = None
         self.evidence.clear()
         self.curve_view.replace(None)
         self.evidence_tabs.setCurrentIndex(0)
@@ -181,6 +222,8 @@ class FluidReviewPanel(QWidget):
         """Invalidate every pending result when the model/workspace changes."""
         self._summary = None
         self._all = []
+        self._drafts.clear()
+        self._drafts_refused = False
         self._invalidate_evidence()
         self.model.replace([])
         self.scope_filter.blockSignals(True)
@@ -194,6 +237,7 @@ class FluidReviewPanel(QWidget):
         self.scope_status.hide()
         self.count.clear()
         self.selection.setText('Select a finding to inspect its evidence.')
+        self._sync_draft()
 
     def set_summary(self, summary):
         """Controller must supply a validated draft-only version-1 summary."""
@@ -255,6 +299,7 @@ class FluidReviewPanel(QWidget):
                            f'{mandatory} mandatory failure{"s" if mandatory != 1 else ""} · {warnings} material warning{"s" if warnings != 1 else ""} · '
                            f'{unavailable} not evaluated' if self._summary else '')
         self.selection.setText('Select a finding to inspect its evidence.' if rows else 'No matching findings.')
+        self._sync_draft()
 
     def _selected(self):
         rows = self.table.selectionModel().selectedRows()
@@ -267,6 +312,7 @@ class FluidReviewPanel(QWidget):
         selected = self._selected()
         if selected is None:
             self.selection.setText('Select a finding to inspect its evidence.')
+            self._sync_draft()
             return
         scope, finding = selected
         a = finding['assessment']
@@ -278,6 +324,7 @@ class FluidReviewPanel(QWidget):
         self.evidence.setPlainText('\n'.join(f"{r['source']} · {r['anchor']}\nSHA-256: {r['sha256']}" for r in refs)
                                    or 'No evidence reference recorded for this finding.')
         self.inspect.setEnabled(bool(self._summary and refs and a['finding_sha256']))
+        self._sync_draft()
 
     def _request(self):
         selected = self._selected()
@@ -293,6 +340,8 @@ class FluidReviewPanel(QWidget):
             tuple((r['source'], r['sha256'], r['anchor']) for r in finding['evidence']),
         )
         self._pending = request
+        self._verified_request = None
+        self._sync_draft()
         self.curve_view.replace(None)
         self.evidence_tabs.setCurrentIndex(0)
         self.evidence_tabs.setTabEnabled(1, False)
@@ -306,6 +355,15 @@ class FluidReviewPanel(QWidget):
             return False
         self._pending = None
         self.inspect.setEnabled(True)
+        if error:
+            # A current refusal may mean the displayed inventory is stale.
+            # Do not retain or prepare any intents until the next fresh review.
+            self._drafts.clear()
+            self._drafts_refused = True
+            self._verified_request = None
+        else:
+            self._verified_request = request
+        self._sync_draft()
         self.evidence.setPlainText(f'Evidence unavailable: {error}' if error else text)
         if not error and curve is not None:
             self.curve_view.replace(curve)
@@ -314,3 +372,83 @@ class FluidReviewPanel(QWidget):
         elif not error and request.scope == 'fluid.stored_curves.preview':
             self.evidence.setPlainText('Curve plot unavailable for this evidence; raw evidence follows.\n\n' + text)
         return True
+
+    def _draft_key(self):
+        """Only present Core-reported material warning intent affordances."""
+        if not self._summary or self._drafts_refused:
+            return None
+        selected = self._selected()
+        if not selected:
+            return None
+        scopes = self._summary['inventory']['scopes']
+        if [s['scope'] for s in scopes] != list(SCOPE_LABELS) or any(s['capture_state'] != 'recorded' for s in scopes):
+            return None
+        scope, finding = selected
+        a = finding['assessment']
+        if (a['outcome'] == 'material_warning' and a['blocker'] == 'material_warning_unacknowledged'
+                and a['severity'] == 'material' and a.get('acknowledged') is False
+                and finding['evidence'] and a['finding_sha256']):
+            return scope, a['finding_sha256']
+        return None
+
+    def _draft_verified(self, key):
+        req = self._verified_request
+        if key is None or req is None or not self._summary:
+            return False
+        inv = self._summary['inventory']
+        scope, finding = self._selected()
+        return (key == (req.scope, req.finding_sha256) and
+                (req.version_id, req.review_id, req.revision_sha256, req.inventory_sha256) ==
+                (inv['version_id'], inv['review_id'], inv['revision_sha256'], self._summary['inventory_sha256']) and
+                req.rule_id == finding['rule']['rule_id'] and req.evidence_refs ==
+                tuple((r['source'], r['sha256'], r['anchor']) for r in finding['evidence']))
+
+    def warning_drafts(self):
+        """Return the current local immutable draft intents (never sent to Core)."""
+        return tuple(self._drafts[k] for k in sorted(self._drafts))
+
+    def _draft_buttons(self):
+        key = self._draft_key()
+        verified = self._draft_verified(key)
+        text = self.justification.toPlainText()
+        saved = self._drafts.get(key)
+        self.save_draft.setEnabled(verified and bool(text.strip()) and
+                                   (saved is None or text != saved.justification))
+        self.remove_draft.setEnabled(saved is not None)
+        prefix = ('Unsaved changes; the saved draft is retained. ' if saved and text != saved.justification
+                  else 'Draft saved for this exact finding. ' if saved else '')
+        self.draft_note.setText(prefix +
+            ('Save confirms only a local draft intent; the warning remains unresolved. '
+             'Unsaved text is discarded when changing findings.' if verified else
+             'Inspect the exact evidence before entering or editing a justification.'))
+
+    def _sync_draft(self):
+        key = self._draft_key()
+        self.model.set_draft_keys(self._drafts)
+        self.draft_count.setVisible(bool(self._summary))
+        count = len(self._drafts)
+        self.draft_count.setText('Draft justifications discarded after evidence refusal. Refresh review.'
+                                 if self._drafts_refused else
+                                 f'{count} draft warning justification{"s" if count != 1 else ""} · '
+                                 'Not submitted. Refresh discards drafts.')
+        self.evidence_tabs.setTabEnabled(2, key is not None)
+        saved = self._drafts.get(key)
+        self.justification.blockSignals(True)
+        self.justification.setPlainText(saved.justification if saved else '')
+        self.justification.blockSignals(False)
+        self.justification.setEnabled(self._draft_verified(key))
+        self._draft_buttons()
+
+    def _save_draft(self):
+        key = self._draft_key()
+        text = self.justification.toPlainText()
+        if not self._draft_verified(key) or not text.strip():
+            return
+        self._drafts[key] = WarningDraft(self._verified_request, text)
+        self._sync_draft()
+
+    def _remove_draft(self):
+        key = self._draft_key()
+        if key is not None and key in self._drafts:
+            del self._drafts[key]
+            self._sync_draft()
