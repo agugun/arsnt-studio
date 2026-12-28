@@ -123,6 +123,42 @@
         "1": "refused or failed, the reason on stderr"
       }
     },
+    "fluid review-data": {
+      "args": "<version_id> --review-id ID --json",
+      "json": [
+        "schema",
+        "inventory",
+        "inventory_sha256"
+      ],
+      "dataset_schema": {
+        "name": "arsnt.fluid_review_summary",
+        "version": 1
+      },
+      "exit": {
+        "0": "read-only draft findings (including failures or unavailable diagnostics)",
+        "1": "refused or failed, the reason on stderr"
+      }
+    },
+    "fluid review-evidence": {
+      "args": "<version_id> --review-id ID --scope SCOPE --inventory-sha256 SHA256 --json",
+      "json": [
+        "schema",
+        "version_id",
+        "review_id",
+        "revision_sha256",
+        "inventory_sha256",
+        "engineering_acceptance",
+        "evidence"
+      ],
+      "dataset_schema": {
+        "name": "arsnt.fluid_review_evidence",
+        "version": 1
+      },
+      "exit": {
+        "0": "exact selected-scope evidence for the requested inventory",
+        "1": "refused or failed, including changed inventory; reason on stderr"
+      }
+    },
     "res qc-data": {
       "args": "<version_id> --json",
       "json": [
@@ -213,7 +249,7 @@
       ],
       "exit": {
         "0": "the listing, or the slice asked for",
-        "1": "refused or failed (no restart file, grid mismatch, step or keyword not written, slice outside the grid), the reason on stderr"
+        "1": "refused or failed (no restart file, grid mismatch, step or keyword not written, slice outside the grid, region not in the run's INIT file), the reason on stderr"
       }
     },
     "deck qc-data": {

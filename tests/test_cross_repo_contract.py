@@ -265,3 +265,24 @@ def test_results_state_contract_declared_and_optional_for_older_core():
         mod.check_declaration(older)
 
 
+# --- M5.10: Fluid review transport commands (Core #580; Studio #234/#237/#241) ---
+
+def test_fluid_review_transport_commands_declared_and_optional_for_older_core():
+    from arsnt_studio import fluid_review_data
+
+    contract = _canonical_core_v1_contract()
+    assert 'fluid review-data' in contract['commands']
+    assert 'fluid review-evidence' in contract['commands']
+    fluid_review_data.check_declaration(contract)
+
+    # Older Core omitting either fluid review command raises ValueError without affecting any QC dataset reader
+    for omitted in ('fluid review-data', 'fluid review-evidence'):
+        older = copy.deepcopy(contract)
+        del older['commands'][omitted]
+        with pytest.raises(ValueError):
+            fluid_review_data.check_declaration(older)
+        for _cmd_name, mod, _method in READER_MATRIX:
+            mod.check_declaration(older)
+
+
+

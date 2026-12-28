@@ -152,7 +152,7 @@ def test_m5_packaging_license_and_retired_asset_hygiene():
             assert 'troll' not in p.name.lower(), f'Retired asset found: {p}'
 
     # All native QC data modules import cleanly (pure stdlib; no numpy/pandas requirement)
-    from arsnt_studio import fluid_data, init_data, rock_data, sim_data, sim_state_data, well_data
+    from arsnt_studio import fluid_data, fluid_review_data, init_data, rock_data, sim_data, sim_state_data, well_data
 
-    for mod in (fluid_data, rock_data, well_data, sim_data, init_data, sim_state_data):
+    for mod in (fluid_data, fluid_review_data, rock_data, well_data, sim_data, init_data, sim_state_data):
         assert mod is not None
