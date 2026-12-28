@@ -358,9 +358,11 @@ class Studio(QMainWindow):
         self.tabs.addTab(work, make_icon('folder'), 'Workspace && outputs')
 
         # 4: Activity
+        from .activity_view import ActivityTimelinePanel
         self.events = make_table(['At', 'Task', 'Event', 'Actor', 'Detail'])
         self.events.itemSelectionChanged.connect(lambda: self._inspect_table_row('Activity Event', self.events))
-        self.tabs.addTab(self.events, make_icon('activity'), 'Activity')
+        self.activity_panel = ActivityTimelinePanel(self.events)
+        self.tabs.addTab(self.activity_panel, make_icon('activity'), 'Activity')
 
         # 5: Unified Reviews (Pending reviews + Review feedback + interactive Core review controls)
         self.reviews_page = QWidget()
@@ -1508,7 +1510,7 @@ class Studio(QMainWindow):
         mapping = {
             self.workflow_page: ('Workflow Task', self.workflow),
             self.artifact_page: ('Artifact', self.artifact_table),
-            self.events: ('Activity Event', self.events),
+            self.activity_panel: ('Activity Event', self.events),
         }
         if page is self.reviews_page:
             if self.feedback.selectedItems():
@@ -2586,11 +2588,7 @@ class Studio(QMainWindow):
             theme=self.theme_name,
         )
         self.display_requests()
-        fill_table(
-            self.events,
-            [[e['at'], e['task'], e['event'], e['actor'], e['detail']] for e in snap['events']],
-            theme=self.theme_name,
-        )
+        self.activity_panel.set_events(snap['events'], study_name=st.get('name'))
         if 'reviews' in snap or self.review_thread_id is None:
             self.display_feedback(snap)
         if 'reviews' in snap:
