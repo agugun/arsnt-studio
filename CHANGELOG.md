@@ -6,6 +6,8 @@
 
 - Tests: each test's windows are deleted after it, not only closed. A closed Studio window was kept alive by its own signal connections, so every later test built its windows more slowly: the suite in one process took about 51 minutes and now takes about 3. The tmux tests wait until the stand-in client is in raw mode, so a paste can't be lost before it. CI runs the full suite on Python 3.12 and a short install, compile and import check on 3.11, under the same check names (#240)
 
+- Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `c9c63db` (adding `fluid review-data` and `fluid review-evidence` from `agugun/arsnt#580` plus updated `results state` metadata), verify `fluid_review_data` contract declaration and older-Core degradation in `tests/test_cross_repo_contract.py` and `tests/test_m5_release_gates.py`, and update the v1.3.0 pre-release pair pins in `docs/COMPATIBILITY.md` (#241)
+
 - Add live Core–Studio paired read-only integration test (`tests/test_m5_live_core_pair.py`, `@pytest.mark.real_core`) verifying real `contract`, `well qc-data`, `results qc-data`, and `deck qc-data` end-to-end with unchanged SQLite SHA-256, and record the v1.3.0 pre-release development pair and remaining release gates in `docs/COMPATIBILITY.md` (#232)
 
 - Add automated offline M5 release-gate verification suite (`tests/test_m5_release_gates.py`) covering schema 25/26/27 negotiation and refusal, Remaster/ResInsight handoff preservation, approval/failed-run/stale-acceptance isolation across native QC views, and packaging/license/import hygiene (#229)
