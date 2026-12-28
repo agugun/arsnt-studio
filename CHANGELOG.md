@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add live Core–Studio paired read-only integration test (`tests/test_m5_live_core_pair.py`, `@pytest.mark.real_core`) verifying real `contract`, `well qc-data`, `results qc-data`, and `deck qc-data` end-to-end with unchanged SQLite SHA-256, and record the v1.3.0 pre-release development pair and remaining release gates in `docs/COMPATIBILITY.md` (#232)
+
 - Add automated offline M5 release-gate verification suite (`tests/test_m5_release_gates.py`) covering schema 25/26/27 negotiation and refusal, Remaster/ResInsight handoff preservation, approval/failed-run/stale-acceptance isolation across native QC views, and packaging/license/import hygiene (#229)
 
 - Simulation run: the "Restart state" tab marks the geo model's warn and fail QC findings in their cells as Core lists them (agugun/arsnt#578): outline squares, red for fail and amber for warn, a layer finding on its whole layer, with a "QC" checkbox; hover and the pinned cell name each cell's findings, and a "Geo QC findings" row lists them with what of each is in the slice, or gives Core's reason. The native canvas draws a "square" marker (#231)
