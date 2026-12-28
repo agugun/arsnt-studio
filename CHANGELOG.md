@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Display pending, failed and unavailable automatic fluid QC lifecycle observations in native Review; offer exact-submission retry only from a compatible Core contract and preserve existing review/approval gates (#276)
+
 - Add run-lifecycle summary bar and direct `Open Run in ResInsight` handoff (`resinsight_run_requested`) to `NativeSimQCView` wired to `StudioWindow.open_in_resinsight(run_id=...)`, and sync `tests/fixtures/contract-1-schema-27.json` & `docs/COMPATIBILITY.md` with Core `8cdefd5` (`region_references` on `deck qc-data`) (#274)
 
 - Discover and display current automatic fluid draft QC evidence in native Review, reusing its exact receipt for read-only readiness checks with an explicit live-review fallback (#268)
