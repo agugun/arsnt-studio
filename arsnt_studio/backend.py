@@ -771,6 +771,50 @@ class StudyReader:
                                           '--inventory-sha256', summary['inventory_sha256'], '--json'])
         return parse_evidence(result.stdout, result.returncode, summary, scope, result.stderr)
 
+    def _fluid_draft_operation(self, executable, args, *, request=None):
+        """Run only a verified, declared draft operation; never log intent text."""
+        self._same_workspace()
+        try:
+            result = subprocess.run([executable, '--config', str(self.connection.config), *args],
+                                    cwd=self.connection.working_dir, capture_output=True,
+                                    input=request, timeout=60)
+            stdout = result.stdout.decode('utf-8')
+        except (OSError, UnicodeError, subprocess.SubprocessError):
+            raise ValueError('Core fluid draft operation failed or timed out. Refresh review.') from None
+        self._same_workspace()
+        return stdout, result.returncode
+
+    def read_fluid_review_receipt(self, summary):
+        """Historical receipt only; does not establish source freshness."""
+        from . import fluid_preflight as fp
+
+        args = fp.receipt_args(summary, register=False)
+        executable = self._verified_cli()
+        fp.check_declaration(self.contract, 'fluid review-receipt')
+        stdout, code = self._fluid_draft_operation(executable, args)
+        return fp.parse_receipt(stdout, code, summary, register=False)
+
+    def check_fluid_review_preflight(self, summary, drafts):
+        """Explicit action only: register draft evidence, then read preflight.
+
+        Call on a worker only after user initiation. A successful registration
+        can remain even if the following read refuses; it is never acceptance.
+        """
+        from . import fluid_preflight as fp
+
+        request, batch = fp.prepare_request(summary, drafts)
+        args = fp.receipt_args(summary, register=True)
+        executable = self._verified_cli()
+        fp.check_declaration(self.contract, 'fluid review-register', 'fluid review-preflight')
+        stdout, code = self._fluid_draft_operation(executable, args)
+        receipt = fp.parse_receipt(stdout, code, summary, register=True)
+        try:
+            stdout, code = self._fluid_draft_operation(
+                executable, ['fluid', 'review-preflight', '--request-stdin', '--json'], request=request)
+            return fp.parse_preflight(stdout, code, summary, receipt, batch)
+        except ValueError as exc:
+            raise ValueError(f'Draft evidence registered; preflight unavailable. {exc}') from None
+
     def read_rock_qc_data(self, version_id: int) -> dict:
         """Read one declared dataset. Run on a worker with its own StudyReader."""
         from .rock_data import check_declaration, parse_dataset
