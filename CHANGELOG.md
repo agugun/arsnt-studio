@@ -26,6 +26,8 @@
 
 - Show Geological, Fluid, Rock and Well model revisions together in Study Overview with recorded status and QC report presence, plus explicit one-click QA/QC navigation for multiple pending revisions; no baseline or approval policy change (#212)
 
+- Add a standalone native fluid review panel with scope/outcome filtering, Core-reported blocker focus, exact finding references and selection-bound evidence requests; no approval or existing workspace integration yet (#237)
+
 - Workbench: Core's metadata, views and clicks are read off the GUI thread, one at a time, on the workbench's own thread; the last picture stays, greyed, under "Asking ARSNT Core…" while it waits, the controls stay usable, a click on the old picture is ignored, and an answer (or error) for a view, revision or session no longer shown is dropped. Writes and the decision stay as they were (#214)
 
 - Display Core's additive deck/initialization consistency checks (`Deck Checks` tab and failure banner in `NativeInitQCView`) and add deterministic CSV export (`export_deck_checks_csv`, `Export Checks CSV…` in `init_data.py`/`init_view.py`), degrading gracefully when omitted by older Core versions (#209)
