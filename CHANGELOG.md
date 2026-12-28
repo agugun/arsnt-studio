@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+
+- Add `ActivityTimelinePanel` (`arsnt_studio/activity_view.py`) on the Activity tab with Task, Actor, Origin (`Human approval` / `AI / agent` / `System / Core`), and search filtering, explicit Core `study_events` 100-row history-limit indicator, refresh deduplication, and study-switch isolation (#266)
+
 - Add an optional contextual Check review readiness action in native Fluid Review, displaying Core draft evidence, unresolved blockers and the separate legacy guard; discard results when the review or saved draft edits change (#262)
 - Add capability-checked Studio adapter operations for explicit Core fluid draft evidence registration, historical receipt lookup and stdin preflight; validate exact intent/evidence binding and preserve every Core blocker without changing approvals (#259)
 
