@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Add an optional contextual Check review readiness action in native Fluid Review, displaying Core draft evidence, unresolved blockers and the separate legacy guard; discard results when the review or saved draft edits change (#262)
 - Add capability-checked Studio adapter operations for explicit Core fluid draft evidence registration, historical receipt lookup and stdin preflight; validate exact intent/evidence binding and preserve every Core blocker without changing approvals (#259)
 
 - Add `Material Balance` tab, mismatch banner, `Export Material Balance CSV…`, and `Timestep Sizes` convergence plot (`step_series`, `cnv_max`, `mb_max`) to `NativeSimQCView` with graceful older-Core degradation (#263)
