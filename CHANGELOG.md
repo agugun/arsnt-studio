@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `Material Balance` tab, mismatch banner, `Export Material Balance CSV…`, and `Timestep Sizes` convergence plot (`step_series`, `cnv_max`, `mb_max`) to `NativeSimQCView` with graceful older-Core degradation (#263)
+
 - Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `90dc76f` (adding `fluid review-register`, `fluid review-receipt`, and `fluid review-preflight` from `agugun/arsnt#602`/`#604`), assert the new declarations in `tests/test_cross_repo_contract.py`, and finalize `docs/COMPATIBILITY.md` `v1.3.0 (pre-release)` pair pins (`Studio 29577e2` / `Core 90dc76f`) (#258)
 
 - Add contextual in-memory draft warning justifications after exact evidence inspection in native fluid review; preserve unresolved blockers and discard on refresh or refusal (#255)

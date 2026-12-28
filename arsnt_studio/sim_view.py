@@ -121,6 +121,12 @@ class NativeSimQCView(QWidget):
         self.export_checks_btn.clicked.connect(self._export_checks_dialog)
         self.export_checks_btn.setEnabled(False)
         ctrl.addWidget(self.export_checks_btn)
+
+        self.export_mb_btn = QPushButton('Export Material Balance CSV…')
+        self.export_mb_btn.setToolTip('Export Core independent material balance reconciliation as CSV')
+        self.export_mb_btn.clicked.connect(self._export_mb_dialog)
+        self.export_mb_btn.setEnabled(False)
+        ctrl.addWidget(self.export_mb_btn)
         root.addLayout(ctrl)
 
         self.overlay_label = QLabel('')
@@ -134,24 +140,31 @@ class NativeSimQCView(QWidget):
         self.plot_tabs = QTabWidget()
         self.vector_canvas = NativePlotCanvas()
         self.field_canvas = NativePlotCanvas()
-        self._all_canvases = (self.vector_canvas, self.field_canvas)
+        self.convergence_canvas = NativePlotCanvas()
+        self._all_canvases = (self.vector_canvas, self.field_canvas, self.convergence_canvas)
         self.plot_tabs.addTab(self.vector_canvas, 'Selected Vector')
         self.plot_tabs.addTab(self.field_canvas, 'Field Overview')
+        self.plot_tabs.addTab(self.convergence_canvas, 'Timestep Sizes')
         splitter.addWidget(self.plot_tabs)
 
-        # Lower: Summary vectors, Summary checks, Log diagnostics, Numerical convergence, Output artifacts
+        # Lower: Summary vectors, Summary checks, Material balance, Log diagnostics, Numerical convergence, Output artifacts
         self.table_tabs = QTabWidget()
         self.vectors_table = _make_tree([
             'Vector', 'Scope', 'Quantity', 'Entity', 'Points',
             't_min (d)', 't_max (d)', 'Min', 'Max', 'Last',
         ])
         self.checks_table = _make_tree(['Vector', 'Check', 'Status', 'Detail'])
+        self.material_balance_table = _make_tree([
+            'Phase', 'Status', 'Initial IP', 'Final IP', 'Net Prod',
+            'Injected', 'Influx', 'Max Abs Res', 'Max Rel (%)', 'Worst Day', 'Detail',
+        ])
         self.log_table = _make_tree(['Field', 'Value'])
         self.numerical_table = _make_tree(['Metric', 'Value'])
         self.artifacts_table = _make_tree(['File', 'Type', 'Size (bytes)'])
 
         self.table_tabs.addTab(self.vectors_table, 'Summary Vectors')
         self.table_tabs.addTab(self.checks_table, 'Summary Checks')
+        self.table_tabs.addTab(self.material_balance_table, 'Material Balance')
         self.table_tabs.addTab(self.log_table, 'Log Diagnostics')
         self.table_tabs.addTab(self.numerical_table, 'Numerical Convergence')
         self.table_tabs.addTab(self.artifacts_table, 'Output Artifacts')
@@ -217,7 +230,10 @@ class NativeSimQCView(QWidget):
         self.vector_combo.blockSignals(False)
         for canvas in self._all_canvases:
             canvas.clear(message)
-        for tbl in (self.vectors_table, self.checks_table, self.log_table, self.numerical_table, self.artifacts_table):
+        for tbl in (
+            self.vectors_table, self.checks_table, self.material_balance_table,
+            self.log_table, self.numerical_table, self.artifacts_table,
+        ):
             tbl.clear()
         self._update_overlay_controls()
 
@@ -264,8 +280,15 @@ class NativeSimQCView(QWidget):
             and int((sc.get('counts') or {}).get('fail', 0) or 0) > 0
             else ''
         )
+        mb = dataset.get('material_balance')
+        mb_fail = (
+            'MATERIAL BALANCE FAILURES · '
+            if isinstance(mb, dict)
+            and int((mb.get('counts') or {}).get('fail', 0) or 0) > 0
+            else ''
+        )
         self.notice_label.setText(
-            f"{sc_fail}Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
+            f"{sc_fail}{mb_fail}Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
             f"{qc_note} · scope gaps: {gaps}"
         )
 
@@ -276,6 +299,12 @@ class NativeSimQCView(QWidget):
             self.field_canvas.set_figure(f_fig)
         else:
             self.field_canvas.clear('No stored field summary vectors for overview plot.')
+
+        step_fig = sd.timestep_size_figure(dataset)
+        if step_fig is not None:
+            self.convergence_canvas.set_figure(step_fig)
+        else:
+            self.convergence_canvas.clear('No report-step timestep series available in log diagnostics.')
 
         self._refresh_vector_combo()
 
@@ -309,6 +338,39 @@ class NativeSimQCView(QWidget):
                         _fmt(chk.get('check')),
                         _fmt(chk.get('status')),
                         _fmt(chk.get('detail')),
+                    ])
+
+        self.material_balance_table.clear()
+        mb = dataset.get('material_balance')
+        if not isinstance(mb, dict):
+            QTreeWidgetItem(self.material_balance_table, [
+                '—', 'not provided', '—', '—', '—', '—', '—', '—', '—', '—',
+                'not provided by this Core version',
+            ])
+        else:
+            mb_phases = [p for p in (mb.get('phases') or []) if isinstance(p, dict)]
+            if not mb_phases:
+                QTreeWidgetItem(self.material_balance_table, [
+                    '—', str(mb.get('status') or 'not_available'), '—', '—', '—', '—', '—', '—', '—', '—',
+                    str(mb.get('reason') or 'not available'),
+                ])
+            else:
+                for p in mb_phases:
+                    rel = p.get('max_rel_residual')
+                    rel_txt = f'{float(rel) * 100.0:.4g}%' if isinstance(rel, (int, float)) and not isinstance(rel, bool) else '—'
+                    detail = p.get('reason') or p.get('assumptions') or '—'
+                    QTreeWidgetItem(self.material_balance_table, [
+                        _fmt(p.get('phase')),
+                        _fmt(p.get('status')),
+                        _fmt(p.get('initial_in_place')),
+                        _fmt(p.get('final_in_place')),
+                        _fmt(p.get('net_produced')),
+                        _fmt(p.get('cumulative_injected')),
+                        _fmt(p.get('cumulative_influx')),
+                        _fmt(p.get('max_abs_residual')),
+                        rel_txt,
+                        _fmt(p.get('worst_time_days')),
+                        str(detail),
                     ])
 
         self.log_table.clear()
@@ -355,6 +417,10 @@ class NativeSimQCView(QWidget):
                     ('Solver time (s)', 'solver_time_s'),
                 ):
                     QTreeWidgetItem(self.numerical_table, [label, _fmt(num_diag.get(key))])
+                if num_diag.get('cnv_max') is not None:
+                    QTreeWidgetItem(self.numerical_table, ['Max CNV residual', _fmt(num_diag.get('cnv_max'))])
+                if num_diag.get('mb_max') is not None:
+                    QTreeWidgetItem(self.numerical_table, ['Max MB residual', _fmt(num_diag.get('mb_max'))])
                 warnings = num_diag.get('convergence_warnings') or []
                 if warnings:
                     for i, warn in enumerate(warnings, 1):
@@ -489,6 +555,29 @@ class NativeSimQCView(QWidget):
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, 'Could not export summary checks CSV', str(exc))
 
+    def export_material_balance_csv(self, path: str | Path) -> Path:
+        """Write Core independent material balance reconciliation to CSV at ``path``."""
+        if self._dataset is None:
+            raise ValueError('No simulation dataset loaded for material balance CSV export.')
+        csv_text = sd.export_material_balance_csv(self._dataset)
+        dest = Path(path)
+        dest.write_text(csv_text, encoding='utf-8')
+        return dest
+
+    def _export_mb_dialog(self) -> None:
+        if self._dataset is None:
+            return
+        run_id = (self._dataset.get('run') or {}).get('id', 'run')
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Export material balance reconciliation as CSV', f'run_{run_id}_material_balance.csv', 'CSV files (*.csv)',
+        )
+        if not path:
+            return
+        try:
+            self.export_material_balance_csv(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Could not export material balance CSV', str(exc))
+
     def _update_overlay_controls(self) -> None:
         has_ds = self._dataset is not None
         has_vec = bool(self.vector_combo.currentText().strip())
@@ -501,11 +590,18 @@ class NativeSimQCView(QWidget):
             and sc.get('status') == 'available'
             and any(isinstance(c, dict) for c in (sc.get('checks') or []))
         )
+        mb = self._dataset.get('material_balance') if has_ds else None
+        has_mb = (
+            isinstance(mb, dict)
+            and str(mb.get('status') or 'not_available') != 'not_available'
+            and any(isinstance(p, dict) for p in (mb.get('phases') or []))
+        )
         self.overlay_btn.setEnabled(has_ds and has_vec and len(self._overlay_vectors) < 6)
         self.clear_overlays_btn.setEnabled(bool(self._overlay_vectors))
         self.export_csv_btn.setEnabled(has_ds and has_active)
         self.export_numerical_btn.setEnabled(has_num)
         self.export_checks_btn.setEnabled(has_checks)
+        self.export_mb_btn.setEnabled(has_mb)
         if self._overlay_vectors:
             self.overlay_label.setText('Overlays: ' + ', '.join(self._overlay_vectors))
         else:
