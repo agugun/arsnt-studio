@@ -4,6 +4,8 @@
 
 - Discover and display current automatic fluid draft QC evidence in native Review, reusing its exact receipt for read-only readiness checks with an explicit live-review fallback (#268)
 
+- Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `d894d46` (35 commands, including `material_balance`, `operational_controls`, `history_alignment`, `fluid auto-review`, `independent_fip`, `depth_profiles`), extend live Core–Studio paired verification in `tests/test_m5_live_core_pair.py` for end-to-end M4 diagnostics, and update `docs/COMPATIBILITY.md` (`Studio 2602eb0` / `Core d894d46`) (#271)
+
 - Add `Operational Controls` and `History Alignment` tabs, deterministic CSV exports (`Export Controls CSV…`, `Export History CSV…`), and double-click observed-vs-simulated overlay to `NativeSimQCView` with graceful older-Core degradation (#269)
 
 - Add `ActivityTimelinePanel` (`arsnt_studio/activity_view.py`) on the Activity tab with Task, Actor, Origin (`Human approval` / `AI / agent` / `System / Core`), and search filtering, explicit Core `study_events` 100-row history-limit indicator, refresh deduplication, and study-switch isolation (#266)
