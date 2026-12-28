@@ -107,7 +107,81 @@ def parse_dataset(stdout: str, code: int, deck_id: int, stderr: str = '') -> dic
     _require(isinstance(data.get('counts'), dict), 'counts must be an object')
     _require(isinstance(data.get('scope_gaps'), list), 'scope_gaps must be a list')
     _require(isinstance(data.get('acceptance_gate'), dict), 'acceptance_gate must be an object')
+    _check_currency(iv, data['acceptance_gate'])
+    for name, check in VIEW_BLOCKS.items():
+        if name in data:                                # absent: an older Core (#277 D6)
+            block = data[name]
+            _require(isinstance(block, dict) and isinstance(block.get('status'), str),
+                     f'{name} must be an object with status')
+            if block['status'] == 'available':
+                check(block)
     return data
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _maybe_bool(value) -> bool:
+    return value is None or isinstance(value, bool)
+
+
+def _check_currency(iv: dict, gate: dict) -> None:
+    """agugun/arsnt#622: whether the view still describes the deck; optional, as an older Core sends none."""
+    _require(_maybe_bool(iv.get('current')), 'init_view.current must be true, false or null')
+    reason = iv.get('not_current_reason')
+    _require(reason is None or isinstance(reason, str), 'init_view.not_current_reason must be text or null')
+    _require(_maybe_bool(gate.get('view_current')), 'acceptance_gate.view_current must be true, false or null')
+
+
+def _list_of_dicts(value) -> bool:
+    return isinstance(value, list) and all(isinstance(v, dict) for v in value)
+
+
+def _check_independent_fip(block: dict) -> None:
+    _require(_list_of_dicts(block.get('field')), 'independent_fip.field must be a list of objects')
+    regions = block.get('regions')
+    _require(_list_of_dicts(regions) and all(_list_of_dicts(r.get('components')) for r in regions),
+             'independent_fip.regions must be a list of objects with components')
+    for row in block['field'] + [c for r in regions for c in r['components']]:
+        _require(isinstance(row.get('component'), str) and isinstance(row.get('status'), str),
+                 'independent_fip rows need component and status')
+        for key in ('core', 'flow', 'abs_delta', 'rel_delta'):
+            _require(row.get(key) is None or _is_number(row[key]), f'independent_fip {key} must be a number or null')
+
+
+def _check_depth_profiles(block: dict) -> None:
+    regions = block.get('regions')
+    _require(_list_of_dicts(regions) and all(_list_of_dicts(r.get('bins')) for r in regions),
+             'depth_profiles.regions must be a list of objects with bins')
+    _require(isinstance(block.get('quantities'), list), 'depth_profiles.quantities must be a list')
+    for r in regions:
+        _require(type(r.get('eqlnum')) is int, 'depth_profiles regions need an integer eqlnum')
+        for b in r['bins']:
+            _require(_is_number(b.get('top')) and _is_number(b.get('bottom')), 'depth_profiles bins need top and bottom')
+        c = r.get('contacts')
+        _require(c is None or (isinstance(c, dict) and all(v is None or _is_number(v) for v in c.values())),
+                 'depth_profiles contacts must be numbers or null')
+
+
+def _check_region_references(block: dict) -> None:
+    arrays = block.get('arrays')
+    _require(_list_of_dicts(arrays), 'region_references.arrays must be a list of objects')
+    for a in arrays:
+        _require(isinstance(a.get('array'), str) and isinstance(a.get('status'), str),
+                 'region_references arrays need array and status')
+        _require(_list_of_dicts(a.get('values')) and _list_of_dicts(a.get('unused')),
+                 'region_references values and unused must be lists of objects')
+        for v in a['values']:
+            _require(isinstance(v.get('tables'), dict), 'region_references values need tables')
+
+
+VIEW_BLOCKS = {                        # agugun/arsnt#608, #609, #618: each optional, its shape checked when available
+    'independent_fip': _check_independent_fip,
+    'depth_profiles': _check_depth_profiles,
+    'region_references': _check_region_references,
+}
+NOT_PROVIDED = 'not provided by this Core version'
 
 
 def fip_bar_figure(dataset: dict) -> dict | None:
@@ -336,3 +410,277 @@ def export_deck_checks_csv(dataset: dict) -> str:
     return buf.getvalue()
 
 
+
+
+# --- #277: Core's fluid in place from the cells, depth profiles and region references, drawn as Core gives them ---
+
+def block_state(dataset: dict, name: str) -> tuple[str, str]:
+    """(status, why) for one of Core's view blocks; an older Core's missing block says so (#277 D6)."""
+    block = dataset.get(name)
+    if not isinstance(block, dict):
+        return 'not_provided', NOT_PROVIDED
+    return str(block.get('status') or 'not_available'), str(block.get('reason') or '')
+
+
+def _available(dataset: dict, name: str) -> dict | None:
+    block = dataset.get(name)
+    return block if isinstance(block, dict) and block.get('status') == 'available' else None
+
+
+def rel_delta_text(row: dict) -> str:
+    """Core's relative difference as it gives it; Flow's zero has none (agugun/arsnt#608)."""
+    if row.get('flow_zero') is True:
+        return 'Flow 0, no relative difference'
+    rd = row.get('rel_delta')
+    return '' if rd is None else f'{float(rd):.6g}'
+
+
+def independent_fip_rows(dataset: dict) -> list[dict]:
+    """Field rows, then each FIPNUM region's, as Core gives them. A region row has no unit of its own: it is the
+    field row's for the same component (Flow reports a component's field and region vectors in one unit)."""
+    block = _available(dataset, 'independent_fip')
+    if block is None:
+        return []
+    units = {r.get('component'): r.get('unit') for r in block.get('field') or []}
+    rows = [{'scope': 'Field', **r} for r in block.get('field') or []]
+    for reg in block.get('regions') or []:
+        for r in reg.get('components') or []:
+            rows.append({'scope': f"Region {reg.get('region')}", 'unit': units.get(r.get('component')), **r})
+    return rows
+
+
+def independent_fip_figure(dataset: dict) -> dict | None:
+    """Core's sum from the cells beside Flow's for each evaluated field component: one panel per unit, so no axis
+    mixes units. None when nothing was evaluated."""
+    block = _available(dataset, 'independent_fip')
+    if block is None:
+        return None
+    by_unit: dict[str, list[dict]] = {}
+    for r in block.get('field') or []:
+        if r.get('status') == 'evaluated' and (_is_number(r.get('core')) or _is_number(r.get('flow'))):
+            by_unit.setdefault(str(r.get('unit') or 'unit not given'), []).append(r)
+    if not by_unit:
+        return None
+    traces, layout = [], {
+        'title': {'text': f"{(dataset.get('deck') or {}).get('name', '')} — fluid in place: Core from the cells vs Flow"},
+        'barmode': 'group',
+    }
+    n, gap = len(by_unit), 0.08
+    width = (1.0 - gap * (n - 1)) / n
+    for i, (unit, rows) in enumerate(by_unit.items()):
+        sx = '' if i == 0 else str(i + 1)
+        labels = [str(r['component']) for r in rows]
+        # The canvas draws bars at numeric x with a width: Core's left of each component's tick, Flow's right.
+        for who, key, color, shift in (('Core (cells)', 'core', '#1F77B4', -0.2), ('Flow', 'flow', '#FF7F0E', 0.2)):
+            traces.append({
+                'type': 'bar', 'x': [j + shift for j in range(len(rows))], 'width': 0.38,
+                'y': [float(r[key]) if _is_number(r.get(key)) else 0.0 for r in rows],
+                'name': who, 'marker': {'color': color}, 'xaxis': f'x{sx}', 'yaxis': f'y{sx}',
+                'showlegend': i == 0, 'meta': {'role': 'independent_fip', 'source': key, 'unit': unit,
+                                               'components': labels},
+            })
+        x0 = i * (width + gap)
+        layout[f'xaxis{sx}'] = {'domain': [x0, x0 + width], 'title': {'text': 'Field component'},
+                                'range': [-0.6, len(rows) - 0.4], 'tickvals': list(range(len(rows))),
+                                'ticktext': labels}
+        layout[f'yaxis{sx}'] = {'title': {'text': unit}}
+    return {'data': traces, 'layout': layout}
+
+
+def depth_profile_regions(dataset: dict) -> list[int]:
+    block = _available(dataset, 'depth_profiles')
+    return [r['eqlnum'] for r in block.get('regions') or []] if block else []
+
+
+def _depth_region(dataset: dict, eqlnum: int) -> dict | None:
+    block = _available(dataset, 'depth_profiles')
+    for r in (block or {}).get('regions') or []:
+        if r.get('eqlnum') == eqlnum:
+            return r
+    return None
+
+
+PROFILE_COLORS = {'PRESSURE': '#1F77B4', 'SWAT': '#1F77B4', 'SGAS': '#D62728', 'SOIL': '#2CA02C'}
+CONTACTS = (('datum_depth', 'Datum', '#7F7F7F'), ('owc_depth', 'OWC', '#1F77B4'), ('goc_depth', 'GOC', '#D62728'))
+
+
+def depth_profile_figure(dataset: dict, eqlnum: int) -> dict | None:
+    """One EQLNUM region (#277 D3): pressure beside SWAT, SGAS and SOIL against depth, depth down. Per bin, at its
+    middle, Core's pore-volume-weighted mean (solid) and its min and max (dotted); the region's datum, OWC and GOC as
+    stored. None when the region has no bins."""
+    block = _available(dataset, 'depth_profiles')
+    region = _depth_region(dataset, eqlnum)
+    if block is None or region is None or region.get('status') != 'available' or not region.get('bins'):
+        return None
+    bins = region['bins']
+    mids = [(b['top'] + b['bottom']) / 2 for b in bins]
+    traces = []
+    for q in block.get('quantities') or []:
+        axis = ('x', 'y') if q == 'PRESSURE' else ('x2', 'y')
+        color = PROFILE_COLORS.get(q, '#9467BD')
+        for stat, dash, width, legend in (('pv_mean', 'solid', 2, True), ('min', 'dot', 1, False),
+                                          ('max', 'dot', 1, False)):
+            pts = [(m, b[q][stat]) for m, b in zip(mids, bins)
+                   if isinstance(b.get(q), dict) and _is_number(b[q].get(stat))]
+            if not pts:
+                continue
+            traces.append({
+                'type': 'scatter', 'mode': 'lines+markers' if stat == 'pv_mean' else 'lines',
+                'x': [v for _, v in pts], 'y': [m for m, _ in pts], 'xaxis': axis[0], 'yaxis': axis[1],
+                'name': q if legend else f'{q} {stat}', 'showlegend': legend,
+                'line': {'color': color, 'dash': dash, 'width': width},
+                'meta': {'role': 'depth_profile', 'quantity': q, 'stat': stat, 'eqlnum': eqlnum},
+            })
+    if not traces:
+        return None
+    contacts = region.get('contacts') or {}
+    depths = [b['top'] for b in bins] + [b['bottom'] for b in bins]
+    shapes, notes = [], []
+    for key, label, color in CONTACTS:
+        d = contacts.get(key)
+        if not _is_number(d):
+            continue
+        depths.append(d)
+        for xref in ('x domain', 'x2 domain'):
+            shapes.append({'type': 'line', 'xref': xref, 'x0': 0, 'x1': 1, 'yref': 'y', 'y0': d, 'y1': d,
+                           'line': {'color': color, 'dash': 'dash', 'width': 1.2}})
+        notes.append({'xref': 'x domain', 'x': 0.01, 'xanchor': 'left', 'yref': 'y', 'y': d,
+                      'text': f'{label} {d:.6g}', 'showarrow': False, 'font': {'size': 9, 'color': color}})
+    pad = (max(depths) - min(depths)) * 0.03 or 1.0
+    unit = ((block.get('units') or {}).get('pressure')) or 'unit not given'
+    title = (f"EQLNUM {eqlnum} — bins {float(region.get('bin_thickness') or 0):.6g} thick, "
+             f"weighted by {block.get('pore_volume') or 'pore volume'}; hydrostatic profile not computed (Core)")
+    return {
+        'data': traces,
+        'layout': {
+            'title': {'text': title},
+            'xaxis': {'domain': [0.0, 0.45], 'title': {'text': f'Pressure ({unit})'}},
+            'xaxis2': {'domain': [0.55, 1.0], 'title': {'text': 'Saturation'}},
+            'yaxis': {'title': {'text': 'Depth (cell centre)'}, 'range': [max(depths) + pad, min(depths) - pad]},
+            'shapes': shapes, 'annotations': notes,
+        },
+    }
+
+
+def depth_profile_note(dataset: dict, eqlnum: int) -> str:
+    """What the region's profile can't show: no contacts stored, or why the region has none."""
+    region = _depth_region(dataset, eqlnum)
+    if region is None:
+        return ''
+    parts = []
+    if region.get('status') != 'available':
+        parts.append(f"{region.get('status')}: {region.get('reason') or 'no reason given'}")
+    if not region.get('contacts'):
+        parts.append(f"no contacts stored ({region.get('contacts_reason') or 'no reason given'})")
+    return '; '.join(parts)
+
+
+def depth_profile_rows(dataset: dict) -> list[dict]:
+    """Every region's bins, flat: eqlnum, top, bottom, cells, pore volume, then each quantity's min, max, pv_mean
+    and non_finite."""
+    block = _available(dataset, 'depth_profiles')
+    if block is None:
+        return []
+    rows = []
+    for r in block.get('regions') or []:
+        for b in r.get('bins') or []:
+            row = {'eqlnum': r['eqlnum'], 'top': b['top'], 'bottom': b['bottom'], 'cells': b.get('cells'),
+                   'pore_volume': b.get('pore_volume')}
+            for q in block.get('quantities') or []:
+                stats = b.get(q) if isinstance(b.get(q), dict) else {}
+                for stat in ('min', 'max', 'pv_mean', 'non_finite'):
+                    row[f'{q}_{stat}'] = stats.get(stat)
+            rows.append(row)
+    return rows
+
+
+def region_reference_kinds(dataset: dict) -> list[str]:
+    """Every table kind Core checked for any array, in a stable order."""
+    block = _available(dataset, 'region_references')
+    kinds: list[str] = []
+    for a in (block or {}).get('arrays') or []:
+        for v in a.get('values') or []:
+            for k in v.get('tables') or {}:
+                if k not in kinds:
+                    kinds.append(k)
+    return kinds
+
+
+def region_reference_rows(dataset: dict) -> list[dict]:
+    """One row per array and value; an array with no values (not evaluated, or no cells) gets one row saying why. A
+    not-evaluated array reads "not tested", never passed (#277 D4)."""
+    block = _available(dataset, 'region_references')
+    if block is None:
+        return []
+    rows = []
+    for a in block.get('arrays') or []:
+        note = a.get('note') or ''
+        if a.get('status') == 'not_evaluated' or not a.get('values'):
+            status = 'not tested' if a.get('status') == 'not_evaluated' else str(a.get('status'))
+            rows.append({'array': a['array'], 'value': None, 'cells': None, 'pore_volume': None, 'tables': {},
+                         'status': status, 'missing': [], 'note': '; '.join(x for x in (a.get('reason'), note) if x)})
+            continue
+        for v in a['values']:
+            rows.append({'array': a['array'], 'value': v.get('value'), 'cells': v.get('cells'),
+                         'pore_volume': v.get('pore_volume'), 'tables': v.get('tables') or {},
+                         'status': str(v.get('status')), 'missing': list(v.get('missing') or []), 'note': note})
+    return rows
+
+
+def unused_tables(dataset: dict) -> list[dict]:
+    """Stored table numbers no active cell uses, as Core lists them; no status (agugun/arsnt#618)."""
+    block = _available(dataset, 'region_references')
+    return [{'array': a['array'], **u} for a in (block or {}).get('arrays') or [] for u in a.get('unused') or []]
+
+
+def _csv(header: list[str], rows: list[list]) -> str:
+    import csv
+    import io
+
+    def cell(v) -> str:
+        if v is None:
+            return ''
+        if isinstance(v, bool):
+            return 'true' if v else 'false'
+        if _is_number(v):
+            return f'{float(v):.12g}'
+        return str(v)
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator='\n')
+    writer.writerow(header)
+    writer.writerows([[cell(v) for v in r] for r in rows])
+    return buf.getvalue()
+
+
+def _need(dataset: dict, name: str, what: str) -> None:
+    status, why = block_state(dataset, name)
+    if status != 'available':
+        raise ValueError(f'{what} is not available ({status}: {why or "no reason given"}).')
+
+
+def export_independent_fip_csv(dataset: dict) -> str:
+    _need(dataset, 'independent_fip', 'Fluid in place from the cells')
+    keys = ('scope', 'component', 'flow_vector', 'unit', 'core', 'flow', 'abs_delta', 'rel_delta', 'flow_zero',
+            'status', 'reason')
+    return _csv(list(keys), [[r.get(k) for k in keys] for r in independent_fip_rows(dataset)])
+
+
+def export_depth_profiles_csv(dataset: dict) -> str:
+    _need(dataset, 'depth_profiles', 'Depth profiles')
+    rows = depth_profile_rows(dataset)
+    if not rows:
+        raise ValueError('No depth profile bins available for CSV export.')
+    keys = list(rows[0])
+    return _csv(keys, [[r.get(k) for k in keys] for r in rows])
+
+
+def export_region_references_csv(dataset: dict) -> str:
+    _need(dataset, 'region_references', 'Region references')
+    kinds = region_reference_kinds(dataset)
+    out = []
+    for r in region_reference_rows(dataset):
+        out.append([r['array'], r['value'], r['cells'], r['pore_volume'],
+                    *[r['tables'].get(k) for k in kinds], r['status'], ' '.join(r['missing']), r['note'], None])
+    for u in unused_tables(dataset):
+        out.append([u['array'], u.get('value'), None, None, *[None] * len(kinds), None, '', '', u.get('table')])
+    return _csv(['array', 'value', 'cells', 'pore_volume', *kinds, 'status', 'missing', 'note', 'unused_table'], out)

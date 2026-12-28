@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show Core's initialization blocks in `NativeInitQCView`, drawn as Core gives them with no tolerance or verdict in Studio: `Fluid in Place: Cells vs Flow` (Core's sums from the cells beside Flow's, one panel per unit, with Core's basis; agugun/arsnt#608), `Depth Profiles` (one EQLNUM region at a time: pore-volume-weighted pressure and saturations with their min and max against depth, datum, OWC and GOC as stored; agugun/arsnt#609), `Region References` (each region number's tables, not-evaluated arrays as "not tested", unused tables listed; agugun/arsnt#618), a banner when the view no longer describes the deck (agugun/arsnt#622), three CSV exports, and "not provided by this Core version" for an older Core (#277)
+
 - Add run-lifecycle summary bar and direct `Open Run in ResInsight` handoff (`resinsight_run_requested`) to `NativeSimQCView` wired to `StudioWindow.open_in_resinsight(run_id=...)`, and sync `tests/fixtures/contract-1-schema-27.json` & `docs/COMPATIBILITY.md` with Core `8cdefd5` (`region_references` on `deck qc-data`) (#274)
 
 - Discover and display current automatic fluid draft QC evidence in native Review, reusing its exact receipt for read-only readiness checks with an explicit live-review fallback (#268)
