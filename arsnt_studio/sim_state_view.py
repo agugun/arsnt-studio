@@ -162,7 +162,7 @@ class NativeSimStateView(QWidget):
         self._repin: dict | None = None            # a pin carried over a change of region on the same plane (#228 D4)
         self._cache: OrderedDict[tuple, dict] = OrderedDict()   # Core's slice answers, as parsed (#252 D2)
         self._cancel: CoreCancel | None = None     # the pending read's (#252 D1)
-        self._cancels: set = set()                 # every read still running, stopped if the view goes
+        self._cancels: dict[int, CoreCancel] = {}  # every read still running, by generation; stopped if the view goes
         self._given_whole: dict | None = None
         self.destroyed.connect(partial(_stop_all, self._cancels))
 
@@ -299,7 +299,8 @@ class NativeSimStateView(QWidget):
         self._generation += 1
         if self._cancel is not None:                   # a newer ask: the pending read is stopped (#252 D1)
             self._cancel.cancel()
-            self._cancels.discard(self._cancel)
+            for g in [g for g, c in self._cancels.items() if c is self._cancel]:
+                del self._cancels[g]                   # a stopped worker answers nothing
             self._cancel = None
         whole = None
         if ask:
@@ -319,14 +320,12 @@ class NativeSimStateView(QWidget):
             self.canvas.set_busy(BUSY_TEXT)           # #214's veil, where this Studio has it: the last picture stays
         self._given_whole = whole                      # the whole slice handed to the worker from the cache (#252 D4)
         job = ReadState(self._generation, connection, run_id, ask, whole=whole)
-        self._cancel = job.cancel
-        cancels = self._cancels
-        cancels.add(job.cancel)
-        job.signals.finished.connect(lambda *_, c=job.cancel: cancels.discard(c), Qt.QueuedConnection)
+        self._cancel = self._cancels[self._generation] = job.cancel
         job.signals.finished.connect(self._finished, Qt.QueuedConnection)
         QThreadPool.globalInstance().start(job)
 
     def _finished(self, generation: int, data, error: str) -> None:
+        self._cancels.pop(generation, None)            # it has ended
         if generation != self._generation or self.target is None:
             return                                     # a newer read, or another run: this answer is dropped
         self._cancel = None
@@ -626,8 +625,8 @@ def _key(ask: tuple) -> tuple:
     return tuple(ask[:4]) + (ask[4] if len(ask) > 4 else None,)
 
 
-def _stop_all(cancels: set) -> None:
+def _stop_all(cancels: dict) -> None:
     """Ends the Core reads of a view, also once it's gone (#252 D1)."""
-    for c in list(cancels):
+    for c in list(cancels.values()):
         c.cancel()
     cancels.clear()
