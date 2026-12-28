@@ -28,6 +28,7 @@ sys.stdout.write('\\033[?2004h'); sys.stdout.flush()       # bracketed paste on,
 tty.setraw(0)
 if mode == 'dialog':                                       # a trust dialog at startup
     sys.stdout.write(DIALOG); sys.stdout.flush()
+open(sys.argv[1] + '.ready', 'w').close()                  # raw now: a paste from here on is kept
 while True:
     data = os.read(0, 4096)
     if not data:
@@ -57,14 +58,20 @@ def tmux(tmp_path, monkeypatch):
     def run(*args, check=True):
         return subprocess.run([exe, *args], capture_output=True, text=True, check=check, timeout=5)
 
+    ready = {}
+
     def session(name, cwd, *command):
+        if list(command[:2]) == fake.split():                # the stand-in: its out file, then .ready once raw
+            ready[name] = Path(command[2] + '.ready')
         run('new-session', '-d', '-s', name, '-x', '200', '-y', '50', '-c', str(cwd), *command)
 
     def wait_for(name, command, timeout=5.0):
+        """Until the pane runs `command`, and a stand-in started by `session` is in raw mode: setting it flushes
+        any input that came before, so a paste sent earlier would be lost."""
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             r = run('display-message', '-p', '-t', name, '#{pane_current_command}', check=False)
-            if r.stdout.strip() == command:
+            if r.stdout.strip() == command and (command != 'claude' or name not in ready or ready[name].exists()):
                 return
             time.sleep(0.05)
         raise AssertionError(f'{name} never ran {command}')

@@ -99,7 +99,7 @@ At that review, SPE9, the released 1.2.0 packages and an upgraded real workspace
 | Component | Verified scope |
 | --- | --- |
 | Native desktop | Ubuntu 26.04.1 LTS x86-64, GNOME Wayland, CPython 3.12.13 and PySide6 6.12.1. Tested with public SPE1 and SPE9. |
-| Automated Qt suite | Linux offscreen CI on Python 3.11 and 3.12. Native Windows, macOS, WSLg and other desktop sessions are unverified. |
+| Automated Qt suite | Linux offscreen CI: the full suite on Python 3.12; on Python 3.11, install, compile and import of every module (#240). Native Windows, macOS, WSLg and other desktop sessions are unverified. |
 | ARSNT Core | The Core–Studio contract, `arsnt contract --json` (agugun/arsnt#325): contract revision 1 and SQLite schema 24. Studio checks them, not the version string, and doesn't compare `schema_by` (the release that last migrated the schema). |
 | Core CLI actions | ARSNT 1.2.0 or later on PATH. Studio checks the workspace paths, then Core's contract for the workspace: same database, state `current`. Other states stop with Core's recovery message. ARSNT 1.1.x has no `arsnt contract` and is refused. |
 | SQLite runtimes | Studio used Python SQLite 3.50.4 for its read-only board. The installed Core CLI used SQLite 3.54.1 for its commands. |
