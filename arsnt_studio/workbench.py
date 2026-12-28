@@ -797,6 +797,7 @@ class NativeQCWorkbench(QWidget):
         self.session_stack.addWidget(self.stored_well)
         self.stored_sim = NativeSimQCView(self)
         self.stored_sim.changed.connect(self._update_buttons)
+        self.stored_sim.resinsight_run_requested.connect(lambda rid: self.resinsight_requested.emit('run', rid))
         self.session_stack.addWidget(self.stored_sim)
         # #219: the run's restart state, a tab beside its plots, following the run the view shows
         self.sim_state = NativeSimStateView(self)

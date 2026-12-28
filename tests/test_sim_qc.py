@@ -833,6 +833,37 @@ def test_native_sim_qc_view_operational_controls_and_history_alignment(qtbot, tm
     assert not view.export_history_btn.isEnabled()
 
 
+# --- M4.17: Run lifecycle bar and direct Open Run in ResInsight handoff (#274 / #102 / #107) ---
+
+def test_native_sim_qc_view_lifecycle_bar_and_resinsight_handoff(qtbot):
+    view = NativeSimQCView()
+    qtbot.addWidget(view)
+
+    emitted: list[int] = []
+    view.resinsight_run_requested.connect(emitted.append)
+
+    # Done run with output artifacts -> ResInsight button enabled and emits run_id
+    ds = _done_dataset(7)
+    view.set_dataset(ds)
+    assert 'Lifecycle: done' in view.lifecycle_label.text()
+    assert view.resinsight_btn.isEnabled()
+    view.resinsight_btn.click()
+    assert emitted == [7]
+
+    # Failed run with unavailable output artifacts -> ResInsight button disabled, lifecycle shows failed
+    ds_fail = _done_dataset(9)
+    ds_fail['run']['status'] = 'failed'
+    ds_fail['run']['returncode'] = 1
+    ds_fail['output_artifacts'] = {'status': 'not_available', 'reason': 'missing', 'files': []}
+    view.set_dataset(ds_fail)
+    assert 'Lifecycle: failed' in view.lifecycle_label.text()
+    assert not view.resinsight_btn.isEnabled()
+
+    view.clear('Cleared')
+    assert view.lifecycle_label.text() == ''
+    assert not view.resinsight_btn.isEnabled()
+
+
 
 
 

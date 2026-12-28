@@ -55,6 +55,7 @@ class NativeSimQCView(QWidget):
     """Read-only native Qt view for Core's ``arsnt.sim_qc_dataset`` v1 payload."""
 
     changed = Signal()
+    resinsight_run_requested = Signal(int)  # run_id
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -71,6 +72,10 @@ class NativeSimQCView(QWidget):
         self.header_label = QLabel('No simulation run QA/QC dataset loaded.')
         self.header_label.setWordWrap(True)
         root.addWidget(self.header_label)
+
+        self.lifecycle_label = QLabel('')
+        self.lifecycle_label.setWordWrap(True)
+        root.addWidget(self.lifecycle_label)
 
         self.summary_label = QLabel('')
         self.summary_label.setWordWrap(True)
@@ -139,6 +144,12 @@ class NativeSimQCView(QWidget):
         self.export_history_btn.clicked.connect(self._export_history_dialog)
         self.export_history_btn.setEnabled(False)
         ctrl.addWidget(self.export_history_btn)
+
+        self.resinsight_btn = QPushButton('Open Run in ResInsight')
+        self.resinsight_btn.setToolTip('Open this simulation run in ResInsight via ARSNT Core (arsnt results open)')
+        self.resinsight_btn.clicked.connect(self._emit_resinsight_run)
+        self.resinsight_btn.setEnabled(False)
+        ctrl.addWidget(self.resinsight_btn)
         root.addLayout(ctrl)
 
         self.overlay_label = QLabel('')
@@ -246,6 +257,7 @@ class NativeSimQCView(QWidget):
         self._dataset = None
         self._overlay_vectors.clear()
         self.header_label.setText(message)
+        self.lifecycle_label.setText('')
         self.summary_label.setText('')
         self.notice_label.setText('')
         self.vector_combo.blockSignals(True)
@@ -275,6 +287,13 @@ class NativeSimQCView(QWidget):
             f"engine: {_fmt(run.get('engine'))} · "
             f"models: fluid={deck.get('fluid_version_id')}, geo={deck.get('geo_version_id')}, "
             f"well={deck.get('well_version_id')}, res={deck.get('res_version_id')}"
+        )
+
+        self.lifecycle_label.setText(
+            f"Lifecycle: {run['status']} · started: {_fmt(run.get('started_at'))} · "
+            f"finished: {_fmt(run.get('finished_at'))} · "
+            f"outputs: {counts.get('output_files', 0)} file(s) · "
+            f"log errors: {counts.get('log_errors', 0)}"
         )
 
         log_diag = dataset['log_diagnostics']
@@ -720,6 +739,13 @@ class NativeSimQCView(QWidget):
             self.vector_canvas.set_figure(fig)
             self.plot_tabs.setCurrentWidget(self.vector_canvas)
 
+    def _emit_resinsight_run(self) -> None:
+        if self._dataset is None:
+            return
+        run_id = (self._dataset.get('run') or {}).get('id')
+        if isinstance(run_id, int) and run_id > 0:
+            self.resinsight_run_requested.emit(run_id)
+
     def _update_overlay_controls(self) -> None:
         has_ds = self._dataset is not None
         has_vec = bool(self.vector_combo.currentText().strip())
@@ -750,6 +776,12 @@ class NativeSimQCView(QWidget):
             and ha.get('status') == 'available'
             and any(isinstance(p, dict) for p in (ha.get('pairs') or []))
         )
+        art = self._dataset.get('output_artifacts') if has_ds else None
+        has_outputs = (
+            isinstance(art, dict)
+            and art.get('status') == 'available'
+            and bool(art.get('files'))
+        )
         self.overlay_btn.setEnabled(has_ds and has_vec and len(self._overlay_vectors) < 6)
         self.clear_overlays_btn.setEnabled(bool(self._overlay_vectors))
         self.export_csv_btn.setEnabled(has_ds and has_active)
@@ -758,6 +790,7 @@ class NativeSimQCView(QWidget):
         self.export_mb_btn.setEnabled(has_mb)
         self.export_controls_btn.setEnabled(has_controls)
         self.export_history_btn.setEnabled(has_history)
+        self.resinsight_btn.setEnabled(has_ds and has_outputs)
         if self._overlay_vectors:
             self.overlay_label.setText('Overlays: ' + ', '.join(self._overlay_vectors))
         else:

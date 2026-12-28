@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add run-lifecycle summary bar and direct `Open Run in ResInsight` handoff (`resinsight_run_requested`) to `NativeSimQCView` wired to `StudioWindow.open_in_resinsight(run_id=...)`, and sync `tests/fixtures/contract-1-schema-27.json` & `docs/COMPATIBILITY.md` with Core `8cdefd5` (`region_references` on `deck qc-data`) (#274)
+
 - Discover and display current automatic fluid draft QC evidence in native Review, reusing its exact receipt for read-only readiness checks with an explicit live-review fallback (#268)
 
 - Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `d894d46` (35 commands, including `material_balance`, `operational_controls`, `history_alignment`, `fluid auto-review`, `independent_fip`, `depth_profiles`), extend live Core–Studio paired verification in `tests/test_m5_live_core_pair.py` for end-to-end M4 diagnostics, and update `docs/COMPATIBILITY.md` (`Studio 2602eb0` / `Core d894d46`) (#271)
