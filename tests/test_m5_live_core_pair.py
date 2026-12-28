@@ -230,3 +230,104 @@ def test_m5_live_core_pair_contract_views_and_readonly_db(qtbot, tmp_path):
     # 5. Strictly read-only SQLite guarantee
     after_sha = hashlib.sha256(conn.database.read_bytes()).hexdigest()
     assert after_sha == before_sha
+
+
+@pytest.mark.real_core
+def test_m5_live_schema_26_upgrade_gate_and_readonly_acceptance(tmp_path):
+    """Schema-26 workspace is rejected read-only by Studio until explicitly upgraded by Core (#246 / #108)."""
+    db = _import_core()
+    db_path = tmp_path / 'data' / 'opm.db'
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    store = tmp_path / 'store'
+    store.mkdir()
+    cfg_path = tmp_path / 'arsnt.toml'
+    cfg_path.write_text(
+        f'[paths]\ndatabase = "{db_path}"\nfile_store = "{store}"\n',
+        encoding='utf-8',
+    )
+
+    con = db.connect(db_path, upgrade=False, create=True)
+    try:
+        con.executescript(db.schema_sql())
+        for name, sql in db.MIGRATIONS[:-1]:
+            if not con.execute('SELECT 1 FROM sqlite_master WHERE name = ?', (name,)).fetchone():
+                for stmt in db._statements(sql):
+                    con.execute(stmt)
+        con.execute('PRAGMA user_version = 26')
+        con.execute("INSERT OR REPLACE INTO arsnt_meta(key, value) VALUES ('schema_by', '1.2.0')")
+        con.commit()
+    finally:
+        con.close()
+
+    conn = Connection.load(cfg_path)
+    pre_sha = hashlib.sha256(db_path.read_bytes()).hexdigest()
+
+    # Studio must refuse an un-upgraded schema-26 database without mutating it
+    pre_proc = _run_core_cli(conn.config, 'contract', '--json')
+    assert pre_proc.returncode == 2
+    with pytest.raises(ValueError):
+        parse_contract(pre_proc.stdout, pre_proc.returncode, conn, stderr=pre_proc.stderr)
+    assert hashlib.sha256(db_path.read_bytes()).hexdigest() == pre_sha
+
+    # Explicit Core upgrade to schema 27
+    upgraded = db.connect(db_path, upgrade=True)
+    try:
+        assert upgraded.execute('PRAGMA user_version').fetchone()[0] == 27
+    finally:
+        upgraded.close()
+
+    post_sha = hashlib.sha256(db_path.read_bytes()).hexdigest()
+    post_proc = _run_core_cli(conn.config, 'contract', '--json')
+    contract = parse_contract(post_proc.stdout, post_proc.returncode, conn, stderr=post_proc.stderr)
+    assert contract['contract'] == 1
+    assert contract['schema'] == 27
+    assert contract['workspace']['state'] == 'current'
+    assert hashlib.sha256(db_path.read_bytes()).hexdigest() == post_sha
+
+
+@pytest.mark.real_core
+def test_m5_live_failed_and_missing_runs_exit_cleanly_readonly(tmp_path):
+    """Missing or failed runs/decks degrade cleanly without mutating the SQLite workspace (#246 / #108)."""
+    db = _import_core()
+    conn, _w_vid, _run_id, deck_id = _seed_disposable_workspace(tmp_path, db)
+
+    # Seed a failed run with non-zero returncode and no summary vectors
+    fail_out = tmp_path / 'fail_out'
+    fail_out.mkdir()
+    fail_log = fail_out / 'run.log'
+    fail_log.write_text('Error: solver diverged at step 1\n', encoding='utf-8')
+    con = db.connect(conn.database)
+    try:
+        failed_run_id = con.execute(
+            "INSERT INTO runs (deck_id, status, engine, out_dir, returncode, log_path, smspec_path, note) "
+            "VALUES (?, 'failed', 'flow', ?, 1, ?, NULL, 'failed run gate')",
+            (deck_id, str(fail_out), str(fail_log)),
+        ).lastrowid
+        con.commit()
+    finally:
+        con.close()
+
+    before_sha = hashlib.sha256(conn.database.read_bytes()).hexdigest()
+
+    # Missing run ID and missing deck ID exit non-zero and raise clean ValueError in Studio parsers
+    missing_sim = _run_core_cli(conn.config, 'results', 'qc-data', '999999', '--json')
+    assert missing_sim.returncode != 0
+    with pytest.raises(ValueError):
+        sim_data.parse_dataset(missing_sim.stdout, missing_sim.returncode, 999999, stderr=missing_sim.stderr)
+
+    missing_deck = _run_core_cli(conn.config, 'deck', 'qc-data', '999999', '--json')
+    assert missing_deck.returncode != 0
+    with pytest.raises(ValueError):
+        init_data.parse_dataset(missing_deck.stdout, missing_deck.returncode, 999999, stderr=missing_deck.stderr)
+
+    # Failed run returns either a valid read-only dataset reporting status='failed' or a clean non-zero error
+    failed_sim = _run_core_cli(conn.config, 'results', 'qc-data', str(failed_run_id), '--json')
+    if failed_sim.returncode == 0:
+        ds = sim_data.parse_dataset(failed_sim.stdout, failed_sim.returncode, failed_run_id, stderr=failed_sim.stderr)
+        assert ds['run']['status'] == 'failed'
+    else:
+        with pytest.raises(ValueError):
+            sim_data.parse_dataset(failed_sim.stdout, failed_sim.returncode, failed_run_id, stderr=failed_sim.stderr)
+
+    assert hashlib.sha256(conn.database.read_bytes()).hexdigest() == before_sha
+
