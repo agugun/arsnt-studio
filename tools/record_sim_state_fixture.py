@@ -17,6 +17,11 @@ The main run's restart file also has wells (#226, agugun/arsnt#558): Core's own 
 `WELLS`: PROD connected open at (1, 1, 1) and shut at (1, 1, 2), INJ open at (3, 2, 2)), so each slice carries Core's
 connections in it. `unread`: a run whose ICON is missing, so Core says why it doesn't read the connections.
 
+The main run also has Core's own test INIT file (#228, agugun/arsnt#573; tests/test_results_state.py `write_init`:
+FIPNUM 1 in columns I 1-2 and 2 in column I 3, SATNUM 1 everywhere), so its listing gives Core's regions, and the
+region slices are Core's answers to `--region`, each beside the whole slice of the same plane. The other runs have
+no INIT file, so their listings give Core's reason.
+
 Usage: python tools/record_sim_state_fixture.py tests/fixtures/sim-state.json.gz
 """
 from __future__ import annotations
@@ -40,6 +45,18 @@ ASKS = [
     ['--step', '1', '--kw', 'SWAT', '--layer', '1'],
     ['--step', '1', '--kw', 'SOIL', '--layer', '1'],          # not written: Core refuses, with the reason
 ]
+REGION_ASKS = [                                               # #228: each plane's whole slice is in ASKS
+    ['--step', '0', '--kw', 'PRESSURE', '--layer', '1', '--region', 'FIPNUM=2'],
+    ['--step', '0', '--kw', 'PRESSURE', '--layer', '1', '--region', 'FIPNUM=1'],
+    ['--step', '0', '--kw', 'PRESSURE', '--layer', '1', '--region', 'SATNUM=1'],
+    ['--step', '1', '--kw', 'PRESSURE', '--layer', '1', '--region', 'FIPNUM=2'],
+    ['--step', '0', '--kw', 'PRESSURE', '--layer', '2', '--region', 'FIPNUM=2'],
+    ['--step', '0', '--kw', 'PRESSURE', '--row', '1', '--region', 'FIPNUM=2'],
+    ['--step', '0', '--kw', 'PRESSURE', '--row', '1', '--region', 'FIPNUM=1'],
+    ['--step', '0', '--kw', 'PRESSURE', '--column', '2', '--region', 'FIPNUM=2'],    # no cell of it here
+    ['--step', '1', '--kw', 'SWAT', '--layer', '1', '--region', 'FIPNUM=2'],
+    ['--step', '0', '--kw', 'PRESSURE', '--layer', '1', '--region', 'FIPNUM=7'],     # Core refuses, with the reason
+]
 
 
 def _cli(argv: list[str]) -> tuple[int, str, str]:
@@ -61,12 +78,12 @@ def record(dest: Path) -> int:
     from arsnt.core.config import Config
     core = Path(arsnt.__file__).resolve().parent.parent
     sys.path.insert(0, str(core))
-    from tests.test_results_state import RUN_ACT, WELLS, _drop_icon, _geo, _writer, write_run
+    from tests.test_results_state import RUN_ACT, WELLS, _drop_icon, _geo, _writer, write_init, write_run
 
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
 
-        def workspace(name, wells=None, **kw):  # Core's seed makes one deck per workspace: one workspace per case
+        def workspace(name, wells=None, init=False, **kw):  # Core's seed makes one deck per workspace
             ws = tmp / name
             ws.mkdir()
             cfg = Config(database=ws / 'opm.db', file_store=ws / 'files')
@@ -74,6 +91,8 @@ def record(dest: Path) -> int:
             run_id = _geo(cfg, ws, **kw)
             if wells is not None:
                 write_run(ws / 'run1', wells=wells)     # the same run, its restart file written with wells
+            if init:
+                write_init(ws / 'run1')                 # #228: the run's INIT file, with Core's test regions
             toml = ws / 'arsnt.toml'
             toml.write_text(f'[paths]\ndatabase = "{cfg.database}"\nfile_store = "{cfg.file_store}"\n')
             return toml, run_id
@@ -82,8 +101,8 @@ def record(dest: Path) -> int:
             code, stdout, stderr = _cli(['--config', str(toml), 'results', 'state', str(run_id), '--json', *ask])
             return {'args': ask, 'code': code, 'stdout': stdout.replace(d, '<workspace>'),
                     'stderr': stderr.replace(d, '<workspace>')}
-        toml, run_id = workspace('main', wells=WELLS)
-        calls = [answer(toml, run_id, ask) for ask in ASKS]
+        toml, run_id = workspace('main', wells=WELLS, init=True)
+        calls = [answer(toml, run_id, ask) for ask in ASKS + REGION_ASKS]
         geo_runs = {}
         for name, kw in (('same', {'actnum': RUN_ACT}), ('dims', {'dims': (2, 2, 2)})):
             toml_n, run_n = workspace(name, **kw)

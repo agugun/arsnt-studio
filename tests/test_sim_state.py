@@ -246,9 +246,9 @@ def test_live_core_answers_as_recorded(tmp_path):
     pytest.importorskip('arsnt')
     from arsnt import contract
     from arsnt.sim import state
-    if 'results state' not in contract.COMMANDS or not hasattr(state, 'well_connections'):
-        pytest.skip('this Core is older than agugun/arsnt#558 (the recording carries its grid comparison, #222, and '
-                    'its well connections, #226)')
+    if 'results state' not in contract.COMMANDS or not hasattr(state, 'parse_region'):
+        pytest.skip('this Core is older than agugun/arsnt#573 (the recording carries its grid comparison, #222, its '
+                    'well connections, #226, and its regions, #228)')
     import importlib.util
     spec = importlib.util.spec_from_file_location('rec', Path(__file__).parent.parent / 'tools' /
                                                   'record_sim_state_fixture.py')
@@ -271,7 +271,12 @@ def test_live_core_answers_as_recorded(tmp_path):
             if not args:
                 ssd.parse_listing(got['stdout'], 0, live['run_id'])
             else:
-                ssd.parse_slice(got['stdout'], 0, live['run_id'], int(args[1]), args[3], args[4][2:], int(args[5]))
+                region = None
+                if '--region' in args:                                         # #228
+                    kw, value = args[args.index('--region') + 1].split('=')
+                    region = (kw, int(value))
+                ssd.parse_slice(got['stdout'], 0, live['run_id'], int(args[1]), args[3], args[4][2:], int(args[5]),
+                                region=region)
     assert sorted(live['geo_runs']) == sorted(REC['geo_runs'])           # #222: Core's comparison of the grids
     for name, got in live['geo_runs'].items():
         want = REC['geo_runs'][name]
