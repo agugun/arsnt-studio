@@ -4,8 +4,14 @@
 
 | Component | Verified revision | Scope |
 | --- | --- | --- |
-| [Studio](https://github.com/agugun/arsnt-studio/commit/1180841) | `1180841` (`main`) | Contract 1, schemas 25/26/27; native Fluid (+ consolidated fluid review), Rock, Geo, Well, Sim, Init & Restart State views; read-only review readiness. |
-| [Core](https://github.com/agugun/arsnt/commit/c9c63db) | `c9c63db` (`main`) | Contract 1, schema 27; `fluid`/`res`/`well`/`results`/`deck qc-data` v1 (all five additive diagnostic sections), `fluid review-data`/`review-evidence`, `results state` (regions + geo QC), `review readiness`. |
+| [Studio](https://github.com/agugun/arsnt-studio/commit/691a725) | `691a725` (`main`) | Contract 1, schemas 25/26/27; native Fluid (+ consolidated fluid review & curve review), Rock, Geo, Well, Sim, Init & Restart State (regions + geo QC + well connections) views; read-only review readiness. |
+| [Core](https://github.com/agugun/arsnt/commit/0c4ee12) | `0c4ee12` (`main`) | Contract 1, schema 27; `fluid`/`res`/`well`/`results`/`deck qc-data` v1 (all five additive diagnostic sections), `fluid review-data`/`review-evidence`, `results state` (sliced UNRST reads, regions, geo QC), `review readiness`. |
+
+**Verified automated M5 release gates (`Studio 691a725` + `Core 0c4ee12`):**
+- **Studio offline M5 & contract matrix** (`tests/test_cross_repo_contract.py`, `tests/test_m5_release_gates.py`, `tests/test_m5_packaging_smoke.py`, `tests/test_m5_provenance_and_review_gates.py`): **88 passed** (schema 25/26/27 negotiation & refusal, Remaster/ResInsight handoff, source provenance, offline fluid review workspace, approval/failed-run isolation, packaging/license hygiene, and offline view instantiation budget).
+- **Live Core–Studio paired read-only suite** (`tests/test_m5_live_core_pair.py`, `@pytest.mark.real_core`): **3 passed** (live `contract`, `well`/`results`/`deck qc-data`, schema-26 → schema-27 upgrade gate, and failed/missing run degradation with byte-identical SQLite SHA-256).
+- **Core pure-stdlib M5 gates** (`tests/test_m5_core_contract_gates.py`, `tests/test_m5_core_packaging_gates.py`, `tests/test_m5_core_provenance_gates.py`): **15 passed** (contract/schema-27 declarations, schema-26 → 27 upgrade, CLI subprocess contract exit 0/2, packaging/package-data, and SPE1/SPE9 sample-fixture hygiene).
+- **Full Studio offscreen regression sweep** (`QT_QPA_PLATFORM=offscreen pytest -q`): **1,020 passed, 27 skipped, 0 failed**.
 
 **Known limitations / remaining release gates before tagging v1.3.0** (tracked in `#108` and `#190`):
 - Automated tests use synthetic/recorded fixtures and disposable SQLite workspaces; full SPE1 and SPE9 end-to-end OPM Flow initialization and simulation runs must be executed on a host with `flow` installed.
