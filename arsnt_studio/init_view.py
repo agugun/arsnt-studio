@@ -4,8 +4,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QRunnable, QThreadPool, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
-    QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
+    QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
     QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -79,6 +80,14 @@ class NativeInitQCView(QWidget):
         self.notice_label.setWordWrap(True)
         root.addWidget(self.notice_label)
 
+        # #277 D5: a view that no longer describes the deck (agugun/arsnt#622) says so above everything it shows.
+        self.currency_label = QLabel('')
+        self.currency_label.setWordWrap(True)
+        self.currency_label.setStyleSheet(
+            'QLabel { background: #FDECEA; color: #8B1A1A; border: 1px solid #E0A0A0; padding: 6px; }')
+        self.currency_label.setVisible(False)
+        root.addWidget(self.currency_label)
+
         ctrl = QHBoxLayout()
         self.export_fip_btn = QPushButton('Export FIP CSV…')
         self.export_fip_btn.setToolTip('Export stored field and regional Fluids-in-Place as CSV')
@@ -103,6 +112,16 @@ class NativeInitQCView(QWidget):
         self.export_deck_checks_btn.clicked.connect(self._export_deck_checks_dialog)
         self.export_deck_checks_btn.setEnabled(False)
         ctrl.addWidget(self.export_deck_checks_btn)
+
+        self.export_independent_fip_btn = self._export_button(
+            'Export Cells vs Flow CSV…', 'Export Core\'s fluid in place from the cells beside Flow\'s as CSV',
+            self._export_independent_fip_dialog, ctrl)
+        self.export_depth_profiles_btn = self._export_button(
+            'Export Depth Bins CSV…', 'Export Core\'s pressure and saturation depth bins as CSV',
+            self._export_depth_profiles_dialog, ctrl)
+        self.export_region_references_btn = self._export_button(
+            'Export Region References CSV…', 'Export Core\'s region number and table references as CSV',
+            self._export_region_references_dialog, ctrl)
         ctrl.addStretch(1)
         root.addLayout(ctrl)
 
@@ -113,9 +132,35 @@ class NativeInitQCView(QWidget):
         self.plot_tabs = QTabWidget()
         self.fip_canvas = NativePlotCanvas()
         self.region_canvas = NativePlotCanvas()
-        self._all_canvases = (self.fip_canvas, self.region_canvas)
+        self.independent_fip_canvas = NativePlotCanvas()
+        self.depth_canvas = NativePlotCanvas()
+        self._all_canvases = (self.fip_canvas, self.region_canvas, self.independent_fip_canvas, self.depth_canvas)
         self.plot_tabs.addTab(self.fip_canvas, 'Field Fluids-in-Place')
         self.plot_tabs.addTab(self.region_canvas, 'Regional Fluids-in-Place')
+
+        fip_page = QWidget()                            # #277 D2
+        fip_box = QVBoxLayout(fip_page)
+        fip_box.setContentsMargins(0, 0, 0, 0)
+        self.independent_fip_basis = QLabel('')
+        self.independent_fip_basis.setWordWrap(True)
+        fip_box.addWidget(self.independent_fip_basis)
+        fip_box.addWidget(self.independent_fip_canvas, 1)
+        self.plot_tabs.addTab(fip_page, 'Fluid in Place: Cells vs Flow')
+
+        depth_page = QWidget()                          # #277 D3: one EQLNUM region at a time
+        depth_box = QVBoxLayout(depth_page)
+        depth_box.setContentsMargins(0, 0, 0, 0)
+        pick = QHBoxLayout()
+        pick.addWidget(QLabel('Equilibration region (EQLNUM):'))
+        self.depth_region_combo = QComboBox()
+        self.depth_region_combo.currentIndexChanged.connect(self._draw_depth_profile)
+        pick.addWidget(self.depth_region_combo)
+        self.depth_note = QLabel('')
+        self.depth_note.setWordWrap(True)
+        pick.addWidget(self.depth_note, 1)
+        depth_box.addLayout(pick)
+        depth_box.addWidget(self.depth_canvas, 1)
+        self.plot_tabs.addTab(depth_page, 'Depth Profiles')
         splitter.addWidget(self.plot_tabs)
 
         # Lower: Components, FIP table, FIP Closure, Deck Checks, Init Checks, Acceptance Gate
@@ -128,14 +173,39 @@ class NativeInitQCView(QWidget):
         self.deck_checks_table = _make_tree(['Area', 'Check', 'Status', 'Detail'])
         self.checks_table = _make_tree(['Check', 'Status', 'Detail'])
         self.gate_table = _make_tree(['Field', 'Value'])
+        self.independent_fip_table = _make_tree([
+            'Scope', 'Component', 'Flow Vector', 'Unit', 'Core (cells)', 'Flow', 'Abs Delta', 'Rel Delta', 'Status',
+            'Reason',
+        ])
+        self.depth_bins_table = _make_tree(['EQLNUM', 'Top', 'Bottom', 'Cells', 'Pore Volume'])
+        self.region_refs_table = _make_tree(['Array', 'Value', 'Cells', 'Pore Volume', 'Status', 'Missing', 'Note'])
+        self.unused_tables_table = _make_tree(['Array', 'Table', 'Value'])
+        refs_page = QWidget()
+        refs_box = QVBoxLayout(refs_page)
+        refs_box.setContentsMargins(0, 0, 0, 0)
+        refs_box.addWidget(self.region_refs_table, 3)
+        refs_box.addWidget(QLabel('Stored tables no active cell uses (listed, not judged):'))
+        refs_box.addWidget(self.unused_tables_table, 1)
 
         self.table_tabs.addTab(self.components_table, 'Components')
         self.table_tabs.addTab(self.fip_table, 'Fluids-in-Place')
         self.table_tabs.addTab(self.fip_closure_table, 'FIP Closure')
         self.table_tabs.addTab(self.deck_checks_table, 'Deck Checks')
         self.table_tabs.addTab(self.checks_table, 'Init Checks')
+        self.table_tabs.addTab(self.independent_fip_table, 'FIP: Cells vs Flow')
+        self.table_tabs.addTab(self.depth_bins_table, 'Depth Profile Bins')
+        self.table_tabs.addTab(refs_page, 'Region References')
         self.table_tabs.addTab(self.gate_table, 'Acceptance Gate')
         splitter.addWidget(self.table_tabs)
+
+    @staticmethod
+    def _export_button(text: str, tip: str, slot, layout: QHBoxLayout) -> QPushButton:
+        btn = QPushButton(text)
+        btn.setToolTip(tip)
+        btn.clicked.connect(slot)
+        btn.setEnabled(False)
+        layout.addWidget(btn)
+        return btn
 
     def set_theme(self, theme: str) -> None:
         for canvas in self._all_canvases:
@@ -143,6 +213,8 @@ class NativeInitQCView(QWidget):
 
     def reset_zoom(self) -> None:
         current = self.plot_tabs.currentWidget()
+        if not isinstance(current, NativePlotCanvas):
+            current = current.findChild(NativePlotCanvas) if current is not None else None
         if isinstance(current, NativePlotCanvas):
             current.reset_view()
 
@@ -208,6 +280,10 @@ class NativeInitQCView(QWidget):
         self.export_components_btn.setEnabled(bool(has_comps))
         self.export_fip_closure_btn.setEnabled(bool(has_closure))
         self.export_deck_checks_btn.setEnabled(bool(has_deck_checks))
+        self.export_independent_fip_btn.setEnabled(has_ds and bool(idata.independent_fip_rows(self._dataset)))
+        self.export_depth_profiles_btn.setEnabled(has_ds and bool(idata.depth_profile_rows(self._dataset)))
+        self.export_region_references_btn.setEnabled(
+            has_ds and bool(idata.region_reference_rows(self._dataset) or idata.unused_tables(self._dataset)))
 
     def export_fip_csv(self, path: str | Path) -> Path:
         """Write stored field & regional Fluids-in-Place to CSV at ``path``."""
@@ -240,6 +316,47 @@ class NativeInitQCView(QWidget):
         dest = Path(path)
         dest.write_text(idata.export_deck_checks_csv(self._dataset), encoding='utf-8')
         return dest
+
+    def _export_csv(self, path: str | Path, build, what: str) -> Path:
+        if self._dataset is None:
+            raise ValueError(f'No initialization dataset loaded for {what} CSV export.')
+        dest = Path(path)
+        dest.write_text(build(self._dataset), encoding='utf-8')
+        return dest
+
+    def export_independent_fip_csv(self, path: str | Path) -> Path:
+        """Write Core's fluid in place from the cells beside Flow's to CSV at ``path`` (#277)."""
+        return self._export_csv(path, idata.export_independent_fip_csv, 'cells vs Flow')
+
+    def export_depth_profiles_csv(self, path: str | Path) -> Path:
+        """Write Core's depth profile bins, every region, to CSV at ``path`` (#277)."""
+        return self._export_csv(path, idata.export_depth_profiles_csv, 'depth profile')
+
+    def export_region_references_csv(self, path: str | Path) -> Path:
+        """Write Core's region references and unused tables to CSV at ``path`` (#277)."""
+        return self._export_csv(path, idata.export_region_references_csv, 'region references')
+
+    def _save_dialog(self, title: str, suffix: str, export) -> None:
+        if self._dataset is None:
+            return
+        deck_id = (self._dataset.get('deck') or {}).get('id', 'deck')
+        path, _ = QFileDialog.getSaveFileName(self, title, f'deck_{deck_id}_{suffix}.csv', 'CSV files (*.csv)')
+        if not path:
+            return
+        try:
+            export(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, f'Could not {title[0].lower()}{title[1:]}', str(exc))
+
+    def _export_independent_fip_dialog(self) -> None:
+        self._save_dialog('Export fluid in place, cells vs Flow, as CSV', 'fip_cells_vs_flow',
+                          self.export_independent_fip_csv)
+
+    def _export_depth_profiles_dialog(self) -> None:
+        self._save_dialog('Export depth profile bins as CSV', 'depth_bins', self.export_depth_profiles_csv)
+
+    def _export_region_references_dialog(self) -> None:
+        self._save_dialog('Export region references as CSV', 'region_references', self.export_region_references_csv)
 
     def _export_fip_dialog(self) -> None:
         if self._dataset is None:
@@ -302,11 +419,19 @@ class NativeInitQCView(QWidget):
         self.header_label.setText(message)
         self.summary_label.setText('')
         self.notice_label.setText('')
+        self.currency_label.setText('')
+        self.currency_label.setVisible(False)
+        self.independent_fip_basis.setText('')
+        self.depth_note.setText('')
+        self.depth_region_combo.blockSignals(True)
+        self.depth_region_combo.clear()
+        self.depth_region_combo.blockSignals(False)
         for canvas in self._all_canvases:
             canvas.clear(message)
         for tbl in (
             self.components_table, self.fip_table, self.fip_closure_table,
             self.deck_checks_table, self.checks_table, self.gate_table,
+            self.independent_fip_table, self.depth_bins_table, self.region_refs_table, self.unused_tables_table,
         ):
             tbl.clear()
         self._update_export_controls()
@@ -363,8 +488,16 @@ class NativeInitQCView(QWidget):
             and int((dc.get('counts') or {}).get('fail', 0) or 0) > 0
             else ''
         )
+        current = iv.get('current')
+        cur_warn = 'VIEW NOT CURRENT · ' if current is False else ''
+        if current is False:
+            self.currency_label.setText(
+                f"This initialization view no longer describes the deck: "
+                f"{iv.get('not_current_reason') or 'no reason given'}. Make it again: arsnt deck init {deck['id']}. "
+                f"Its fluids in place, depth profiles and region references describe the earlier deck.")
+        self.currency_label.setVisible(current is False)
         self.notice_label.setText(
-            f"{stale_warn}{fip_warn}{dc_warn}Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
+            f"{cur_warn}{stale_warn}{fip_warn}{dc_warn}Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
             f"scope gaps: {gaps} · human acceptance required."
         )
 
@@ -381,6 +514,45 @@ class NativeInitQCView(QWidget):
             self.region_canvas.set_figure(reg_fig)
         else:
             self.region_canvas.clear('No stored regional fluids-in-place for plot.')
+
+        status, why = idata.block_state(dataset, 'independent_fip')
+        basis = (dataset.get('independent_fip') or {}).get('basis') if status == 'available' else None
+        if isinstance(basis, dict):
+            self.independent_fip_basis.setText(' · '.join(
+                f'{k.replace("_", " ")}: {_fmt(v)}' for k, v in basis.items() if k != 'judged')
+                + ' · no tolerance: reported, not judged (Core)')
+        else:
+            self.independent_fip_basis.setText(f'Fluid in place from the cells: {status} ({why or "no reason"})')
+        ifig = idata.independent_fip_figure(dataset)
+        if ifig is not None:
+            self.independent_fip_canvas.set_figure(ifig)
+        else:
+            self.independent_fip_canvas.clear(f'Fluid in place from the cells: {status}'
+                                              + (f' ({why})' if why else ''))
+
+        self.depth_region_combo.blockSignals(True)
+        self.depth_region_combo.clear()
+        for eqlnum in idata.depth_profile_regions(dataset):
+            self.depth_region_combo.addItem(str(eqlnum), eqlnum)
+        self.depth_region_combo.blockSignals(False)
+        self._draw_depth_profile()
+
+    def _draw_depth_profile(self, *_args) -> None:
+        if self._dataset is None:
+            return
+        eqlnum = self.depth_region_combo.currentData()
+        if eqlnum is None:
+            status, why = idata.block_state(self._dataset, 'depth_profiles')
+            msg = f'Depth profiles: {status}' + (f' ({why})' if why else '')
+            self.depth_note.setText(msg)
+            self.depth_canvas.clear(msg)
+            return
+        self.depth_note.setText(idata.depth_profile_note(self._dataset, eqlnum))
+        fig = idata.depth_profile_figure(self._dataset, eqlnum)
+        if fig is not None:
+            self.depth_canvas.set_figure(fig)
+        else:
+            self.depth_canvas.clear(f'EQLNUM {eqlnum}: no depth bins.')
 
     def _populate_tables(self, dataset: dict) -> None:
         self.components_table.clear()
@@ -477,6 +649,8 @@ class NativeInitQCView(QWidget):
                             _fmt(chk.get('check')), _fmt(chk.get('status')), _fmt(chk.get('detail')),
                         ])
 
+        self._populate_view_blocks(dataset)
+
         self.gate_table.clear()
         gate = dataset['acceptance_gate']
         ir = dataset['init_review']
@@ -487,6 +661,9 @@ class NativeInitQCView(QWidget):
             ('All components approved', gate.get('all_components_approved')),
             ('Unit systems', ', '.join(gate.get('unit_systems') or []) or '—'),
             ('Current view SHA-256', gate.get('view_sha256')),
+            ('View describes the deck now', 'not provided by this Core version' if 'view_current' not in gate
+             else gate.get('view_current')),
+            ('Not current because', iv.get('not_current_reason')),
             ('Accepted view SHA-256', gate.get('accepted_sha256')),
             ('Latest reviewer', latest.get('reviewer')),
             ('Latest decision', latest.get('decision')),
@@ -495,3 +672,66 @@ class NativeInitQCView(QWidget):
             ('Total init reviews', ir.get('review_count')),
         ):
             QTreeWidgetItem(self.gate_table, [label, _fmt(val)])
+
+    def _status_row(self, tree: QTreeWidget, name: str, label: str, col: int) -> bool:
+        """One row saying why a block isn't shown; True when it is available."""
+        status, why = idata.block_state(self._dataset or {}, name)
+        if status == 'available':
+            return True
+        cells = ['—'] * tree.columnCount()
+        cells[0], cells[col] = label, f'{status}: {why}' if why and status != 'not_provided' else why or status
+        QTreeWidgetItem(tree, cells)
+        return False
+
+    @staticmethod
+    def _mark(item: QTreeWidgetItem, col: int) -> None:
+        item.setForeground(col, QBrush(QColor('#C62828')))
+        font = QFont(item.font(col))
+        font.setBold(True)
+        item.setFont(col, font)
+
+    def _populate_view_blocks(self, dataset: dict) -> None:
+        """#277: Core's agugun/arsnt#608, #609 and #618 blocks, as Core gives them; nothing judged here."""
+        t = self.independent_fip_table
+        t.clear()
+        if self._status_row(t, 'independent_fip', 'Fluid in place from the cells', 9):
+            for r in idata.independent_fip_rows(dataset):
+                QTreeWidgetItem(t, [
+                    r['scope'], _fmt(r.get('component')), _fmt(r.get('flow_vector')), _fmt(r.get('unit')),
+                    _fmt(r.get('core')), _fmt(r.get('flow')), _fmt(r.get('abs_delta')),
+                    idata.rel_delta_text(r) or '—', _fmt(r.get('status')), _fmt(r.get('reason')),
+                ])
+
+        t = self.depth_bins_table
+        t.clear()
+        quantities = (dataset.get('depth_profiles') or {}).get('quantities') or []
+        headers = ['EQLNUM', 'Top', 'Bottom', 'Cells', 'Pore Volume'] + [
+            f'{q} {stat}' for q in quantities for stat in ('min', 'max', 'pv_mean', 'non_finite')]
+        t.setColumnCount(len(headers))
+        t.setHeaderLabels(headers)
+        if self._status_row(t, 'depth_profiles', 'Depth profiles', 1):
+            for r in idata.depth_profile_rows(dataset):
+                QTreeWidgetItem(t, [_fmt(r.get(k)) for k in r])
+
+        t = self.region_refs_table
+        t.clear()
+        kinds = idata.region_reference_kinds(dataset)
+        headers = ['Array', 'Value', 'Cells', 'Pore Volume', *kinds, 'Status', 'Missing', 'Note']
+        t.setColumnCount(len(headers))
+        t.setHeaderLabels(headers)
+        status_col = 4 + len(kinds)
+        if self._status_row(t, 'region_references', 'Region references', status_col):
+            for r in idata.region_reference_rows(dataset):
+                marks = ['' if k not in r['tables'] else ('✓' if r['tables'][k] else '✗') for k in kinds]
+                item = QTreeWidgetItem(t, [
+                    r['array'], _fmt(r['value']), _fmt(r['cells']), _fmt(r['pore_volume']), *marks,
+                    r['status'], ' '.join(r['missing']) or '—', r['note'] or '—',
+                ])
+                if r['status'] == 'fail':
+                    self._mark(item, status_col)
+                    for i, k in enumerate(kinds):
+                        if r['tables'].get(k) is False:
+                            self._mark(item, 4 + i)
+        self.unused_tables_table.clear()
+        for u in idata.unused_tables(dataset):
+            QTreeWidgetItem(self.unused_tables_table, [u['array'], _fmt(u.get('table')), _fmt(u.get('value'))])

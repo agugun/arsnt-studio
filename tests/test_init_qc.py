@@ -201,7 +201,7 @@ def test_native_init_qc_view_accepted_current_and_clear(qtbot):
     assert view.components_table.topLevelItemCount() == 4
     assert view.fip_table.topLevelItemCount() == 8  # 4 field + 4 regional
     assert view.checks_table.topLevelItemCount() == 2
-    assert view.gate_table.topLevelItemCount() == 11
+    assert view.gate_table.topLevelItemCount() == 13   # + view current, not current because (#277)
     assert view.fip_canvas._figure is not None
     assert view.region_canvas._figure is not None
 
