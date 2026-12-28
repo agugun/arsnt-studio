@@ -796,6 +796,33 @@ class StudyReader:
             executable, ['fluid', 'auto-review', str(version_id), '--json'])
         return auto.parse_capture(stdout, code, version_id)
 
+    def read_fluid_auto_qc_status(self, version_id):
+        """Read exact status and whether the installed Core declares compatible retry."""
+        from . import fluid_auto_review as auto
+
+        if type(version_id) is not int or version_id <= 0:
+            raise ValueError('Invalid fluid revision ID.')
+        executable = self._verified_cli()
+        auto.check_lifecycle_declaration(self.contract)
+        stdout, code = self._fluid_draft_operation(
+            executable, ['fluid', 'auto-qc-status', str(version_id), '--json'])
+        status = auto.parse_status(stdout, code, version_id)
+        try:
+            auto.check_lifecycle_declaration(self.contract, retry=True)
+        except ValueError:
+            return status, False
+        return status, True
+
+    def retry_fluid_auto_qc(self, status):
+        """Only explicit user action; use exact status identity and verify the reply."""
+        from . import fluid_auto_review as auto
+
+        args = auto.retry_args(status)
+        executable = self._verified_cli()
+        auto.check_lifecycle_declaration(self.contract, retry=True)
+        stdout, code = self._fluid_draft_operation(executable, args)
+        return auto.parse_retry(stdout, code, status)
+
     def check_fluid_auto_preflight(self, summary, receipt, drafts):
         """Check the exact discovered receipt; never register on this path."""
         from . import fluid_preflight as fp
