@@ -6,6 +6,8 @@
 
 - Add automated offline M5 release-gate verification suite (`tests/test_m5_release_gates.py`) covering schema 25/26/27 negotiation and refusal, Remaster/ResInsight handoff preservation, approval/failed-run/stale-acceptance isolation across native QC views, and packaging/license/import hygiene (#229)
 
+- Simulation run: the "Restart state" tab's "Region" choice narrows the slice to one region of the run's INIT file as Core lists them (agugun/arsnt#573), one choice per keyword and value with its cells: cells outside the region in a neutral colour apart from inactive ones, with a legend, the colour range over the region, the Slice row giving Core's counts in and outside it, and the region kept over slice changes; off with Core's reason when the run has no regions (#228)
+
 - Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `c1684e2` (adding `results state` from `agugun/arsnt#546`/`#553`) and verify `results state` declaration and older-Core `NotDeclared` degradation in `tests/test_cross_repo_contract.py` and `docs/COMPATIBILITY.md` (#224)
 
 - Simulation run: the "Restart state" tab draws the step's well connections in the slice as Core reads them from the restart file (agugun/arsnt#558): open filled, shut hollow, each well named once, with a "Wells" checkbox; hover and the pinned cell say each connection's well, open or shut and ICON status, and a "Wells in slice" row counts them per well or gives Core's reason. The native canvas draws a hollow "circle-open" marker (#226)
