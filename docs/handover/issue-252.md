@@ -22,6 +22,7 @@
 
 ## Changes of plan
 
+- **No lambda slot (aec8044):** the first push connected a lambda, queued, to the worker's signal object to forget a finished read's cancel. Qt deletes that object once the worker is done, and a queued call could reach it deleted: CI's 3.12 job segfaulted in `test_sim_state_link.py`, and here 4 runs in 15 of the link and cache tests crashed. Running reads are now kept by generation and dropped in `_finished`, the view's own slot; 30 runs in a row pass.
 - **`mark_outside` moved:** it ran on the worker; it now runs where the answer is shown, so that a kept whole slice can be used (D4). Same checks, same refusal text.
 
 ## Tests
