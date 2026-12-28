@@ -1107,6 +1107,7 @@ class NativeQCWorkbench(QWidget):
         self.reload_session()
 
     def stop_workbench(self):
+        self.sim_state.stop_reads()                         # #252 D1: no Core read outlives the window
         self._leave_stored_view()
         self.server.stop()
         self._reset_session_view()

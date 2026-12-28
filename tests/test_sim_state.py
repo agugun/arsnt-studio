@@ -62,6 +62,7 @@ def core(monkeypatch, tmp_path):
     monkeypatch.setattr(StudyReader, '_verified_cli', lambda self: '/usr/bin/arsnt')
     monkeypatch.setattr(Connection, 'load', classmethod(lambda cls, p: conn))
     monkeypatch.setattr('arsnt_studio.backend.subprocess.run', fake_run)
+    monkeypatch.setattr('arsnt_studio.backend.run_core', lambda cmd, cancel=None, **kw: fake_run(cmd, **kw))
     yield state
     state.release.set()
     QThreadPool.globalInstance().waitForDone(5000)
