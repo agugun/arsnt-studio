@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open consolidated Core fluid review findings in the native stored-fluid workspace, with background summary and selected-evidence reads, explicit refresh and stale-result isolation; retain existing plots and acceptance controls (#242)
+
 - Add live Core–Studio paired read-only integration test (`tests/test_m5_live_core_pair.py`, `@pytest.mark.real_core`) verifying real `contract`, `well qc-data`, `results qc-data`, and `deck qc-data` end-to-end with unchanged SQLite SHA-256, and record the v1.3.0 pre-release development pair and remaining release gates in `docs/COMPATIBILITY.md` (#232)
 
 - Add automated offline M5 release-gate verification suite (`tests/test_m5_release_gates.py`) covering schema 25/26/27 negotiation and refusal, Remaster/ResInsight handoff preservation, approval/failed-run/stale-acceptance isolation across native QC views, and packaging/license/import hygiene (#229)
