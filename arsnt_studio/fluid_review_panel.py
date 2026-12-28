@@ -108,6 +108,7 @@ class FindingRows(QAbstractTableModel):
 class FluidReviewPanel(QWidget):
     """Inspect one validated summary; evidence replies are selection-bound."""
     evidence_requested = Signal(object)  # EvidenceRequest; controller owns worker
+    readiness_changed = Signal()  # saved intents, edit state or refusal may have changed
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -404,8 +405,18 @@ class FluidReviewPanel(QWidget):
                 tuple((r['source'], r['sha256'], r['anchor']) for r in finding['evidence']))
 
     def warning_drafts(self):
-        """Return the current local immutable draft intents (never sent to Core)."""
+        """Return immutable saved intents; only an explicit readiness check sends them."""
         return tuple(self._drafts[k] for k in sorted(self._drafts))
+
+    def preflight_available(self):
+        """Do not check stale evidence or silently omit an unsaved justification edit."""
+        if self._summary is None or self._drafts_refused:
+            return False
+        key = self._draft_key()
+        if not self._draft_verified(key):
+            return True
+        saved = self._drafts.get(key)
+        return self.justification.toPlainText() == (saved.justification if saved else '')
 
     def _draft_buttons(self):
         key = self._draft_key()
@@ -415,12 +426,14 @@ class FluidReviewPanel(QWidget):
         self.save_draft.setEnabled(verified and bool(text.strip()) and
                                    (saved is None or text != saved.justification))
         self.remove_draft.setEnabled(saved is not None)
-        prefix = ('Unsaved changes; the saved draft is retained. ' if saved and text != saved.justification
+        prefix = ('Unsaved changes; save before checking readiness. ' if verified and
+                  text != (saved.justification if saved else '')
                   else 'Draft saved for this exact finding. ' if saved else '')
         self.draft_note.setText(prefix +
             ('Save confirms only a local draft intent; the warning remains unresolved. '
              'Unsaved text is discarded when changing findings.' if verified else
              'Inspect the exact evidence before entering or editing a justification.'))
+        self.readiness_changed.emit()
 
     def _sync_draft(self):
         key = self._draft_key()
@@ -430,7 +443,7 @@ class FluidReviewPanel(QWidget):
         self.draft_count.setText('Draft justifications discarded after evidence refusal. Refresh review.'
                                  if self._drafts_refused else
                                  f'{count} draft warning justification{"s" if count != 1 else ""} · '
-                                 'Not submitted. Refresh discards drafts.')
+                                 'Not acknowledged. Refresh discards drafts.')
         self.evidence_tabs.setTabEnabled(2, key is not None)
         saved = self._drafts.get(key)
         self.justification.blockSignals(True)
