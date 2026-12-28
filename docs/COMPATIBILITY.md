@@ -1,5 +1,17 @@
 # Studio and Core compatibility
 
+## Development pair for 1.3.0 (pre-release, M5 / #108)
+
+| Component | Verified revision | Scope |
+| --- | --- | --- |
+| [Studio](https://github.com/agugun/arsnt-studio/commit/ee38815) | `ee38815` (`main`) | Contract 1, schemas 25/26/27; native Fluid, Rock, Geo, Well, Sim, Init & Restart State views; read-only review readiness. |
+| [Core](https://github.com/agugun/arsnt/commit/5c28e12) | `5c28e12` (`main`) | Contract 1, schema 27; `fluid`/`res`/`well`/`results`/`deck qc-data` v1 (with all five additive diagnostic sections), `results state`, `review readiness`. |
+
+**Known limitations / remaining release gates before tagging v1.3.0** (tracked in `#108` and `#190`):
+- Automated tests use synthetic/recorded fixtures and disposable SQLite workspaces; full SPE1 and SPE9 end-to-end OPM Flow initialization and simulation runs must be executed on a host with `flow` installed.
+- Native desktop Wayland/X11 GUI session verification and signed `.deb` / wheel packaging UAT remain separate release-candidate gates.
+- All native QC views and deterministic checks are read-only inspection aids and never replace human engineering approval or simulator validation.
+
 ## Development pair for 1.2.0
 
 | Component | Reviewed revision | Check |
