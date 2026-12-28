@@ -155,12 +155,16 @@ def _seed_disposable_workspace(tmp_path: Path, db) -> tuple[Connection, int, int
         con.executemany(
             "INSERT INTO results (run_id, vector, time_days, value) VALUES (?, ?, ?, ?)",
             [
+                (run_id, 'FOIP', 0.0, 100000.0),
+                (run_id, 'FOIP', 30.0, 85000.0),
                 (run_id, 'FOPR', 0.0, 0.0),
                 (run_id, 'FOPR', 30.0, 500.0),
                 (run_id, 'FOPT', 0.0, 0.0),
                 (run_id, 'FOPT', 30.0, 15000.0),
                 (run_id, 'FPR', 0.0, 250.0),
                 (run_id, 'FPR', 30.0, 245.0),
+                (run_id, 'WOPR:P1', 30.0, 100.0),
+                (run_id, 'WOPRH:P1', 30.0, 102.0),
             ],
         )
         con.commit()
@@ -205,7 +209,7 @@ def test_m5_live_core_pair_contract_views_and_readonly_db(qtbot, tmp_path):
     assert w_view.export_checks_btn.isEnabled()
     assert 'md_monotonic' in well_data.export_well_checks_csv(w_ds)
 
-    # 3. Live results qc-data -> NativeSimQCView + numerical & summary_checks CSV
+    # 3. Live results qc-data -> NativeSimQCView + M4 numerical, summary_checks, material_balance, controls, history CSVs
     s_proc = _run_core_cli(conn.config, 'results', 'qc-data', str(run_id), '--json')
     s_ds = sim_data.parse_dataset(s_proc.stdout, s_proc.returncode, run_id, stderr=s_proc.stderr)
     s_view = NativeSimQCView()
@@ -213,8 +217,15 @@ def test_m5_live_core_pair_contract_views_and_readonly_db(qtbot, tmp_path):
     s_view.set_dataset(s_ds)
     assert s_view.export_numerical_btn.isEnabled()
     assert s_view.export_checks_btn.isEnabled()
+    assert s_view.export_mb_btn.isEnabled()
+    assert s_view.export_controls_btn.isEnabled()
+    assert s_view.export_history_btn.isEnabled()
+    assert s_view.convergence_canvas._figure is not None
     assert 'total_time_steps,12' in sim_data.export_numerical_csv(s_ds)
     assert 'FOPT,cumulative_monotonic,pass' in sim_data.export_summary_checks_csv(s_ds)
+    assert 'oil,pass,FOIP,FOPT,' in sim_data.export_material_balance_csv(s_ds)
+    assert 'P1,ORAT,WOPR:P1,100,100,100,0,' in sim_data.export_operational_controls_csv(s_ds)
+    assert 'WOPRH:P1,WOPR:P1,P1,imposed_control_or_rate,1,1,100,2,2,-2' in sim_data.export_history_alignment_csv(s_ds)
 
     # 4. Live deck qc-data -> NativeInitQCView + fip_closure & deck_checks CSV
     i_proc = _run_core_cli(conn.config, 'deck', 'qc-data', str(deck_id), '--json')

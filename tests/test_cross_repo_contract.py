@@ -303,3 +303,16 @@ def test_fluid_review_receipt_and_preflight_commands_declared():
     assert pre['max_request_bytes'] == 262144
     assert pre['max_intents'] == 512
     assert {'schema', 'version_id', 'review_id', 'inventory_sha256', 'receipt', 'blockers'} <= set(pre['json'])
+
+
+# --- M5.19: Post-M4 results qc-data keys & fluid auto-review (Core #610/#613/#619; Studio #271) ---
+
+def test_post_m4_results_qc_data_keys_and_fluid_auto_review_declared():
+    contract = _canonical_core_v1_contract()
+    cmds = contract['commands']
+
+    sim_json = set(cmds['results qc-data']['json'])
+    assert {'material_balance', 'operational_controls', 'history_alignment'} <= sim_json
+    assert 'fluid auto-review' in cmds
+    assert {'independent_fip', 'depth_profiles'} <= set(cmds['deck qc-data']['json'])
+

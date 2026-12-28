@@ -1,6 +1,6 @@
 {
   "arsnt": "1.2.1",
-  "version_line": "arsnt 1.2.1 (development checkout, 230 commits after v1.2.1, 90dc76f, local changes)",
+  "version_line": "arsnt 1.2.1 (main, 260 commits after v1.2.1, d894d46)",
   "contract": 1,
   "schema": 27,
   "commands": {
@@ -121,6 +121,25 @@
       "exit": {
         "0": "read-only dataset (including failed checks or unavailable lab evidence)",
         "1": "refused or failed, the reason on stderr"
+      }
+    },
+    "fluid auto-review": {
+      "args": "<version_id> --json",
+      "json": [
+        "schema",
+        "version_id",
+        "state",
+        "receipt",
+        "summary",
+        "engineering_acceptance"
+      ],
+      "dataset_schema": {
+        "name": "arsnt.fluid_auto_review",
+        "version": 1
+      },
+      "exit": {
+        "0": "read-only submission evidence discovery, not acceptance",
+        "1": "refused or failed, reason on stderr"
       }
     },
     "fluid review-preflight": {
@@ -299,6 +318,9 @@
         "summary_vectors",
         "series",
         "summary_checks",
+        "material_balance",
+        "operational_controls",
+        "history_alignment",
         "log_diagnostics",
         "numerical_diagnostics",
         "output_artifacts",
@@ -337,6 +359,8 @@
         "stored_source_fingerprint",
         "init_view",
         "fip_reconciliation",
+        "independent_fip",
+        "depth_profiles",
         "deck_checks",
         "init_review",
         "counts",
