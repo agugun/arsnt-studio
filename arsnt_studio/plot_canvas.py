@@ -1229,6 +1229,8 @@ class NativePlotCanvas(QWidget):
                         QPointF(pt.x() - radius * 1.2, pt.y()),
                     ])
                     painter.drawPolygon(poly)
+                elif 'square' in symbol:              # #231: a cell's outline
+                    painter.drawRect(QRectF(pt.x() - radius, pt.y() - radius, 2 * radius, 2 * radius))
                 else:
                     painter.drawEllipse(pt, radius, radius)
 

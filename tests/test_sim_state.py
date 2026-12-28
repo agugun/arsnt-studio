@@ -182,11 +182,12 @@ def test_values_are_drawn_in_their_cells_and_the_inactive_cell_is_grey(qtbot, co
 
 def test_the_hover_names_the_cell_value_and_unit(qtbot, core):
     v = _view(qtbot, core)
-    assert v.canvas.cell_text_at(_px(v, 3, 1)) == 'I 3  J 1  K 1   PRESSURE 2 barsa'
-    assert v.canvas.cell_text_at(_px(v, 2, 2)) == 'I 2  J 2  K 1   inactive cell'
+    assert v.canvas.cell_text_at(_px(v, 3, 1)) == 'I 3  J 1  K 1   PRESSURE 2 barsa   warn · geometry: thin cells'
+    assert v.canvas.cell_text_at(_px(v, 2, 2)) == 'I 2  J 2  K 1   inactive cell   warn · geometry: thin cells'
     v.axis_combo.setCurrentIndex(1)                                        # Row J 1: K down, I across
     _idle(qtbot, v)
-    assert v.canvas.cell_text_at(_px(v, 2, 2)) == 'I 2  J 1  K 2   PRESSURE 7 barsa'
+    assert v.canvas.cell_text_at(_px(v, 2, 2)) == ('I 2  J 1  K 2   PRESSURE 7 barsa'
+                                                   '   warn · petrophysics: porosity range')
 
 
 def test_core_s_refusal_is_shown_and_the_controls_stay(qtbot, core, monkeypatch):
@@ -246,9 +247,9 @@ def test_live_core_answers_as_recorded(tmp_path):
     pytest.importorskip('arsnt')
     from arsnt import contract
     from arsnt.sim import state
-    if 'results state' not in contract.COMMANDS or not hasattr(state, 'parse_region'):
-        pytest.skip('this Core is older than agugun/arsnt#573 (the recording carries its grid comparison, #222, its '
-                    'well connections, #226, and its regions, #228)')
+    if 'results state' not in contract.COMMANDS or not hasattr(state, 'geo_qc'):
+        pytest.skip('this Core is older than agugun/arsnt#578 (the recording carries its grid comparison, #222, its '
+                    'well connections, #226, its regions, #228, and its geo QC findings, #231)')
     import importlib.util
     spec = importlib.util.spec_from_file_location('rec', Path(__file__).parent.parent / 'tools' /
                                                   'record_sim_state_fixture.py')
@@ -262,6 +263,9 @@ def test_live_core_answers_as_recorded(tmp_path):
         d = json.loads(stdout) if stdout else None
         for f in (d or {}).get('files', {}).values():
             f.pop('modified')
+        qc = (((d or {}).get('geo') or {}).get('geo') or {}).get('qc')
+        if qc:
+            qc['file'].pop('modified')                                       # #231: the summary's time too
         return d
     assert [c['args'] for c in live['calls']] == [c['args'] for c in REC['calls']]
     for got, want in zip(live['calls'], REC['calls']):
