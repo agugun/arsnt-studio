@@ -4,7 +4,10 @@
 
 - Add `ActivityTimelinePanel` (`arsnt_studio/activity_view.py`) on the Activity tab with Task, Actor, Origin (`Human approval` / `AI / agent` / `System / Core`), and search filtering, explicit Core `study_events` 100-row history-limit indicator, refresh deduplication, and study-switch isolation (#266)
 
+- Add an optional contextual Check review readiness action in native Fluid Review, displaying Core draft evidence, unresolved blockers and the separate legacy guard; discard results when the review or saved draft edits change (#262)
 - Add capability-checked Studio adapter operations for explicit Core fluid draft evidence registration, historical receipt lookup and stdin preflight; validate exact intent/evidence binding and preserve every Core blocker without changing approvals (#259)
+
+- Add `Material Balance` tab, mismatch banner, `Export Material Balance CSV…`, and `Timestep Sizes` convergence plot (`step_series`, `cnv_max`, `mb_max`) to `NativeSimQCView` with graceful older-Core degradation (#263)
 
 - Refresh `tests/fixtures/contract-1-schema-27.json` from live Core `90dc76f` (adding `fluid review-register`, `fluid review-receipt`, and `fluid review-preflight` from `agugun/arsnt#602`/`#604`), assert the new declarations in `tests/test_cross_repo_contract.py`, and finalize `docs/COMPATIBILITY.md` `v1.3.0 (pre-release)` pair pins (`Studio 29577e2` / `Core 90dc76f`) (#258)
 

@@ -651,6 +651,108 @@ def test_native_sim_qc_view_summary_checks_tab_banner_and_csv_export(qtbot, tmp_
     assert not view.export_checks_btn.isEnabled()
 
 
+# --- M4.12: Material balance tab, CSV export, and timestep-size convergence plot (#263) ---
+
+def test_native_sim_qc_view_material_balance_and_timestep_plot(qtbot, tmp_path):
+    view = NativeSimQCView()
+    qtbot.addWidget(view)
+
+    # 1. Older Core omitting material_balance and step_series degrades cleanly
+    ds_old = _done_dataset(7)
+    ds_old.pop('material_balance', None)
+    view.set_dataset(ds_old)
+    assert not view.export_mb_btn.isEnabled()
+    assert 'not provided by this Core version' in view.material_balance_table.topLevelItem(0).text(10)
+    assert view.convergence_canvas._figure is None
+    with pytest.raises(ValueError, match='not provided'):
+        sd.export_material_balance_csv(ds_old)
+
+    # 2. Populated material_balance (pass + fail + not_tested) and step_series + cnv_max/mb_max
+    ds = _done_dataset(7)
+    ds['numerical_diagnostics'] = {
+        'status': 'available',
+        'reason': None,
+        'total_time_steps': 15,
+        'nonlinear_iterations': 42,
+        'linear_iterations': 200,
+        'failed_time_steps': 0,
+        'timestep_cuts': 1,
+        'solver_time_s': 2.1,
+        'cnv_max': 2.5e-4,
+        'mb_max': 8.0e-7,
+        'step_series': [
+            {'step': 1, 'day': 10.0, 'dt_days': 10.0},
+            {'step': 2, 'day': 30.0, 'dt_days': 20.0},
+            {'step': 3, 'day': 60.0, 'dt_days': 30.0},
+        ],
+        'convergence_warnings': [],
+    }
+    ds['material_balance'] = {
+        'status': 'partial',
+        'reason': '1 phase(s) not tested due to missing summary vectors',
+        'relative_tolerance': 1e-3,
+        'counts': {'pass': 1, 'fail': 1, 'not_tested': 1},
+        'phases': [
+            {
+                'phase': 'oil', 'status': 'fail',
+                'reason': 'max relative residual 5% exceeds tolerance 0.1% at day 30',
+                'inventory_vector': 'FOIP', 'production_vector': 'FOPT',
+                'injection_vector': None, 'influx_vector': None,
+                'point_count': 2, 'initial_in_place': 100000.0, 'final_in_place': 90000.0,
+                'net_produced': 5000.0, 'cumulative_injected': 0.0, 'cumulative_influx': 0.0,
+                'max_abs_residual': 5000.0, 'max_rel_residual': 0.05, 'worst_time_days': 30.0,
+                'assumptions': 'oil assumption',
+            },
+            {
+                'phase': 'water', 'status': 'pass', 'reason': None,
+                'inventory_vector': 'FWIP', 'production_vector': 'FWPT',
+                'injection_vector': 'FWIT', 'influx_vector': 'FAQT',
+                'point_count': 2, 'initial_in_place': 50000.0, 'final_in_place': 51500.0,
+                'net_produced': 1000.0, 'cumulative_injected': 2000.0, 'cumulative_influx': 500.0,
+                'max_abs_residual': 0.0, 'max_rel_residual': 0.0, 'worst_time_days': 0.0,
+                'assumptions': 'water assumption',
+            },
+            {
+                'phase': 'gas', 'status': 'not_tested',
+                'reason': 'missing required summary vector(s): FGIP, FGPT',
+                'inventory_vector': 'FGIP', 'production_vector': 'FGPT',
+                'injection_vector': None, 'influx_vector': None,
+                'point_count': 0, 'initial_in_place': None, 'final_in_place': None,
+                'net_produced': None, 'cumulative_injected': None, 'cumulative_influx': None,
+                'max_abs_residual': None, 'max_rel_residual': None, 'worst_time_days': None,
+                'assumptions': 'gas assumption',
+            },
+        ],
+    }
+
+    view.set_dataset(ds)
+    assert 'MATERIAL BALANCE FAILURES · ' in view.notice_label.text()
+    assert view.export_mb_btn.isEnabled()
+    assert view.material_balance_table.topLevelItemCount() == 3
+    assert view.material_balance_table.topLevelItem(0).text(0) == 'oil'
+    assert view.material_balance_table.topLevelItem(0).text(1) == 'fail'
+    assert view.material_balance_table.topLevelItem(2).text(1) == 'not_tested'
+
+    # Timestep Sizes plot populated & CNV/MB rows visible
+    assert view.convergence_canvas._figure is not None
+    assert view.convergence_canvas._figure['data'][0]['y'] == [10.0, 20.0, 30.0]
+    num_rows = dict(_tree_rows(view.numerical_table))
+    assert 'Max CNV residual' in num_rows
+    assert 'Max MB residual' in num_rows
+
+    # Deterministic CSV export
+    out = view.export_material_balance_csv(tmp_path / 'mb.csv')
+    csv_lines = out.read_text(encoding='utf-8').splitlines()
+    assert csv_lines[0].startswith('phase,status,inventory_vector,production_vector,')
+    assert 'oil,fail,FOIP,FOPT,' in csv_lines[1]
+    assert 'water,pass,FWIP,FWPT,FWIT,FAQT,' in csv_lines[2]
+    assert 'gas,not_tested,FGIP,FGPT,' in csv_lines[3]
+
+    view.clear('Cleared')
+    assert view.material_balance_table.topLevelItemCount() == 0
+    assert not view.export_mb_btn.isEnabled()
+
+
 
 
 
