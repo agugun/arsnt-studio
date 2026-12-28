@@ -285,4 +285,21 @@ def test_fluid_review_transport_commands_declared_and_optional_for_older_core():
             mod.check_declaration(older)
 
 
+# --- M5.18: Fluid review receipt & preflight transport commands (Core #602/#604; Studio #258) ---
 
+def test_fluid_review_receipt_and_preflight_commands_declared():
+    contract = _canonical_core_v1_contract()
+    cmds = contract['commands']
+
+    for name in ('fluid review-register', 'fluid review-receipt'):
+        assert name in cmds
+        spec = cmds[name]
+        assert spec['dataset_schema'] == {'name': 'arsnt.fluid_review_receipt', 'version': 1}
+        assert {'schema', 'version_id', 'review_id', 'inventory_sha256', 'file_id', 'file_sha256'} <= set(spec['json'])
+
+    pre = cmds['fluid review-preflight']
+    assert pre['dataset_schema'] == {'name': 'arsnt.fluid_preflight', 'version': 1}
+    assert pre['request_schema'] == {'name': 'arsnt.fluid_preflight_request', 'version': 1}
+    assert pre['max_request_bytes'] == 262144
+    assert pre['max_intents'] == 512
+    assert {'schema', 'version_id', 'review_id', 'inventory_sha256', 'receipt', 'blockers'} <= set(pre['json'])

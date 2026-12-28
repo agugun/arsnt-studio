@@ -1,6 +1,6 @@
 {
   "arsnt": "1.2.1",
-  "version_line": "arsnt 1.2.1",
+  "version_line": "arsnt 1.2.1 (development checkout, 230 commits after v1.2.1, 90dc76f, local changes)",
   "contract": 1,
   "schema": 27,
   "commands": {
@@ -123,6 +123,38 @@
         "1": "refused or failed, the reason on stderr"
       }
     },
+    "fluid review-preflight": {
+      "args": "--request-stdin --json",
+      "json": [
+        "schema",
+        "version_id",
+        "review_id",
+        "revision_sha256",
+        "inventory_sha256",
+        "receipt",
+        "source_check",
+        "intent_batch_sha256",
+        "bound_intents",
+        "legacy",
+        "blockers",
+        "engineering_acceptance",
+        "acceptance_enabled"
+      ],
+      "request_schema": {
+        "name": "arsnt.fluid_preflight_request",
+        "version": 1
+      },
+      "dataset_schema": {
+        "name": "arsnt.fluid_preflight",
+        "version": 1
+      },
+      "max_request_bytes": 262144,
+      "max_intents": 512,
+      "exit": {
+        "0": "read-only draft preflight, including unresolved blockers; not approval",
+        "1": "refused or failed; reason on stderr"
+      }
+    },
     "fluid review-data": {
       "args": "<version_id> --review-id ID --json",
       "json": [
@@ -157,6 +189,50 @@
       "exit": {
         "0": "exact selected-scope evidence for the requested inventory",
         "1": "refused or failed, including changed inventory; reason on stderr"
+      }
+    },
+    "fluid review-register": {
+      "args": "<version_id> --review-id ID --inventory-sha256 SHA256 --json",
+      "json": [
+        "schema",
+        "version_id",
+        "review_id",
+        "inventory_sha256",
+        "file_id",
+        "file_sha256",
+        "source_check",
+        "engineering_acceptance",
+        "acceptance_enabled"
+      ],
+      "dataset_schema": {
+        "name": "arsnt.fluid_review_receipt",
+        "version": 1
+      },
+      "exit": {
+        "0": "draft evidence receipt registered or exact fresh retry (writes receipt only)",
+        "1": "refused or failed; reason on stderr"
+      }
+    },
+    "fluid review-receipt": {
+      "args": "<version_id> --review-id ID --inventory-sha256 SHA256 --json",
+      "json": [
+        "schema",
+        "version_id",
+        "review_id",
+        "inventory_sha256",
+        "file_id",
+        "file_sha256",
+        "source_check",
+        "engineering_acceptance",
+        "acceptance_enabled"
+      ],
+      "dataset_schema": {
+        "name": "arsnt.fluid_review_receipt",
+        "version": 1
+      },
+      "exit": {
+        "0": "verified historical receipt, read-only, current sources not checked",
+        "1": "refused or failed; reason on stderr"
       }
     },
     "res qc-data": {
