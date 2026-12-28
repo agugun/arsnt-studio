@@ -255,10 +255,108 @@ def export_numerical_csv(dataset: dict) -> str:
         'failed_time_steps',
         'timestep_cuts',
         'solver_time_s',
+        'cnv_max',
+        'mb_max',
     ):
+        if key in ('cnv_max', 'mb_max') and num_diag.get(key) is None:
+            continue
         writer.writerow([key, _csv_val(num_diag.get(key))])
     for i, warn in enumerate(num_diag.get('convergence_warnings') or [], 1):
         writer.writerow([f'warning_{i}', str(warn)])
+    return buf.getvalue()
+
+
+def timestep_size_figure(dataset: dict) -> dict | None:
+    """Build a report-step size figure (dt_days vs day) from Core's numerical_diagnostics.step_series."""
+    num_diag = dataset.get('numerical_diagnostics')
+    if not isinstance(num_diag, dict):
+        return None
+    steps = [s for s in (num_diag.get('step_series') or []) if isinstance(s, dict)]
+    xs: list[float] = []
+    ys: list[float] = []
+    for s in steps:
+        day = s.get('day')
+        dt = s.get('dt_days')
+        if isinstance(day, (int, float)) and isinstance(dt, (int, float)) and not isinstance(day, bool) and not isinstance(dt, bool):
+            fd, fdt = float(day), float(dt)
+            if math.isfinite(fd) and math.isfinite(fdt):
+                xs.append(fd)
+                ys.append(fdt)
+    if not xs:
+        return None
+    run_id = (dataset.get('run') or {}).get('id', '')
+    return {
+        'data': [{
+            'type': 'scatter',
+            'x': xs,
+            'y': ys,
+            'mode': 'lines+markers' if len(xs) <= 80 else 'lines',
+            'name': 'Report-step dt (days)',
+            'line': {'color': TRACE_PALETTE[0], 'width': 2.0},
+            'marker': {'color': TRACE_PALETTE[0], 'size': 4},
+            'meta': {'role': 'sim_step_size'},
+        }],
+        'layout': {
+            'title': {'text': f'Run #{run_id} — Report-step sizes'},
+            'xaxis': {'title': {'text': 'Simulation time (days)'}},
+            'yaxis': {'title': {'text': 'Step size dt (days)'}},
+        },
+    }
+
+
+def export_material_balance_csv(dataset: dict) -> str:
+    """Export Core's additive material_balance reconciliation table as deterministic CSV."""
+    import csv
+    import io
+
+    mb = dataset.get('material_balance')
+    if not isinstance(mb, dict):
+        raise ValueError('Material balance reconciliation is not provided by this Core version.')
+    status = str(mb.get('status') or 'not_available')
+    if status == 'not_available':
+        reason = mb.get('reason') or 'unavailable'
+        raise ValueError(f'Material balance reconciliation is not available ({reason}).')
+    phases = [p for p in (mb.get('phases') or []) if isinstance(p, dict)]
+    if not phases:
+        raise ValueError('No material balance phases available for CSV export.')
+
+    def _csv_val(val) -> str:
+        if val is None:
+            return ''
+        if isinstance(val, float):
+            return f'{val:.12g}'
+        return str(val)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator='\n')
+    writer.writerow([
+        'phase', 'status', 'inventory_vector', 'production_vector',
+        'injection_vector', 'influx_vector', 'point_count',
+        'initial_in_place', 'final_in_place', 'net_produced',
+        'cumulative_injected', 'cumulative_influx',
+        'max_abs_residual', 'max_rel_residual_pct', 'worst_time_days', 'reason',
+    ])
+    for p in phases:
+        rel = p.get('max_rel_residual')
+        rel_pct = f'{float(rel) * 100.0:.6g}' if isinstance(rel, (int, float)) and not isinstance(rel, bool) else ''
+        writer.writerow([
+            _csv_val(p.get('phase')),
+            _csv_val(p.get('status')),
+            _csv_val(p.get('inventory_vector')),
+            _csv_val(p.get('production_vector')),
+            _csv_val(p.get('injection_vector')),
+            _csv_val(p.get('influx_vector')),
+            _csv_val(p.get('point_count')),
+            _csv_val(p.get('initial_in_place')),
+            _csv_val(p.get('final_in_place')),
+            _csv_val(p.get('net_produced')),
+            _csv_val(p.get('cumulative_injected')),
+            _csv_val(p.get('cumulative_influx')),
+            _csv_val(p.get('max_abs_residual')),
+            rel_pct,
+            _csv_val(p.get('worst_time_days')),
+            _csv_val(p.get('reason')),
+        ])
     return buf.getvalue()
 
 
@@ -289,5 +387,3 @@ def export_summary_checks_csv(dataset: dict) -> str:
             str(c.get('detail') or ''),
         ])
     return buf.getvalue()
-
-
