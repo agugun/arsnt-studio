@@ -86,6 +86,33 @@ def _readiness_text(result, summary):
     return '\n'.join(lines)
 
 
+_AUTO_STATUS = {
+    'not_submitted': 'This revision has no submitted automatic QC evidence.',
+    'not_registered': 'No automatic QC receipt is registered for this submission.',
+    'stale': 'Automatic QC evidence is stale.',
+}
+
+
+def _load_review(reader, version_id, review_id):
+    """Prefer current submission evidence; unavailable discovery is not a QC result."""
+    try:
+        automatic = reader.read_fluid_auto_review(version_id)
+    except ValueError as exc:
+        status = f'Automatic QC evidence unavailable: {exc}'
+    else:
+        if automatic['state'] == 'captured':
+            receipt = automatic['receipt']
+            status = (f"Automatic draft QC evidence captured · file #{receipt['file_id']}. "
+                      'Engineering acceptance not evaluated.')
+            return automatic['summary'], receipt, status
+        status = _AUTO_STATUS[automatic['state']]
+    try:
+        summary = reader.read_fluid_review_summary(version_id, review_id)
+    except ValueError as exc:
+        raise ValueError(f'{status} Live review unavailable: {exc}') from None
+    return summary, None, status + ' Showing live draft findings instead.'
+
+
 class _Signals(QObject):
     finished = Signal(object, object, str)
 
@@ -112,6 +139,7 @@ class FluidReviewWorkspace(QWidget):
         self._target = None
         self._generation = 0
         self._summary = None
+        self._auto_receipt = None
         self._attempted = False
         self._preflight_epoch = 0
         self._preflight_running = None
@@ -130,10 +158,10 @@ class FluidReviewWorkspace(QWidget):
         actions.addWidget(self.readiness_button)
         actions.addStretch(1)
         root.addLayout(actions)
-        note = QLabel('Checking readiness saves draft evidence in Core, not an approval. '
-                      'Refresh stored data to update plots.')
-        note.setWordWrap(True)
-        root.addWidget(note)
+        self.review_note = QLabel()
+        self.review_note.setTextFormat(Qt.PlainText)
+        self.review_note.setWordWrap(True)
+        root.addWidget(self.review_note)
         self.readiness_status = QLabel()
         self.readiness_status.setTextFormat(Qt.PlainText)
         self.readiness_status.setWordWrap(True)
@@ -154,6 +182,8 @@ class FluidReviewWorkspace(QWidget):
         self._generation += 1
         self._target = None
         self._summary = None
+        self._auto_receipt = None
+        self.review_note.clear()
         self._attempted = False
         self._reset_preflight()
         self.refresh_button.setEnabled(False)
@@ -175,6 +205,8 @@ class FluidReviewWorkspace(QWidget):
             return
         self._generation += 1
         self._summary = None
+        self._auto_receipt = None
+        self.review_note.clear()
         self._attempted = True
         self._reset_preflight()
         connection, version_id = self._target
@@ -183,7 +215,7 @@ class FluidReviewWorkspace(QWidget):
         self.panel.context.setToolTip('')
         self.refresh_button.setEnabled(False)
         job = _Read(self._generation, connection,
-                    lambda reader: reader.read_fluid_review_summary(version_id, review_id))
+                    lambda reader: _load_review(reader, version_id, review_id))
         job.signals.finished.connect(self._summary_finished, Qt.QueuedConnection)
         QThreadPool.globalInstance().start(job)
 
@@ -191,7 +223,7 @@ class FluidReviewWorkspace(QWidget):
         if Connection.load(self._target[0].config) != self._target[0]:
             raise ValueError('Workspace storage paths changed. Reopen the configuration.')
 
-    def _summary_finished(self, generation, summary, error):
+    def _summary_finished(self, generation, result, error):
         if self._target is None or generation != self._generation:
             return
         self.refresh_button.setEnabled(True)
@@ -199,14 +231,30 @@ class FluidReviewWorkspace(QWidget):
             if error:
                 raise ValueError(error)
             self._check_workspace()
+            summary, receipt, status = result
             self.panel.set_summary(summary)
             self.panel.context.setToolTip(
                 f"Revision SHA-256: {summary['inventory']['revision_sha256']}\n"
                 f"Inventory SHA-256: {summary['inventory_sha256']}")
             self._summary = summary
+            self._auto_receipt = receipt
+            self.review_note.setText(status + (
+                ' Readiness checks reuse this receipt.' if receipt else
+                ' Checking readiness explicitly registers draft evidence; not an approval.'))
+            self.readiness_button.setToolTip(
+                'Checks the exact automatic receipt without registering new evidence; not acceptance.'
+                if receipt else 'Registers draft evidence in Core and checks saved warning drafts; not acceptance.')
+            if receipt:
+                self.panel.context.setToolTip(self.panel.context.toolTip() +
+                    f"\nAutomatic receipt file #{receipt['file_id']} · SHA-256: {receipt['file_sha256']}")
             self._draft_state_changed()
         except Exception as exc:
+            self._summary = None
+            self._auto_receipt = None
+            self.review_note.clear()
+            self.panel.context.setToolTip('')
             self.panel.clear(f'Review unavailable: {exc}')
+            self._reset_preflight()
 
     def _request_evidence(self, request):
         if self._target is None or self._summary is None:
@@ -226,6 +274,8 @@ class FluidReviewWorkspace(QWidget):
             self._check_workspace()
         except Exception as exc:
             self._summary = None
+            self._auto_receipt = None
+            self.review_note.clear()
             self.panel.clear(f'Review unavailable: {exc}')
             self.panel.context.setToolTip('')
             return
@@ -261,18 +311,20 @@ class FluidReviewWorkspace(QWidget):
             if not self._preflight_refused:
                 self._hide_preflight()
             if self._preflight_running is not None and self._summary is not None:
-                self.readiness_status.setText('Previous readiness check superseded. Its draft receipt may remain.')
+                self.readiness_status.setText('Previous readiness check superseded. Any registered draft receipt may remain.')
                 self.readiness_status.show()
         self._update_readiness_button()
 
     def check_readiness(self):
-        """One explicit user action: register current draft evidence then diagnose."""
+        """Diagnose with the automatic receipt, or explicitly register live draft evidence."""
         if not self.readiness_button.isEnabled():
             return
         try:
             self._check_workspace()
         except Exception as exc:
             self._summary = None
+            self._auto_receipt = None
+            self.review_note.clear()
             self.panel.clear(f'Review unavailable: {exc}')
             self.panel.context.setToolTip('')
             self._reset_preflight()
@@ -285,8 +337,10 @@ class FluidReviewWorkspace(QWidget):
         self._hide_preflight()
         self.readiness_status.setText(f'Checking Core readiness with {len(drafts)} saved warning draft(s)…')
         self.readiness_status.show()
-        job = _Read(token, self._target[0],
-                    lambda reader: reader.check_fluid_review_preflight(summary, drafts))
+        receipt = self._auto_receipt
+        operation = (lambda reader: reader.check_fluid_auto_preflight(summary, receipt, drafts)) if receipt else (
+            lambda reader: reader.check_fluid_review_preflight(summary, drafts))
+        job = _Read(token, self._target[0], operation)
         job.signals.finished.connect(self._preflight_finished, Qt.QueuedConnection)
         QThreadPool.globalInstance().start(job)
 
@@ -304,6 +358,8 @@ class FluidReviewWorkspace(QWidget):
             self._check_workspace()
         except Exception as exc:
             self._summary = None
+            self._auto_receipt = None
+            self.review_note.clear()
             self.panel.clear(f'Review unavailable: {exc}')
             self.panel.context.setToolTip('')
             self._reset_preflight()
