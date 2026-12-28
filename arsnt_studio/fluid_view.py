@@ -6,6 +6,7 @@ import math
 
 from . import fluid_special as fs
 from .fluid_readiness_view import ReadinessView
+from .fluid_review_workspace import FluidReviewWorkspace
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtWidgets import (
@@ -193,6 +194,9 @@ class FluidStoredView(QWidget):
         self.view_tabs.addTab(stored, 'Stored PVT')
         self.lab_view = LabMatchView(self)
         self.view_tabs.addTab(self.lab_view, 'Laboratory matching')
+        self.review_view = FluidReviewWorkspace(self)
+        self.view_tabs.addTab(self.review_view, 'Review findings')
+        self.view_tabs.currentChanged.connect(self._review_visibility)
         filters = QHBoxLayout()
         self.table_combo = QComboBox()
         self.region_combo = QComboBox()
@@ -284,6 +288,13 @@ class FluidStoredView(QWidget):
             canvas = self.canvas
         canvas.reset_view()
 
+    def _review_visibility(self, *_):
+        active = self.view_tabs.currentWidget() is self.review_view
+        for widget in (self.message, self.rollup, self.lab, self.gaps):
+            widget.setVisible(not active)
+        if active:
+            self.review_view.activate()
+
     def _readiness_visibility(self, *_):
         active = self.tabs.currentWidget() is self.readiness_view
         for widget in [self.canvas, self.hover, self.plot_note] + self._stored_filter_widgets:
@@ -307,6 +318,7 @@ class FluidStoredView(QWidget):
         self.inspect_ref.setEnabled(False)
         self.canvas.clear('No stored plot loaded.')
         self.lab_view.clear()
+        self.review_view.clear()
         self.view_tabs.setCurrentIndex(0)
         self.rollup.clear()
         self.lab.clear()
@@ -351,6 +363,8 @@ class FluidStoredView(QWidget):
             if result['revision']['id'] != version_id:
                 raise ValueError('Core returned another fluid revision.')
             self._show(result)
+            self.review_view.set_target(connection, version_id)
+            self._review_visibility()
         except Exception as exc:
             self._clear_data()
             self.context.setText(f'Fluid revision ID {version_id} — data unavailable')
