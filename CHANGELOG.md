@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Plot selected captured PVT curve findings with exact Core-reported violating pairs, units and source-row selection in native Review findings; retain raw evidence and refuse unsupported plots (#249)
+
 - Extend M5 release-gate verification with live schema-26 -> schema-27 upgrade and failed/missing run read-only tests (`tests/test_m5_live_core_pair.py`) plus packaging, dependency hygiene, and offline QC view performance smoke tests (`tests/test_m5_packaging_smoke.py`) (#246)
 
 - Open consolidated Core fluid review findings in the native stored-fluid workspace, with background summary and selected-evidence reads, explicit refresh and stale-result isolation; retain existing plots and acceptance controls (#242)

@@ -277,10 +277,13 @@ class FluidStoredView(QWidget):
         self.readiness_view.lab_pressure.canvas.set_theme(theme)
         self.canvas.set_theme(theme)
         self.lab_view.canvas.set_theme(theme)
+        self.review_view.panel.curve_view.canvas.set_theme(theme)
 
     def reset_zoom(self):
         if self.view_tabs.currentWidget() is self.lab_view:
             canvas = self.lab_view.canvas
+        elif self.view_tabs.currentWidget() is self.review_view:
+            canvas = self.review_view.panel.curve_view.canvas
         elif self.tabs.currentWidget() is self.readiness_view:
             r = self.readiness_view
             canvas = r.lab_pressure.canvas if r.pages.currentWidget() is r.lab_pressure else r.canvas
