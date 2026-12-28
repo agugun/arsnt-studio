@@ -144,6 +144,7 @@ def test_choosing_a_region_asks_core_for_it_and_for_the_whole_slice(qtbot, core)
         'Whole slice', 'FIPNUM 1 (7 cells)', 'FIPNUM 2 (4 cells)', 'SATNUM 1 (11 cells)']
     assert v.region_combo.isEnabled() and v.fields['Regions'].text() == 'FIPNUM (2 values), SATNUM (1 value)'
     core.asked.clear()
+    v._cache.clear()                                    # the whole slice not kept (#252 D4): Core reads both
     _choose(qtbot, v, FIP2)
     assert core.asked == [_region_args(0, 'PRESSURE', 'layer', 1, FIP2), _ask_args(0, 'PRESSURE', 'layer', 1)]
     assert v.slice['outside'] == [[True, True, False], [True, False, False]]

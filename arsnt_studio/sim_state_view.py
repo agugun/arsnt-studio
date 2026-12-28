@@ -19,19 +19,30 @@ Core's whole slice of the same plane), the colour range over the region, and the
 
 The geo model's QC findings (#231, agugun/arsnt#578) are marked in their cells, red for fail and amber for warn, as
 Core lists them where the run's grid has the geo model's dimensions; a "QC" checkbox hides them.
+
+Reads (#252): a read a newer ask replaces is stopped, its Core process ended. Core's last CACHE_SIZE slice answers
+are kept, the oldest used dropped first, and shown again without asking Core, with a note in the status line; a
+region slice takes its whole slice from them when it's there. They are dropped on Refresh, a new run or listing, and
+when the workspace's storage paths change. Refusals aren't kept.
 """
 from __future__ import annotations
+
+import copy
+from collections import OrderedDict
+from functools import partial
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QSpinBox, QSplitter, QVBoxLayout, QWidget,
 )
 
-from .backend import Connection, StudyReader
+from .backend import Connection, CoreCancel, CoreCancelled, StudyReader
 from . import sim_state_data as ssd
 from .plot_canvas import NativePlotCanvas
 
 BUSY_TEXT = 'Asking ARSNT Core…'
+CACHE_SIZE = 32                                # slices kept per run (#252 D2, the maintainer's number)
+CACHED_TEXT = "from this session's cache: Refresh to read again"
 PIN_COLOUR = '#FF3B30'
 
 
@@ -41,21 +52,29 @@ class _Signals(QObject):
 
 class ReadState(QRunnable):
     """One read from Core: the listing (no slice) or one slice; for a region slice (#228), Core's whole slice too, to
-    tell the cells outside the region from inactive ones."""
+    tell the cells outside the region from inactive ones, unless it's given from the cache (#252 D4). Answers
+    (answer, whole), the whole slice None when it wasn't read. `cancel` stops it (#252 D1)."""
 
-    def __init__(self, generation: int, connection: Connection, run_id: int, ask: tuple = ()):
+    def __init__(self, generation: int, connection: Connection, run_id: int, ask: tuple = (), whole: dict | None = None,
+                 cancel: CoreCancel | None = None):
         super().__init__()
         self.generation, self.connection, self.run_id, self.ask = generation, connection, run_id, ask
+        self.whole, self.cancel = whole, cancel or CoreCancel()
         self.signals = _Signals()
 
     def run(self):
         try:
             reader = StudyReader(self.connection)
+            whole = None
             if len(self.ask) == 5 and self.ask[4] is not None:
-                data = reader.read_sim_state(self.run_id, *self.ask[:4], region=self.ask[4])
-                data = ssd.mark_outside(data, reader.read_sim_state(self.run_id, *self.ask[:4]))
+                answer = reader.read_sim_state(self.run_id, *self.ask[:4], region=self.ask[4], cancel=self.cancel)
+                if self.whole is None:
+                    whole = reader.read_sim_state(self.run_id, *self.ask[:4], cancel=self.cancel)
             else:
-                data = reader.read_sim_state(self.run_id, *self.ask[:4])
+                answer = reader.read_sim_state(self.run_id, *self.ask[:4], cancel=self.cancel)
+            data = (answer, whole)
+        except CoreCancelled:
+            return                                      # a newer ask replaced it: nothing to say (#252 D1)
         except ssd.NotDeclared as exc:
             self.signals.finished.emit(self.generation, {'not_declared': str(exc)}, '')
         except Exception as exc:                        # an error with no message still says what it was
@@ -141,6 +160,11 @@ class NativeSimStateView(QWidget):
         self.pinned: dict | None = None            # the clicked cell (#222): ijk, xy, value, step
         self.offered = False                       # whether Core's comparison allows the link for it (#222 D3)
         self._repin: dict | None = None            # a pin carried over a change of region on the same plane (#228 D4)
+        self._cache: OrderedDict[tuple, dict] = OrderedDict()   # Core's slice answers, as parsed (#252 D2)
+        self._cancel: CoreCancel | None = None     # the pending read's (#252 D1)
+        self._cancels: set = set()                 # every read still running, stopped if the view goes
+        self._given_whole: dict | None = None
+        self.destroyed.connect(partial(_stop_all, self._cancels))
 
         root = QVBoxLayout(self)
         root.setContentsMargins(4, 4, 4, 4)
@@ -224,8 +248,10 @@ class NativeSimStateView(QWidget):
 
     def invalidate(self, message: str = 'No stored simulation run loaded.') -> None:
         self._generation += 1
+        self.stop_reads()
         self.target = None
         self.pending = None
+        self._cache.clear()                            # a new run or Refresh: nothing kept (#252 D3)
         self.clear(message)
         self.changed.emit()
 
@@ -243,12 +269,47 @@ class NativeSimStateView(QWidget):
     def busy(self) -> bool:
         return self.pending is not None
 
+    def stop_reads(self) -> None:
+        """Ends every Core read this view has running (#252 D1); their answers, if any, are dropped."""
+        self._cancel = None
+        _stop_all(self._cancels)
+
     # ---- reads
+    def _cached(self, key: tuple) -> dict | None:
+        """A kept answer, a copy, the newest used; none once the workspace's storage paths have changed (#252 D3)."""
+        connection = self.target[0]
+        if key not in self._cache:
+            return None
+        if Connection.load(connection.config) != connection:
+            self._cache.clear()                        # Core's read will say why
+            return None
+        self._cache.move_to_end(key)
+        return copy.deepcopy(self._cache[key])
+
+    def _keep(self, key: tuple, answer: dict) -> None:
+        self._cache[key] = copy.deepcopy(answer)
+        self._cache.move_to_end(key)
+        while len(self._cache) > CACHE_SIZE:
+            self._cache.popitem(last=False)
+
     def _ask(self, ask: tuple, keep_pin: dict | None = None) -> None:
         connection, run_id = self.target
         self.unpin()                                   # a cell is pinned on the slice it was clicked on
         self._repin = keep_pin                         # ... or carried over a change of region (#228 D4)
         self._generation += 1
+        if self._cancel is not None:                   # a newer ask: the pending read is stopped (#252 D1)
+            self._cancel.cancel()
+            self._cancels.discard(self._cancel)
+            self._cancel = None
+        whole = None
+        if ask:
+            ask = _key(ask)
+            answer = self._cached(ask)
+            whole = self._cached(ask[:4] + (None,)) if ask[4] is not None else None
+            if answer is not None and (ask[4] is None or whole is not None):
+                self.pending = ask
+                self._answered((answer, whole), '', cached=True)
+                return
         self.pending = ask
         what = 'the run\'s report steps' if not ask else f'{ask[1]} at step {ask[0]}, {ask[2]} {ask[3]}'
         if len(ask) == 5 and ask[4] is not None:
@@ -256,13 +317,23 @@ class NativeSimStateView(QWidget):
         self.status_label.setText(f'{BUSY_TEXT} ({what})')
         if hasattr(self.canvas, 'set_busy') and self.canvas.slice_data:
             self.canvas.set_busy(BUSY_TEXT)           # #214's veil, where this Studio has it: the last picture stays
-        job = ReadState(self._generation, connection, run_id, ask)
+        self._given_whole = whole                      # the whole slice handed to the worker from the cache (#252 D4)
+        job = ReadState(self._generation, connection, run_id, ask, whole=whole)
+        self._cancel = job.cancel
+        cancels = self._cancels
+        cancels.add(job.cancel)
+        job.signals.finished.connect(lambda *_, c=job.cancel: cancels.discard(c), Qt.QueuedConnection)
         job.signals.finished.connect(self._finished, Qt.QueuedConnection)
         QThreadPool.globalInstance().start(job)
 
     def _finished(self, generation: int, data, error: str) -> None:
         if generation != self._generation or self.target is None:
             return                                     # a newer read, or another run: this answer is dropped
+        self._cancel = None
+        self._answered(data, error)
+
+    def _answered(self, data, error: str, cached: bool = False) -> None:
+        """Core's answer to the pending ask, read now or kept (#252): for a slice, (answer, whole slice or None)."""
         ask, self.pending = self.pending, None
         if hasattr(self.canvas, 'set_busy'):
             self.canvas.set_busy('')
@@ -275,9 +346,25 @@ class NativeSimStateView(QWidget):
             else:
                 self.clear(f'Could not read the restart state: {error}')
         elif not ask:
-            self._set_listing(data)
+            self._cache.clear()                        # a new listing: slices read before it aren't kept (#252 D3)
+            self._set_listing(data[0])
         else:
-            self._set_slice(data)
+            answer, whole = data
+            if not cached:
+                self._keep(ask, answer)
+                if whole is not None:
+                    self._keep(ask[:4] + (None,), whole)
+            try:
+                data = copy.deepcopy(answer) if not cached else answer
+                if ask[4] is not None:
+                    whole = whole if whole is not None else copy.deepcopy(self._given_whole)
+                    data = ssd.mark_outside(data, copy.deepcopy(whole))
+            except Exception as exc:                    # as when the worker checked it (#228 D2)
+                self._show_refusal(str(exc) or type(exc).__name__)
+            else:
+                self._set_slice(data)
+                if cached:
+                    self.status_label.setText(f'{self.status_label.text()} · {CACHED_TEXT}')
         self.changed.emit()
 
     # ---- listing and controls
@@ -532,3 +619,15 @@ class NativeSimStateView(QWidget):
 
     def show_link_notice(self, text: str) -> None:
         self.link_notice.setText(text)
+
+
+def _key(ask: tuple) -> tuple:
+    """A slice ask as the cache keys it (#252 D2): step, keyword, axis, index and region (None: the whole slice)."""
+    return tuple(ask[:4]) + (ask[4] if len(ask) > 4 else None,)
+
+
+def _stop_all(cancels: set) -> None:
+    """Ends the Core reads of a view, also once it's gone (#252 D1)."""
+    for c in list(cancels):
+        c.cancel()
+    cancels.clear()

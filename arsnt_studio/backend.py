@@ -7,6 +7,7 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import threading
 import time
 import tomllib
 from contextlib import contextmanager
@@ -253,6 +254,67 @@ def check_remaster(data: dict, name: str, home: Path) -> None:
     for key in ('raw', 'package', 'report'):
         if outputs.get(key) is not None and not _inside(outputs[key], Path(data['root'])):
             raise ValueError(f'Remaster {name}: its {key} is outside its folder')
+
+
+class CoreCancelled(Exception):
+    """A Core read stopped because a newer ask replaced it (#252 D1): nothing to show."""
+
+
+class CoreCancel:
+    """Lets another thread stop one worker's Core reads (#252 D1): terminate, then kill if the process hasn't exited
+    after STOP_GRACE seconds. A read asked after cancel() raises CoreCancelled without starting Core."""
+    STOP_GRACE = 2.0
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self.cancelled = False
+
+    def attach(self, proc: subprocess.Popen) -> None:
+        with self._lock:
+            self._proc = proc
+            stop = self.cancelled
+        if stop:
+            self._stop(proc)
+
+    def cancel(self) -> None:
+        with self._lock:
+            self.cancelled = True
+            proc = self._proc
+        if proc is not None:
+            self._stop(proc)
+
+    def _stop(self, proc: subprocess.Popen) -> None:
+        if proc.poll() is not None:
+            return
+        try:
+            proc.terminate()
+        except OSError:
+            return
+        timer = threading.Timer(self.STOP_GRACE, lambda: proc.poll() is None and proc.kill())
+        timer.daemon = True
+        timer.start()
+
+
+def run_core(cmd: list[str], cancel: CoreCancel | None = None, *, cwd, timeout: float) -> subprocess.CompletedProcess:
+    """Core's CLI, its output as text. Without `cancel`, subprocess.run as before; with it (#252 D1), a process that
+    `cancel` can stop from another thread, raising CoreCancelled."""
+    if cancel is None:
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding='utf-8', timeout=timeout)
+    if cancel.cancelled:
+        raise CoreCancelled()
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            encoding='utf-8')
+    cancel.attach(proc)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise
+    if cancel.cancelled:
+        raise CoreCancelled()
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 @contextmanager
@@ -780,10 +842,12 @@ class StudyReader:
         return parse_dataset(result.stdout, result.returncode, run_id, result.stderr)
 
     def read_sim_state(self, run_id: int, step: int | None = None, keyword: str | None = None,
-                       axis: str | None = None, index: int | None = None, region: tuple | None = None) -> dict:
+                       axis: str | None = None, index: int | None = None, region: tuple | None = None,
+                       cancel: 'CoreCancel | None' = None) -> dict:
         """A run's restart state from Core (#219, agugun/arsnt#546): the listing, or with step, keyword and a layer,
         row or column, that slice, within one region (keyword, value) if given (#228, agugun/arsnt#573). Run on a
-        worker with its own StudyReader."""
+        worker with its own StudyReader. With `cancel` (#252 D1), another thread can stop Core's process: the read
+        then raises CoreCancelled."""
         from .sim_state_data import AXES, check_state_declaration, parse_listing, parse_slice
 
         if type(run_id) is not int or run_id <= 0:
@@ -803,8 +867,7 @@ class StudyReader:
         if Connection.load(self.connection.config) != self.connection:
             raise ValueError('Workspace storage paths changed. Reopen the configuration.')
         try:
-            result = subprocess.run([executable, *args], cwd=self.connection.working_dir,
-                                    capture_output=True, text=True, encoding='utf-8', timeout=60)
+            result = run_core([executable, *args], cancel, cwd=self.connection.working_dir, timeout=60)
         except subprocess.TimeoutExpired as exc:
             raise ValueError('The restart state read timed out. Refresh to retry.') from exc
         except (OSError, UnicodeError) as exc:

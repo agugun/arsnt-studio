@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Simulation run: the "Restart state" tab stops a slice read that a newer one replaces, ending its Core process, and keeps Core's last 32 slice answers for the run, shown again without asking Core and noted in the status line ("from this session's cache: Refresh to read again"). A region slice takes its whole slice from them. They go on Refresh, a new run or listing, or when the workspace's storage paths change; refusals aren't kept (#252)
+
 - Refresh `docs/COMPATIBILITY.md` `v1.3.0 (pre-release)` pair pins to `Studio 691a725` / `Core 0c4ee12` and record the verified automated M5 release-gate matrix across Core and Studio (#253)
 
 - Plot selected captured PVT curve findings with exact Core-reported violating pairs, units and source-row selection in native Review findings; retain raw evidence and refuse unsupported plots (#249)
