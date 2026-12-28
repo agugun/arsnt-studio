@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Add capability-checked Studio adapter operations for explicit Core fluid draft evidence registration, historical receipt lookup and stdin preflight; validate exact intent/evidence binding and preserve every Core blocker without changing approvals (#259)
 
 - Add contextual in-memory draft warning justifications after exact evidence inspection in native fluid review; preserve unresolved blockers and discard on refresh or refusal (#255)
 
