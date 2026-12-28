@@ -10,8 +10,11 @@ from dataclasses import dataclass
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel,
-    QPlainTextEdit, QPushButton, QSplitter, QTableView, QVBoxLayout, QWidget,
+    QPlainTextEdit, QPushButton, QSplitter, QTableView, QTabWidget, QVBoxLayout, QWidget,
 )
+
+
+from .fluid_review_curve import CurveEvidenceView
 
 
 SCOPE_LABELS = {
@@ -147,7 +150,12 @@ class FluidReviewPanel(QWidget):
         self.evidence = QPlainTextEdit()
         self.evidence.setReadOnly(True)
         self.evidence.setPlaceholderText('Evidence details appear here.')
-        detail_layout.addWidget(self.evidence, 1)
+        self.evidence_tabs = QTabWidget()
+        self.evidence_tabs.addTab(self.evidence, 'Raw evidence')
+        self.curve_view = CurveEvidenceView(self)
+        self.evidence_tabs.addTab(self.curve_view, 'Curve evidence')
+        self.evidence_tabs.setTabEnabled(1, False)
+        detail_layout.addWidget(self.evidence_tabs, 1)
         splitter = QSplitter(Qt.Vertical)
         splitter.addWidget(self.table)
         splitter.addWidget(details)
@@ -164,6 +172,9 @@ class FluidReviewPanel(QWidget):
         self._generation += 1
         self._pending = None
         self.evidence.clear()
+        self.curve_view.replace(None)
+        self.evidence_tabs.setCurrentIndex(0)
+        self.evidence_tabs.setTabEnabled(1, False)
         self.inspect.setEnabled(False)
 
     def clear(self, message='No consolidated fluid review loaded.'):
@@ -282,15 +293,24 @@ class FluidReviewPanel(QWidget):
             tuple((r['source'], r['sha256'], r['anchor']) for r in finding['evidence']),
         )
         self._pending = request
+        self.curve_view.replace(None)
+        self.evidence_tabs.setCurrentIndex(0)
+        self.evidence_tabs.setTabEnabled(1, False)
         self.inspect.setEnabled(False)
         self.evidence.setPlainText('Loading selected evidence…')
         self.evidence_requested.emit(request)
 
-    def set_evidence_result(self, request: EvidenceRequest, *, text='', error=''):
+    def set_evidence_result(self, request: EvidenceRequest, *, text='', error='', curve=None):
         """Accept only the pending exact request; controller prepares text off-thread."""
         if self._pending != request:
             return False
         self._pending = None
         self.inspect.setEnabled(True)
         self.evidence.setPlainText(f'Evidence unavailable: {error}' if error else text)
+        if not error and curve is not None:
+            self.curve_view.replace(curve)
+            self.evidence_tabs.setTabEnabled(1, True)
+            self.evidence_tabs.setCurrentIndex(1)
+        elif not error and request.scope == 'fluid.stored_curves.preview':
+            self.evidence.setPlainText('Curve plot unavailable for this evidence; raw evidence follows.\n\n' + text)
         return True

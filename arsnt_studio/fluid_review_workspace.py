@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
 from .backend import Connection, StudyReader
 from .fluid_review_data import resolve_pointer, selected_scope
 from .fluid_review_panel import FluidReviewPanel
+from .fluid_review_curve import prepare_curve
 
 
 def _preview(value, limit=6000):
@@ -39,9 +40,11 @@ def _evidence_text(reader, summary, request):
         raise ValueError('Finding references changed. Refresh review.')
     result = reader.read_fluid_review_evidence(summary, request.scope)['evidence']
     document = json.loads(result['canonical_json'])
-    return '\n\n'.join(
-        f'{source}\nSHA-256: {digest}\nAnchor: {anchor}\n{_preview(resolve_pointer(document, anchor))}'
-        for source, digest, anchor in request.evidence_refs)
+    anchored = [resolve_pointer(document, anchor) for _, _, anchor in request.evidence_refs]
+    text = '\n\n'.join(
+        f'{source}\nSHA-256: {digest}\nAnchor: {anchor}\n{_preview(value)}'
+        for (source, digest, anchor), value in zip(request.evidence_refs, anchored))
+    return text, prepare_curve(request, anchored)
 
 
 class _Signals(QObject):
@@ -160,4 +163,5 @@ class FluidReviewWorkspace(QWidget):
             self.panel.clear(f'Review unavailable: {exc}')
             self.panel.context.setToolTip('')
             return
-        self.panel.set_evidence_result(request, text=result or '', error=error)
+        text, curve = result if result is not None else ('', None)
+        self.panel.set_evidence_result(request, text=text, error=error, curve=curve)

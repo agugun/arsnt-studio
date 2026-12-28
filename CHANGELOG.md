@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Plot selected captured PVT curve findings with exact Core-reported violating pairs, units and source-row selection in native Review findings; retain raw evidence and refuse unsupported plots (#249)
+
 - Add Studio M5 source provenance and offline fluid review workspace release-gate tests (`tests/test_m5_provenance_and_review_gates.py`) (#248)
 
 - Extend M5 release-gate verification with live schema-26 -> schema-27 upgrade and failed/missing run read-only tests (`tests/test_m5_live_core_pair.py`) plus packaging, dependency hygiene, and offline QC view performance smoke tests (`tests/test_m5_packaging_smoke.py`) (#246)
