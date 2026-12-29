@@ -147,7 +147,7 @@ def test_the_page_shows_core_s_rows_with_icons_and_no_colour(qtbot):
     assert [c[:2] for c in cells] == [['Geological', 'Accepted'], ['Fluid', 'Needs attention'],
                                       ['Rock', 'In progress'], ['Well', 'Not started'],
                                       ['Reservoir', 'Ready for review']]
-    assert cells[1][3:5] == ['v2 (qc_ready, ID 102)', 'v1 (approved, ID 101)'] and cells[0][5] == '—'
+    assert cells[1][3:5] == ['v2 (qc_ready, ID 102)', 'v1 (approved, ID 101)'] and cells[0][6] == '—'
     for i in range(t.topLevelItemCount()):
         item = t.topLevelItem(i)
         assert not item.icon(1).isNull()                            # D5: an icon per status
@@ -264,3 +264,73 @@ def test_show_evidence_opens_the_page_that_holds_it(qtbot, studio, monkeypatch):
     w.readiness_page.show_evidence()
     assert opened == [('init', 12), ('fluid', 102)]
     assert 'res version 7 is not in the QC workbench list' in w.statusBar().currentMessage()
+
+
+# --- what the study uses (#288) ---
+
+def _adopted(data):
+    """Core's `adopted` (agugun/arsnt#680): geo's first version adopted; fluid's v2 approved since, the study still on
+    v1 (fluid's latest is v2 qc_ready here, so the reason and next action are about it); res reopened, its v1 kept as
+    the baseline; well with nothing adopted; the deck and run in use."""
+    c = {r['component']: r for r in data['components']}
+    c['geo']['adopted'] = {'version_id': 1, 'model': 'SPE1_Geo', 'version': 1, 'current': True, 'task_status': 'done'}
+    c['fluid']['adopted'] = {'version_id': 101, 'model': 'SPE1_Oil', 'version': 1, 'current': True,
+                             'task_status': 'done'}
+    c['res']['adopted'] = {'version_id': 6, 'model': 'SPE1_Res', 'version': 0, 'current': False,
+                           'task_status': 'ready'}
+    c['well']['adopted'] = None
+    data['reservoir']['adopted'] = {'deck_id': 11, 'run_id': 4, 'current': True}
+    return data
+
+
+def test_in_use_shows_what_the_study_uses_and_a_baseline():
+    data = sr.parse(json.dumps(_adopted(payload())), 0, 'SPE1')
+    geo, fluid, res, well = data['components']
+    assert sr.in_use_text(geo) == ('v1 (ID 1)', 'What the study uses.')
+    assert sr.in_use_text(fluid)[0] == 'v1 (ID 101)'              # not the newer approved one, until adopted
+    assert sr.in_use_text(res) == ('v0 (ID 6) (baseline)', sr.BASELINE_TIP)
+    assert sr.in_use_text(well)[0] == '—' and 'Nothing adopted yet' in sr.in_use_text(well)[1]
+    assert sr.in_use_text(data['reservoir']) == ('deck 11, run 4', 'What the study uses.')
+    data['reservoir']['adopted'] = {'deck_id': 11, 'run_id': None, 'current': False}
+    assert sr.in_use_text(data['reservoir']) == ('deck 11 (baseline)', sr.BASELINE_TIP)
+
+
+def test_an_older_core_reports_nothing_in_use_and_still_reads():
+    data = sr.parse(json.dumps(payload()), 0, 'SPE1')              # no `adopted`: Core before agugun/arsnt#680
+    assert all(sr.in_use_text(r)[0] == sr.NOT_REPORTED for r in sr.rows(data))
+    assert sr.REQUIRED_FIELDS == {'schema', 'study', 'statuses', 'components', 'reservoir', 'engineering_acceptance'}
+
+
+@pytest.mark.parametrize('break_it,what', [
+    (lambda d: d['components'][0].update(adopted={'version_id': '1'}), 'geo adopted'),
+    (lambda d: d['components'][0].update(adopted={'version_id': 1, 'current': 'yes'}), 'geo adopted'),
+    (lambda d: d['components'][0].update(adopted=[1]), 'geo adopted'),
+    (lambda d: d['reservoir'].update(adopted={'run_id': 4}), 'reservoir adopted'),
+    (lambda d: d['reservoir'].update(adopted={'deck_id': 11, 'run_id': '4'}), 'run_id'),
+])
+def test_parse_refuses_a_wrong_adopted(break_it, what):
+    d = _adopted(payload())
+    break_it(d)
+    with pytest.raises(ValueError, match='Invalid or unsupported study readiness') as err:
+        sr.parse(json.dumps(d), 0, 'SPE1')
+    assert what in str(err.value)
+
+
+def test_the_page_s_in_use_column_and_copying_the_adopt_command(qtbot):
+    data = _adopted(payload())
+    adopt = 'adopt it when you want the study to use it: arsnt study adopt SPE1 fluid 102'
+    data['components'][1].update(status='accepted', label='Accepted', next_action=adopt,
+                                 reason='SPE1_Oil v2 is approved, not yet adopted: the study still uses v1 (version '
+                                        '101)')
+    page = sr.StudyReadinessPage()
+    qtbot.addWidget(page)
+    page.set_data(data)
+    t = page.tree
+    assert sr.COLUMNS[sr.IN_USE] == 'In use' and sr.IN_USE == sr.COLUMNS.index('Next action') - 1
+    assert [t.topLevelItem(i).text(sr.IN_USE) for i in range(5)] == [
+        'v1 (ID 1)', 'v1 (ID 101)', 'v0 (ID 6) (baseline)', '—', 'deck 11, run 4']
+    assert t.topLevelItem(2).toolTip(sr.IN_USE) == sr.BASELINE_TIP
+    assert t.topLevelItem(1).text(sr.IN_USE + 1) == adopt
+    page.select_component('fluid')
+    page.copy_command()
+    assert QApplication.clipboard().text() == adopt               # copied as given; Studio runs nothing

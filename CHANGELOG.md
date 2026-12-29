@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Readiness shows what the study uses: an `In use` column with each component's adopted version and the Reservoir case's deck and run, marked `(baseline)` while kept for a replacement still to be adopted, from Core's `adopted` (agugun/arsnt#680); an older Core reads as before, with `not reported` (#288)
+
 - Add a `Readiness` page, where a study opens: each engineering component (Geological, Fluid, Rock, Well) and the Reservoir case with Core's status, reason and next action from `arsnt study readiness` (agugun/arsnt#660), an icon per status and no row colour, *Copy command* and *Show evidence*; an older Core reads "not provided by this Core version" (#284)
 
 - Record the SPE1 action baseline on Core 1.2.1 and Studio 1.2.0: a written protocol from a new study to a stored Flow run without AI, one row per action, and the totals (56 actions, 14 context switches, 15 engineering and 41 administrative), for the M0A before-and-after comparison (#285)
