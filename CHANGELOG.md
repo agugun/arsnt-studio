@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Init QC: link well connections and repeated cells in `NativeInitQCView` to the existing Geo spatial viewer via an **Open in Geo Viewer** button and row double-click (`open_geo_cell` -> `Workbench.open_geo_cell`) (#291)
+
 - Count the SPE1 path again on Core and Studio `main`, with the M0A pieces merged: 74 actions as before, context switches 15 → 1, no ID commands (5 → 0), administrative 59 → 54; correct the 1.2 count, which took the builds and the run as terminal commands although Studio 1.2.0's Workflow page offers them (#290)
 
 - Readiness shows what the study uses: an `In use` column with each component's adopted version and the Reservoir case's deck and run, marked `(baseline)` while kept for a replacement still to be adopted, from Core's `adopted` (agugun/arsnt#680); an older Core reads as before, with `not reported` (#288)
