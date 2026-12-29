@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Init QC: add a **Pore Volume by Depth** plot tab in `NativeInitQCView` (`init_data.pore_volume_depth_figure`) showing Core's `depth_profiles` bin pore volume and active cell count against depth with stored contact markers (#292)
+
 - Readiness shows what the study uses: an `In use` column with each component's adopted version and the Reservoir case's deck and run, marked `(baseline)` while kept for a replacement still to be adopted, from Core's `adopted` (agugun/arsnt#680); an older Core reads as before, with `not reported` (#288)
 
 - Add a `Readiness` page, where a study opens: each engineering component (Geological, Fluid, Rock, Well) and the Reservoir case with Core's status, reason and next action from `arsnt study readiness` (agugun/arsnt#660), an icon per status and no row colour, *Copy command* and *Show evidence*; an older Core reads "not provided by this Core version" (#284)
