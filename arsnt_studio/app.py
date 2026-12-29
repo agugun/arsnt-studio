@@ -30,6 +30,7 @@ from .theme import apply_theme, make_icon, status_colors
 from . import overview as ov
 from . import readiness as readiness
 from .readiness_worker import ReadReadiness
+from . import study_readiness as sr
 from . import remaster_view as rv
 from .graph_view import WorkflowGraphPage
 from . import review_decision as rd
@@ -195,6 +196,8 @@ class Studio(QMainWindow):
         self.ai_process = None
         self.ai_clients: list[AIClientInfo] = []
         self.pending_observation = None
+        self.study_readiness_generation = 0     # #284: Core's study readiness, read on a worker
+        self.study_readiness_key = None         # (study id, board fingerprint) the page last asked Core for
         self.pending_review_action = None
         self.review_thread_id = None
         self.pending_review_rows = []
@@ -598,6 +601,11 @@ class Studio(QMainWindow):
         self.graph_page = WorkflowGraphPage(lambda target: self.open_target(target, self.graph_page.study_id),
                                             lambda: self.theme_name)
         self.tabs.addTab(self.graph_page, make_icon('workflow'), 'Workflow graph')
+
+        # 10: Readiness (#284): each engineering component as Core gives it; a study opens on it
+        self.readiness_page = sr.StudyReadinessPage(self)
+        self.readiness_page.evidence_requested.connect(self.show_readiness_evidence)
+        self.tabs.addTab(self.readiness_page, make_icon('status_ready_for_review'), 'Readiness')
 
         self.tabs.currentChanged.connect(self.refresh_detail_tab)
         self.tabs.currentChanged.connect(self._sync_project_tree_from_tabs)
@@ -1325,6 +1333,7 @@ class Studio(QMainWindow):
                 self._nav_items[(tab_index, sub_index)] = node
             return node
 
+        add_node(root, 'Readiness', 'status_ready_for_review', 10)                       # #284: first, the landing page
         counted = ov.progress(self.current) if self.current is not None else None      # the overview's count
         wf_label = f'Workflow ({counted.done}/{counted.applicable})' if tasks and counted else 'Workflow'
         add_node(root, wf_label, 'workflow', 0)
@@ -1489,6 +1498,67 @@ class Studio(QMainWindow):
         if self.tabs.currentWidget() in (self.artifact_page, self.reviews_page,
                                          self.handover_page, self.workbench_page):
             self.refresh()
+        elif self.tabs.currentWidget() is self.readiness_page:
+            self.study_readiness_key = None               # entering the page asks Core again
+            self.load_study_readiness()
+
+    # ---- #284: study readiness -------------------------------------------------------------------------------
+
+    def _board_fingerprint(self) -> str:
+        """What the board shows that readiness follows; Core is asked again when it changes (not every 5 s tick)."""
+        snap = self.current or {}
+        return json.dumps([snap.get('tasks'), snap.get('model_versions'), snap.get('pending_reviews'),
+                           [e.get('id') for e in (snap.get('events') or [])[:1]]], default=str, sort_keys=True)
+
+    def load_study_readiness(self):
+        """Ask Core for the study's readiness, when the Readiness page shows and the board changed (#284 D1)."""
+        if self.tabs.currentWidget() is not self.readiness_page:
+            return
+        if self.current is None or not self.board_fresh or self.connection is None:
+            self.study_readiness_key = None
+            self.readiness_page.clear('Select a study to see its readiness.' if self.reader else
+                                      'Connect a workspace to see a study\'s readiness.')
+            return
+        key = (self.current['study']['id'], self._board_fingerprint())
+        if key == self.study_readiness_key:
+            return
+        self.study_readiness_key = key
+        self.study_readiness_generation += 1
+        name = self.current['study']['name']
+        self.readiness_page.set_loading(name)
+        job = sr.ReadStudyReadiness(self.study_readiness_generation, self.connection, name)
+        job.signals.finished.connect(self._study_readiness_finished, Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
+
+    def _study_readiness_finished(self, generation, data, error):
+        if generation != self.study_readiness_generation or self.current is None:
+            return
+        if data is not None and data.get('study') != self.current['study']['name']:
+            return                                      # another study is shown now
+        if error == 'Core does not declare study readiness.':
+            self.readiness_page.set_not_provided()      # D6: an older Core
+        elif error:
+            self.study_readiness_key = None             # try again on the next refresh
+            self.readiness_page.set_error(error)
+        else:
+            self.readiness_page.set_data(data)
+
+    def show_readiness_evidence(self, target):
+        """D4: open the page that already holds the evidence; nothing new is drawn, no action is run."""
+        if not target or not self.board_fresh or self.reader is None:
+            return
+        kind, ident = target
+        if kind == 'init':
+            self.launch_stored_init(ident)
+            return
+        self.tabs.setCurrentWidget(self.workbench_page)  # entering this page refreshes again
+        if not self.workbench_page.select_model_version(kind, ident):
+            self.statusBar().showMessage(f'{kind} version {ident} is not in the QC workbench list.')
+            return
+        opener = {'fluid': self.launch_stored_fluid, 'res': self.launch_stored_rock,
+                  'well': self.launch_stored_well}.get(kind)
+        if opener is not None:
+            opener(ident)
 
     def copy_handover(self):
         if self.board_fresh and self.handover.toPlainText():
@@ -2105,6 +2175,9 @@ class Studio(QMainWindow):
             self.mark_stale(f'Remaster {name} was removed and made again: refresh the list')
             return
         self.remaster, self.remaster_fresh = record, True
+        if self.tabs.currentWidget() is self.readiness_page:     # a Remaster has no readiness (#284): its overview
+            self.tabs.setCurrentWidget(self.workflow_page)
+            self.readiness_page.clear('A Remaster has no study readiness: its overview is on the Workflow page.')
         self.last_refresh_at = QTime.currentTime().toString(Qt.ISODate)
         self.summary.setText(rv.summary(record))
         self.show_overview()
@@ -2572,6 +2645,7 @@ class Studio(QMainWindow):
         except Exception as exc:
             self.mark_stale(f'refresh failed: {exc}')
             return
+        opened = self.current is None or self.current['study']['id'] != snap['study']['id']
         self.current = snap
         self.board_fresh = True
         self.last_refresh_at = QTime.currentTime().toString(Qt.ISODate)
@@ -2620,6 +2694,9 @@ class Studio(QMainWindow):
         self._rebuild_project_tree()
         self._inspect_active_selection()
         self.set_actions(True)
+        if opened:                                      # #284 D2: a study opens on its Readiness page
+            self.tabs.setCurrentWidget(self.readiness_page)
+        self.load_study_readiness()
 
     def launch_folder(self):
         if not self.board_fresh or self.folder is None:

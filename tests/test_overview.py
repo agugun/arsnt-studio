@@ -440,6 +440,7 @@ def dashboard_button(w, version):
 
 def test_dashboard_shows_all_linked_versions_and_multiple_explicit_actions(studio, monkeypatch):
     connect(studio)
+    studio.w.tabs.setCurrentWidget(studio.w.workflow_page)     # a study opens on Readiness (#284)
     w = studio.w
     with sqlite3.connect(studio.ws.database) as con:
         con.execute("INSERT INTO fluid_model_versions(id, fluid_model_id, version, status, qc_report_file_id) "
@@ -472,6 +473,7 @@ def test_dashboard_shows_all_linked_versions_and_multiple_explicit_actions(studi
 
 def test_dashboard_does_not_redirect_changed_revision_and_disables_when_stale_or_busy(studio, monkeypatch):
     connect(studio)
+    studio.w.tabs.setCurrentWidget(studio.w.workflow_page)     # a study opens on Readiness (#284)
     w = studio.w
     with sqlite3.connect(studio.ws.database) as con:
         con.execute("INSERT INTO fluid_model_versions(id, fluid_model_id, version, status, qc_report_file_id) "
