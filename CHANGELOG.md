@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recorded the check of two-way selection with ResInsight 2026.11.2 (rips 2026.11.2.1) on SPE1: Studio can set ResInsight's report step and property, and read the cell clicked in ResInsight by polling (0-based, where Studio is 1-based). It can't select a cell or filter a layer in ResInsight's view, and a case id is reused after a reload, so a poll must check the case's file. The one-way launch stays; `docs/handover/issue-37.md` has the capability matrix, the edge cases, a script to repeat them, and the proposed follow-up (#37)
+
 - Display pending, failed and unavailable automatic fluid QC lifecycle observations in native Review; offer exact-submission retry only from a compatible Core contract and preserve existing review/approval gates (#276)
 
 - Show Core's initialization blocks in `NativeInitQCView`, drawn as Core gives them with no tolerance or verdict in Studio: `Fluid in Place: Cells vs Flow` (Core's sums from the cells beside Flow's, one panel per unit, with Core's basis; agugun/arsnt#608), `Depth Profiles` (one EQLNUM region at a time: pore-volume-weighted pressure and saturations with their min and max against depth, datum, OWC and GOC as stored; agugun/arsnt#609), `Region References` (each region number's tables, not-evaluated arrays as "not tested", unused tables listed; agugun/arsnt#618), a banner when the view no longer describes the deck (agugun/arsnt#622), three CSV exports, and "not provided by this Core version" for an older Core (#277)
