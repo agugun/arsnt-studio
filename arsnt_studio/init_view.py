@@ -141,9 +141,10 @@ class NativeInitQCView(QWidget):
         self.region_canvas = NativePlotCanvas()
         self.independent_fip_canvas = NativePlotCanvas()
         self.depth_canvas = NativePlotCanvas()
+        self.pv_depth_canvas = NativePlotCanvas()
         self.coverage_canvas = NativePlotCanvas()
         self._all_canvases = (self.fip_canvas, self.region_canvas, self.independent_fip_canvas, self.depth_canvas,
-                              self.coverage_canvas)
+                              self.pv_depth_canvas, self.coverage_canvas)
         self.plot_tabs.addTab(self.fip_canvas, 'Field Fluids-in-Place')
         self.plot_tabs.addTab(self.region_canvas, 'Regional Fluids-in-Place')
 
@@ -170,6 +171,21 @@ class NativeInitQCView(QWidget):
         depth_box.addLayout(pick)
         depth_box.addWidget(self.depth_canvas, 1)
         self.plot_tabs.addTab(depth_page, 'Depth Profiles')
+
+        pv_page = QWidget()                             # #292: bin pore volume & cell count by depth
+        pv_box = QVBoxLayout(pv_page)
+        pv_box.setContentsMargins(0, 0, 0, 0)
+        pv_pick = QHBoxLayout()
+        pv_pick.addWidget(QLabel('Equilibration region (EQLNUM):'))
+        self.pv_region_combo = QComboBox()
+        self.pv_region_combo.currentIndexChanged.connect(self._draw_pv_depth_profile)
+        pv_pick.addWidget(self.pv_region_combo)
+        self.pv_depth_note = QLabel('')
+        self.pv_depth_note.setWordWrap(True)
+        pv_pick.addWidget(self.pv_depth_note, 1)
+        pv_box.addLayout(pv_pick)
+        pv_box.addWidget(self.pv_depth_canvas, 1)
+        self.plot_tabs.addTab(pv_page, 'Pore Volume by Depth')
 
         cov_page = QWidget()                            # #281 D2: the range chart, one table and column at a time
         cov_box = QVBoxLayout(cov_page)
@@ -633,6 +649,13 @@ class NativeInitQCView(QWidget):
         self.depth_region_combo.blockSignals(False)
         self._draw_depth_profile()
 
+        self.pv_region_combo.blockSignals(True)
+        self.pv_region_combo.clear()
+        for eqlnum in idata.depth_profile_regions(dataset):
+            self.pv_region_combo.addItem(str(eqlnum), eqlnum)
+        self.pv_region_combo.blockSignals(False)
+        self._draw_pv_depth_profile()
+
         self.coverage_combo.blockSignals(True)
         self.coverage_combo.clear()
         for choice in idata.coverage_choices(dataset):
@@ -674,6 +697,23 @@ class NativeInitQCView(QWidget):
             self.depth_canvas.set_figure(fig)
         else:
             self.depth_canvas.clear(f'EQLNUM {eqlnum}: no depth bins.')
+
+    def _draw_pv_depth_profile(self, *_args) -> None:
+        if self._dataset is None:
+            return
+        eqlnum = self.pv_region_combo.currentData()
+        if eqlnum is None:
+            status, why = idata.block_state(self._dataset, 'depth_profiles')
+            msg = f'Pore volume by depth: {status}' + (f' ({why})' if why else '')
+            self.pv_depth_note.setText(msg)
+            self.pv_depth_canvas.clear(msg)
+            return
+        self.pv_depth_note.setText(idata.depth_profile_note(self._dataset, eqlnum))
+        fig = idata.pore_volume_depth_figure(self._dataset, eqlnum)
+        if fig is not None:
+            self.pv_depth_canvas.set_figure(fig)
+        else:
+            self.pv_depth_canvas.clear(f'EQLNUM {eqlnum}: no pore volume bins.')
 
     def _populate_tables(self, dataset: dict) -> None:
         self.components_table.clear()

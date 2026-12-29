@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Init QC: add a **Pore Volume by Depth** plot tab in `NativeInitQCView` (`init_data.pore_volume_depth_figure`) showing Core's `depth_profiles` bin pore volume and active cell count against depth with stored contact markers (#292)
+
 - Init QC: link well connections and repeated cells in `NativeInitQCView` to the existing Geo spatial viewer via an **Open in Geo Viewer** button and row double-click (`open_geo_cell` -> `Workbench.open_geo_cell`) (#291)
 
 - Count the SPE1 path again on Core and Studio `main`, with the M0A pieces merged: 74 actions as before, context switches 15 → 1, no ID commands (5 → 0), administrative 59 → 54; correct the 1.2 count, which took the builds and the run as terminal commands although Studio 1.2.0's Workflow page offers them (#290)

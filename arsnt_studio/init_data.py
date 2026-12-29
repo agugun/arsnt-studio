@@ -608,6 +608,67 @@ def depth_profile_figure(dataset: dict, eqlnum: int) -> dict | None:
     }
 
 
+def pore_volume_depth_figure(dataset: dict, eqlnum: int) -> dict | None:
+    """One EQLNUM region (#292): bin pore volume beside active cell count against depth, depth down,
+    with stored datum, OWC and GOC contact markers. None when depth_profiles or bins are unavailable."""
+    block = _available(dataset, 'depth_profiles')
+    region = _depth_region(dataset, eqlnum)
+    if block is None or region is None or region.get('status') != 'available' or not region.get('bins'):
+        return None
+    bins = region['bins']
+    mids = [(b['top'] + b['bottom']) / 2 for b in bins]
+    pv_pts = [(m, b['pore_volume']) for m, b in zip(mids, bins) if _is_number(b.get('pore_volume'))]
+    cell_pts = [(m, b['cells']) for m, b in zip(mids, bins) if _is_number(b.get('cells'))]
+    traces = []
+    if pv_pts:
+        traces.append({
+            'type': 'scatter', 'mode': 'lines+markers',
+            'x': [v for _, v in pv_pts], 'y': [m for m, _ in pv_pts],
+            'xaxis': 'x', 'yaxis': 'y',
+            'name': 'Pore Volume', 'showlegend': True,
+            'line': {'color': '#1F77B4', 'width': 2},
+            'meta': {'role': 'pore_volume_depth', 'quantity': 'pore_volume', 'eqlnum': eqlnum},
+        })
+    if cell_pts:
+        traces.append({
+            'type': 'scatter', 'mode': 'lines+markers',
+            'x': [v for _, v in cell_pts], 'y': [m for m, _ in cell_pts],
+            'xaxis': 'x2', 'yaxis': 'y',
+            'name': 'Active Cells', 'showlegend': True,
+            'line': {'color': '#2CA02C', 'width': 2},
+            'meta': {'role': 'pore_volume_depth', 'quantity': 'cells', 'eqlnum': eqlnum},
+        })
+    if not traces:
+        return None
+    contacts = region.get('contacts') or {}
+    depths = [b['top'] for b in bins] + [b['bottom'] for b in bins]
+    shapes, notes = [], []
+    for key, label, color in CONTACTS:
+        d = contacts.get(key)
+        if not _is_number(d):
+            continue
+        depths.append(d)
+        for xref in ('x domain', 'x2 domain'):
+            shapes.append({'type': 'line', 'xref': xref, 'x0': 0, 'x1': 1, 'yref': 'y', 'y0': d, 'y1': d,
+                           'line': {'color': color, 'dash': 'dash', 'width': 1.2}})
+        notes.append({'xref': 'x domain', 'x': 0.01, 'xanchor': 'left', 'yref': 'y', 'y': d,
+                      'text': f'{label} {d:.6g}', 'showarrow': False, 'font': {'size': 9, 'color': color}})
+    pad = (max(depths) - min(depths)) * 0.03 or 1.0
+    pv_label = block.get('pore_volume') or 'Pore Volume'
+    title = (f"EQLNUM {eqlnum} — bin {pv_label} and active cells by depth "
+             f"(bins {float(region.get('bin_thickness') or 0):.6g} thick)")
+    return {
+        'data': traces,
+        'layout': {
+            'title': {'text': title},
+            'xaxis': {'domain': [0.0, 0.45], 'title': {'text': pv_label}},
+            'xaxis2': {'domain': [0.55, 1.0], 'title': {'text': 'Active Cells'}},
+            'yaxis': {'title': {'text': 'Depth (cell centre)'}, 'range': [max(depths) + pad, min(depths) - pad]},
+            'shapes': shapes, 'annotations': notes,
+        },
+    }
+
+
 def depth_profile_note(dataset: dict, eqlnum: int) -> str:
     """What the region's profile can't show: no contacts stored, or why the region has none."""
     region = _depth_region(dataset, eqlnum)
