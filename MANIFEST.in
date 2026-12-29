@@ -3,3 +3,6 @@ include tests/conftest.py
 # The tests read Core's recorded contracts, a Remaster record and the readiness and AI-screen samples (#79).
 graft tests/fixtures
 global-exclude __pycache__ *.py[cod]
+# The SPE1 action baseline's test reads its CSV, its documents and the tally script (#285).
+graft docs/productivity
+include tools/productivity/tally.py
