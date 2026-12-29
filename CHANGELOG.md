@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Record the SPE1 action baseline on Core 1.2.1 and Studio 1.2.0: a written protocol from a new study to a stored Flow run without AI, one row per action, and the totals (56 actions, 14 context switches, 15 engineering and 41 administrative), for the M0A before-and-after comparison (#285)
+
 - Show Core's table coverage and well connections in `NativeInitQCView`, as Core gives them with no colour or verdict in Studio: a `Table Coverage` plot tab (each region value's table range beside its cells' range) and table tab, and a `Well Connections` tab with Core's flags, a flagged-only filter, cells connected twice and records not expanded; two CSV exports (#281)
 
 - Recorded the check of two-way selection with ResInsight 2026.11.2 (rips 2026.11.2.1) on SPE1: Studio can set ResInsight's report step and property, and read the cell clicked in ResInsight by polling (0-based, where Studio is 1-based). It can't select a cell or filter a layer in ResInsight's view, and a case id is reused after a reload, so a poll must check the case's file. The one-way launch stays; `docs/handover/issue-37.md` has the capability matrix, the edge cases, a script to repeat them, and the proposed follow-up (#37)

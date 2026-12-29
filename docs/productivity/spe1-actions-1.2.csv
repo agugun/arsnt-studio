@@ -1,0 +1,57 @@
+step,app,action,class,reason,evidence
+setup,terminal,arsnt workspace create ~/ars-agents --client none,administrative,setup,run
+setup,terminal,arsnt samples fetch --for spe1,administrative,setup,run
+setup,terminal,arsnt study init MyFirstStudy --sample spe1,administrative,setup,run
+setup,terminal,arsnt-studio (start Studio),administrative,setup,driven
+data,terminal,arsnt data from-deck MyFirstStudy SPE1CASE1.DATA --complete,administrative,operate,run
+fluid,terminal,arsnt study build fluid MyFirstStudy --complete,administrative,operate,run
+fluid,studio,click Artifacts in the Project Tree,administrative,navigation,driven
+fluid,studio,select the fluid QC report row,administrative,navigation,driven
+fluid,studio,click Open selected artifact…,administrative,navigation,driven
+fluid,studio,click Yes (Open external artifact),administrative,confirmation,driven
+fluid,browser,look at the fluid QC report,engineering,look,driven
+fluid,studio,click Reviews in the Project Tree,administrative,navigation,driven
+fluid,studio,select the fluid row,administrative,navigation,driven
+fluid,studio,click Approve / Accept…,administrative,confirmation,driven
+fluid,studio,type 'approve',administrative,confirmation,driven
+fluid,studio,click Confirm & Approve,engineering,decide,code
+fluid,terminal,"arsnt study task MyFirstStudy fluid complete --result '{""version_id"": 1}'",administrative,dependency+id,code
+geo,terminal,arsnt study build geo MyFirstStudy --complete,administrative,operate,run
+geo,studio,click Reviews in the Project Tree,administrative,navigation,driven
+geo,studio,select the geo row,administrative,navigation,driven
+geo,studio,click Open QC & Visualization,administrative,navigation,driven
+geo,studio,look at view layer_map,engineering,look,driven
+geo,studio,look at view section,engineering,look,driven
+geo,studio,look at view distributions,engineering,look,driven
+geo,studio,look at view diff_map,engineering,look,driven
+geo,studio,type 'MyFirstStudy_Geo v1' in the decision bar,administrative,confirmation,driven
+geo,studio,click Approve,engineering,decide,code
+geo,terminal,"arsnt study task MyFirstStudy geo complete --result '{""version_id"": 1}'",administrative,dependency+id,code
+res,terminal,arsnt study build res MyFirstStudy --complete,administrative,operate,verified
+res,studio,click Reviews in the Project Tree,administrative,navigation,code
+res,studio,select the res row,administrative,navigation,code
+res,studio,click Open QC & Visualization,administrative,navigation,code
+res,studio,look at view kr,engineering,look,code
+res,studio,type 'MyFirstStudy_Res v1' in the decision bar,administrative,confirmation,code
+res,studio,click Approve,engineering,decide,code
+res,terminal,"arsnt study task MyFirstStudy res complete --result '{""version_id"": 1}'",administrative,dependency+id,code
+well,terminal,arsnt study build well MyFirstStudy --complete,administrative,operate,verified
+well,studio,click Reviews in the Project Tree,administrative,navigation,code
+well,studio,select the well row,administrative,navigation,code
+well,studio,click Open QC & Visualization,administrative,navigation,code
+well,studio,look at view schedule,engineering,look,code
+well,studio,look at view history,engineering,look,code
+well,studio,look at view cumulative,engineering,look,code
+well,studio,type 'MyFirstStudy_Wells v1' in the decision bar,administrative,confirmation,code
+well,studio,click Approve,engineering,decide,code
+well,terminal,"arsnt study task MyFirstStudy well complete --result '{""version_id"": 1}'",administrative,dependency+id,code
+deck,terminal,arsnt study build deck MyFirstStudy --complete,administrative,operate,verified
+deck,studio,click Reviews in the Project Tree,administrative,navigation,code
+deck,studio,select the Initial state row,administrative,navigation,code
+deck,studio,click Approve / Accept…,administrative,confirmation,code
+deck,studio,click View Initial State in ResInsight,administrative,navigation,code
+deck,resinsight,look at the initial state,engineering,look,code
+deck,studio,type 'accept',administrative,confirmation,code
+deck,studio,click Confirm & Accept Initial State,engineering,decide,code
+deck,terminal,"arsnt study task MyFirstStudy deck complete --result '{""deck_id"": 1}'",administrative,dependency+id,code
+run,terminal,arsnt study run MyFirstStudy,administrative,operate,verified
