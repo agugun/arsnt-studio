@@ -2,7 +2,8 @@
 
 Core decides each component's status (Geological, Fluid, Rock, Well and the Reservoir case) from the states it
 keeps; Studio shows it and adds no rule of its own (D1). Nothing here runs an action: the next action is Core's text,
-to copy, and *Show evidence* opens a page that already holds the evidence (D3-D4).
+to copy, and *Show evidence* opens a page that already holds the evidence (D3-D4). "In use" is the version, deck and
+run the study has adopted, as Core reports it (#288, agugun/arsnt#680); an older Core doesn't report it.
 """
 from __future__ import annotations
 
@@ -23,6 +24,8 @@ STATUSES = ('not_started', 'in_progress', 'ready_for_review', 'accepted', 'needs
 COMPONENTS = ('geo', 'fluid', 'res', 'well')
 REQUIRED_FIELDS = {'schema', 'study', 'statuses', 'components', 'reservoir', 'engineering_acceptance'}
 NOT_PROVIDED = 'not provided by this Core version'
+NOT_REPORTED = 'not reported'
+BASELINE_TIP = 'The study keeps using this until the new one is adopted (arsnt study adopt).'
 ICONS = {s: f'status_{s}' for s in STATUSES}       # D5: an icon per status beside its label, no row colour
 
 
@@ -61,6 +64,16 @@ def _row(c, what: str) -> None:
     _require(isinstance(c.get('detail'), dict), f'{what} detail must be an object')
 
 
+def _adopted(c: dict, what: str, key: str) -> None:
+    """`adopted` is optional (#288 D3: an older Core has none); when given it is null or names what is in use."""
+    if 'adopted' not in c or c['adopted'] is None:
+        return
+    a = c['adopted']
+    _require(isinstance(a, dict) and type(a.get(key)) is int and isinstance(a.get('current', True), bool),
+             f'{what} adopted must be null or an object with an integer {key}')
+    _require(a.get('run_id') is None or type(a['run_id']) is int, f'{what} adopted run_id must be an integer')
+
+
 def parse(stdout: str, code: int, study: str, stderr: str = '') -> dict:
     """Validate and return Core's `arsnt.study_readiness` v1 payload."""
     if code != 0:
@@ -82,8 +95,10 @@ def parse(stdout: str, code: int, study: str, stderr: str = '') -> dict:
         _row(c, f"component {c['component']}")
         _version(c.get('latest'), f"{c['component']} latest")
         _version(c.get('latest_approved'), f"{c['component']} latest_approved")
+        _adopted(c, f"{c['component']}", 'version_id')
     res = data.get('reservoir')
     _row(res, 'reservoir')
+    _adopted(res, 'reservoir', 'deck_id')
     deck = res.get('deck')
     _require(deck is None or (isinstance(deck, dict) and type(deck.get('id')) is int),
              'reservoir deck must be null or an object with an integer id')
@@ -114,6 +129,23 @@ def latest_text(row: dict) -> tuple[str, str]:
         init = (row.get('detail') or {}).get('initialization')
         return f"deck {deck['id']} ({deck['status']})", f'initialization: {init}' if init else '—'
     return version_text(row.get('latest')), version_text(row.get('latest_approved'))
+
+
+def in_use_text(row: dict) -> tuple[str, str]:
+    """(text, tooltip) of what the study uses (#288): a component's adopted version, the Reservoir case's deck and
+    run; '(baseline)' while it is kept for a replacement still to be adopted."""
+    if 'adopted' not in row:
+        return NOT_REPORTED, 'This Core version does not report which version the study uses.'
+    a = row['adopted']
+    if a is None:
+        return '—', 'Nothing adopted yet: approving the first version (or accepting the deck) adopts it.'
+    if row.get('component') == 'reservoir':
+        text = f"deck {a['deck_id']}" + (f", run {a['run_id']}" if a.get('run_id') is not None else '')
+    else:
+        text = f"v{a.get('version')} (ID {a['version_id']})"
+    if a.get('current') is False:
+        return f'{text} (baseline)', BASELINE_TIP
+    return text, 'What the study uses.'
 
 
 def counts_text(data: dict) -> str:
@@ -151,7 +183,8 @@ class ReadStudyReadiness(QRunnable):
             self.signals.finished.emit(self.generation, data, '')
 
 
-COLUMNS = ['Component', 'Status', 'Reason', 'Latest', 'Latest approved', 'Next action']
+COLUMNS = ['Component', 'Status', 'Reason', 'Latest', 'Latest approved', 'In use', 'Next action']
+IN_USE = COLUMNS.index('In use')
 
 
 class StudyReadinessPage(QWidget):
@@ -219,8 +252,10 @@ class StudyReadinessPage(QWidget):
         self.tree.clear()
         for row in rows(data):
             latest, approved = latest_text(row)
-            item = QTreeWidgetItem(self.tree, [row['name'], row['label'], row['reason'], latest, approved,
+            in_use, tip = in_use_text(row)
+            item = QTreeWidgetItem(self.tree, [row['name'], row['label'], row['reason'], latest, approved, in_use,
                                                row.get('next_action') or '—'])
+            item.setToolTip(IN_USE, tip)
             item.setIcon(1, status_icon(row['status']))
             item.setData(0, Qt.UserRole, row)
         self.state_label.setText(data.get('spoken_summary') or f"Study {data['study']}")
