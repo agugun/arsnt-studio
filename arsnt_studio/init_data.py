@@ -176,10 +176,56 @@ def _check_region_references(block: dict) -> None:
             _require(isinstance(v.get('tables'), dict), 'region_references values need tables')
 
 
-VIEW_BLOCKS = {                        # agugun/arsnt#608, #609, #618: each optional, its shape checked when available
+def _num_or_none(value) -> bool:
+    return value is None or _is_number(value)
+
+
+def _check_table_coverage(block: dict) -> None:
+    arrays = block.get('arrays')
+    _require(_list_of_dicts(arrays), 'table_coverage.arrays must be a list of objects')
+    for a in arrays:
+        _require(isinstance(a.get('array'), str) and isinstance(a.get('status'), str)
+                 and _list_of_dicts(a.get('tables')), 'table_coverage arrays need array, status and tables')
+        for t in a['tables']:
+            _require(isinstance(t.get('table'), str) and isinstance(t.get('column'), str)
+                     and isinstance(t.get('status'), str) and _list_of_dicts(t.get('values')),
+                     'table_coverage tables need table, column, status and values')
+            for v in t['values']:
+                _require(type(v.get('value')) is int and isinstance(v.get('status'), str),
+                         'table_coverage values need an integer value and status')
+                for key in ('table_min', 'table_max', 'cell_min', 'cell_max', 'pore_volume',
+                            'below_pore_volume', 'above_pore_volume'):
+                    _require(_num_or_none(v.get(key)), f'table_coverage {key} must be a number or null')
+    _require(block.get('not_applicable') is None or _list_of_dicts(block.get('not_applicable')),
+             'table_coverage.not_applicable must be a list of objects')
+
+
+def _check_completions(block: dict) -> None:
+    wells = block.get('wells')
+    _require(_list_of_dicts(wells), 'completions.wells must be a list of objects')
+    for w in wells:
+        _require(isinstance(w.get('well'), str) and _list_of_dicts(w.get('connections'))
+                 and _list_of_dicts(w.get('repeated_cells') or [])
+                 and _list_of_dicts(w.get('not_evaluated_records') or []),
+                 'completions wells need well, connections, repeated_cells and not_evaluated_records')
+        for c in w['connections']:
+            _require(all(type(c.get(k)) is int for k in ('i', 'j', 'k')),
+                     'completions connections need integer i, j, k')
+            _require(isinstance(c.get('flags'), list) and all(isinstance(f, str) for f in c['flags']),
+                     'completions connection flags must be a list of text')
+            for key in ('cf', 'connection_depth', 'cell_depth', 'below_owc_by', 'above_goc_by', 'swat', 'sgas'):
+                _require(_num_or_none(c.get(key)), f'completions {key} must be a number or null')
+    flags = block.get('flags')
+    _require(isinstance(flags, dict) and all(type(v) is int for v in flags.values()),
+             'completions.flags must map flags to counts')
+
+
+VIEW_BLOCKS = {        # agugun/arsnt#608, #609, #618, #638, #642: each optional, its shape checked when available
     'independent_fip': _check_independent_fip,
     'depth_profiles': _check_depth_profiles,
     'region_references': _check_region_references,
+    'table_coverage': _check_table_coverage,
+    'completions': _check_completions,
 }
 NOT_PROVIDED = 'not provided by this Core version'
 
@@ -684,3 +730,160 @@ def export_region_references_csv(dataset: dict) -> str:
     for u in unused_tables(dataset):
         out.append([u['array'], u.get('value'), None, None, *[None] * len(kinds), None, '', '', u.get('table')])
     return _csv(['array', 'value', 'cells', 'pore_volume', *kinds, 'status', 'missing', 'note', 'unused_table'], out)
+
+
+# --- #281: Core's table coverage (agugun/arsnt#638) and well connections (#642), drawn as Core gives them ---
+
+COVERAGE_KEYS = ('table_min', 'table_max', 'cell_min', 'cell_max', 'cells', 'pore_volume', 'below_cells',
+                 'below_pore_volume', 'above_cells', 'above_pore_volume', 'non_finite')
+
+
+def _status_text(status) -> str:
+    """Core's status as Studio shows it: what Core didn't evaluate reads "not tested", never covered (#281 D2)."""
+    return 'not tested' if status == 'not_evaluated' else str(status or '')
+
+
+def coverage_rows(dataset: dict) -> list[dict]:
+    """One row per array, table and region value; an array or table Core didn't evaluate gets one row saying why."""
+    block = _available(dataset, 'table_coverage')
+    rows = []
+    for a in (block or {}).get('arrays') or []:
+        base = {'array': a['array'], 'table': None, 'column': None, 'quantity': None, 'value': None,
+                **{k: None for k in COVERAGE_KEYS}}
+        if a.get('status') != 'evaluated':
+            rows.append({**base, 'status': _status_text(a.get('status')), 'reason': a.get('reason') or ''})
+            continue
+        for t in a.get('tables') or []:
+            tb = {**base, 'table': t['table'], 'column': t['column'], 'quantity': t.get('quantity')}
+            if t.get('status') != 'evaluated':
+                rows.append({**tb, 'status': _status_text(t.get('status')), 'reason': t.get('reason') or ''})
+                continue
+            for v in t.get('values') or []:
+                rows.append({**tb, 'value': v['value'], **{k: v.get(k) for k in COVERAGE_KEYS},
+                             'status': _status_text(v.get('status')), 'reason': v.get('reason') or ''})
+    return rows
+
+
+def coverage_notes(dataset: dict) -> list[str]:
+    """End-point scaling as Core read it, a region array missing from the INIT, and the tables with no range (#281
+    D2)."""
+    block = _available(dataset, 'table_coverage')
+    if block is None:
+        return []
+    eps = block.get('endpoint_scaling') or {}
+    on = eps.get('on')
+    held = ', '.join(eps.get('arrays') or []) or 'none'
+    notes = [f"End-point scaling: {'on' if on else 'off' if on is False else 'cannot be told'} "
+             f"(end-point arrays in the INIT: {held})"]
+    for a in block.get('arrays') or []:
+        if a.get('note'):
+            notes.append(f"{a.get('array')}: {a['note']}")
+    for n in block.get('not_applicable') or []:
+        values = ', '.join(str(v) for v in n.get('values') or [])
+        notes.append(f"{n.get('table')} ({n.get('array')} {values}): not applicable, {n.get('reason') or ''}")
+    return notes
+
+
+def coverage_choices(dataset: dict) -> list[tuple[str, str, str]]:
+    """(array, table, column) for each evaluated table with at least one evaluated value: what the chart can draw."""
+    block = _available(dataset, 'table_coverage')
+    out = []
+    for a in (block or {}).get('arrays') or []:
+        for t in a.get('tables') or []:
+            if t.get('status') == 'evaluated' and any(v.get('status') == 'evaluated' for v in t.get('values') or []):
+                out.append((a['array'], t['table'], t['column']))
+    return out
+
+
+def coverage_figure(dataset: dict, array: str, table: str, column: str) -> dict | None:
+    """For one table and column, each region value's table range and cells' range as two horizontal bars on one
+    axis (#281 D2, maintainer's decision). No colour says covered or not: Core gives no status (D4)."""
+    block = _available(dataset, 'table_coverage')
+    t = next((t for a in (block or {}).get('arrays') or [] if a['array'] == array
+              for t in a.get('tables') or [] if t['table'] == table and t['column'] == column), None)
+    values = [v for v in (t or {}).get('values') or [] if v.get('status') == 'evaluated'
+              and all(_is_number(v.get(k)) for k in ('table_min', 'table_max', 'cell_min', 'cell_max'))]
+    if not values:
+        return None
+    traces = []
+    for i, v in enumerate(values):
+        for who, lo, hi, dy, color in (('Table range', 'table_min', 'table_max', 0.15, '#7F7F7F'),
+                                       ('Cells range', 'cell_min', 'cell_max', -0.15, '#1F77B4')):
+            traces.append({
+                'type': 'scatter', 'mode': 'lines+markers', 'x': [float(v[lo]), float(v[hi])], 'y': [i + dy, i + dy],
+                'name': who, 'showlegend': i == 0, 'line': {'color': color, 'width': 6},
+                'meta': {'role': 'table_coverage', 'range': who, 'array': array, 'value': v['value']},
+            })
+    unit = (block.get('units') or {}).get('pressure') if t.get('quantity') == 'PRESSURE' else None
+    return {
+        'data': traces,
+        'layout': {
+            'title': {'text': f'{table} {column} beside the initial {t.get("quantity") or column}, per {array} value '
+                              '(reported, not judged)'},
+            'xaxis': {'title': {'text': f'{column} ({unit})' if unit else column}},
+            'yaxis': {'title': {'text': array}, 'tickvals': list(range(len(values))),
+                      'ticktext': [f'{array} {v["value"]}' for v in values],
+                      'range': [-0.6, len(values) - 0.4]},
+        },
+    }
+
+
+CONNECTION_KEYS = ('i', 'j', 'k', 'state', 'in_schedule', 'active', 'cf', 'connection_depth', 'cell_depth', 'eqlnum',
+                   'below_owc_by', 'above_goc_by', 'swat', 'sgas')
+
+
+def connection_rows(dataset: dict, only_flagged: bool = False) -> list[dict]:
+    """One row per connection, as Core gives it; only those with a flag when asked (#281 D3)."""
+    block = _available(dataset, 'completions')
+    rows = []
+    for w in (block or {}).get('wells') or []:
+        for c in w.get('connections') or []:
+            if only_flagged and not c.get('flags'):
+                continue
+            rows.append({'well': w['well'], **{k: c.get(k) for k in CONNECTION_KEYS},
+                         'flags': list(c.get('flags') or [])})
+    return rows
+
+
+def well_rows(dataset: dict) -> list[dict]:
+    block = _available(dataset, 'completions')
+    return [{'well': w['well'], 'defined_step': w.get('defined_step'), 'defined_date': w.get('defined_date'),
+             'connections_step': w.get('connections_step'), 'connections_date': w.get('connections_date'),
+             'compdat_step': w.get('compdat_step'), 'connections': len(w.get('connections') or []),
+             'note': w.get('note') or ''} for w in (block or {}).get('wells') or []]
+
+
+def repeated_cell_rows(dataset: dict) -> list[dict]:
+    """Cells two COMPDAT records connect, with each record's typed factor (0 meaning computed), as Core lists them."""
+    block = _available(dataset, 'completions')
+    return [{'well': w['well'], 'i': r.get('i'), 'j': r.get('j'), 'k': r.get('k'),
+             'records': '; '.join(f"record {x.get('record')}: CF {x.get('cf_typed')}" for x in r.get('records') or [])}
+            for w in (block or {}).get('wells') or [] for r in w.get('repeated_cells') or []]
+
+
+def unexpanded_records(dataset: dict) -> list[dict]:
+    block = _available(dataset, 'completions')
+    return [dict(r) for w in (block or {}).get('wells') or [] for r in w.get('not_evaluated_records') or []]
+
+
+def flag_counts_text(dataset: dict) -> str:
+    block = _available(dataset, 'completions')
+    if block is None:
+        return ''
+    flags = block.get('flags') or {}
+    units = block.get('units') or {}
+    counts = ', '.join(f'{k}: {v}' for k, v in sorted(flags.items())) or 'no connection flagged'
+    return (f"Flags (reported, not judged): {counts} · units: depth {units.get('depth') or 'not given'}, "
+            f"connection factor {units.get('cf') or 'not given'}")
+
+
+def export_coverage_csv(dataset: dict) -> str:
+    _need(dataset, 'table_coverage', 'Table coverage')
+    keys = ['array', 'table', 'column', 'quantity', 'value', *COVERAGE_KEYS, 'status', 'reason']
+    return _csv(keys, [[r.get(k) for k in keys] for r in coverage_rows(dataset)])
+
+
+def export_connections_csv(dataset: dict) -> str:
+    _need(dataset, 'completions', 'Well connections')
+    keys = ['well', *CONNECTION_KEYS]
+    return _csv(keys + ['flags'], [[r.get(k) for k in keys] + [' '.join(r['flags'])] for r in connection_rows(dataset)])
