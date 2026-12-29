@@ -28,3 +28,14 @@ Refs: #110 (M0A), #108 (decision 6), agugun/arsnt#446. Owner: Claude Code.
 - **Wall-clock time** (at least 3 repetitions) and **the engineer's feedback:** the maintainer's (D5).
 - **The "after" count:** once the M0A Studio pieces are on `main` (D4), starting with #284.
 - **Screenshots:** not committed, because they show local workspace paths.
+
+## The after count (2026-12-29)
+
+- **Lists:** `docs/productivity/spe1-actions-main.csv`, Core `main` 513f64a and Studio `main` 9b82b30. The tables are in
+  `spe1-baseline.md` › After.
+- **Correction to the 1.2 count:** Studio 1.2.0's Workflow page builds each model and the deck and runs Flow. The
+  first count took those as terminal commands, against the protocol's rule. They're now counted in Studio, checked by
+  driving Studio 1.2.0 on the 1.2 verification workspace (study W).
+- **Driver:** `tools/productivity/drive_studio_main.py`, for Studio main. It never decides.
+- **The Readiness route** is reported apart (78 actions); its extra clicks are candidates for Studio issues.
+- **Still the maintainer's:** wall-clock times and the engineer's feedback (D5).
