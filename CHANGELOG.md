@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a `Readiness` page, where a study opens: each engineering component (Geological, Fluid, Rock, Well) and the Reservoir case with Core's status, reason and next action from `arsnt study readiness` (agugun/arsnt#660), an icon per status and no row colour, *Copy command* and *Show evidence*; an older Core reads "not provided by this Core version" (#284)
+
 - Show Core's table coverage and well connections in `NativeInitQCView`, as Core gives them with no colour or verdict in Studio: a `Table Coverage` plot tab (each region value's table range beside its cells' range) and table tab, and a `Well Connections` tab with Core's flags, a flagged-only filter, cells connected twice and records not expanded; two CSV exports (#281)
 
 - Recorded the check of two-way selection with ResInsight 2026.11.2 (rips 2026.11.2.1) on SPE1: Studio can set ResInsight's report step and property, and read the cell clicked in ResInsight by polling (0-based, where Studio is 1-based). It can't select a cell or filter a layer in ResInsight's view, and a case id is reused after a reload, so a poll must check the case's file. The one-way launch stays; `docs/handover/issue-37.md` has the capability matrix, the edge cases, a script to repeat them, and the proposed follow-up (#37)

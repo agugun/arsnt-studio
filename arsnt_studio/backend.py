@@ -708,6 +708,27 @@ class StudyReader:
             raise ValueError('Workspace storage paths changed during the read. Reopen the configuration.')
         return parse_readiness(result.stdout, result.returncode, target, result.stderr)
 
+    def read_study_readiness(self, study: str) -> dict:
+        """Read Core's study readiness (agugun/arsnt#660) on a worker with its own reader (#284)."""
+        from .study_readiness import declared as readiness_declared, parse
+
+        if not isinstance(study, str) or not study.strip():
+            raise ValueError('Invalid study for readiness.')
+        executable = self._verified_cli()
+        if not readiness_declared(self.contract):
+            raise ValueError('Core does not declare study readiness.')
+        if Connection.load(self.connection.config) != self.connection:
+            raise ValueError('Workspace storage paths changed. Reopen the configuration.')
+        try:
+            result = subprocess.run([executable, '--config', str(self.connection.config), 'study', 'readiness',
+                                     study, '--json'], cwd=self.connection.working_dir, capture_output=True,
+                                    text=True, encoding='utf-8', timeout=60)
+        except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+            raise ValueError('Unable to read study readiness from ARSNT Core (read failed or timed out).') from exc
+        if Connection.load(self.connection.config) != self.connection:
+            raise ValueError('Workspace storage paths changed during the read. Reopen the configuration.')
+        return parse(result.stdout, result.returncode, study, result.stderr)
+
     def read_fluid_qc_data(self, version_id: int) -> dict:
         """Read one declared dataset. Run on a worker with its own StudyReader."""
         from .fluid_data import check_declaration, parse_dataset
