@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Init QC: link well connections and repeated cells in `NativeInitQCView` to the existing Geo spatial viewer via an **Open in Geo Viewer** button and row double-click (`open_geo_cell` -> `Workbench.open_geo_cell`) (#291)
+
 - Readiness shows what the study uses: an `In use` column with each component's adopted version and the Reservoir case's deck and run, marked `(baseline)` while kept for a replacement still to be adopted, from Core's `adopted` (agugun/arsnt#680); an older Core reads as before, with `not reported` (#288)
 
 - Add a `Readiness` page, where a study opens: each engineering component (Geological, Fluid, Rock, Well) and the Reservoir case with Core's status, reason and next action from `arsnt study readiness` (agugun/arsnt#660), an icon per status and no row colour, *Copy command* and *Show evidence*; an older Core reads "not provided by this Core version" (#284)
