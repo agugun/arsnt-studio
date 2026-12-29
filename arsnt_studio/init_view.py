@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
+    QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
     QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -122,6 +122,12 @@ class NativeInitQCView(QWidget):
         self.export_region_references_btn = self._export_button(
             'Export Region References CSV…', 'Export Core\'s region number and table references as CSV',
             self._export_region_references_dialog, ctrl)
+        self.export_coverage_btn = self._export_button(
+            'Export Coverage CSV…', 'Export Core\'s table coverage of the initial state as CSV',
+            self._export_coverage_dialog, ctrl)
+        self.export_connections_btn = self._export_button(
+            'Export Connections CSV…', 'Export Core\'s well connections against the initialized grid as CSV',
+            self._export_connections_dialog, ctrl)
         ctrl.addStretch(1)
         root.addLayout(ctrl)
 
@@ -134,7 +140,9 @@ class NativeInitQCView(QWidget):
         self.region_canvas = NativePlotCanvas()
         self.independent_fip_canvas = NativePlotCanvas()
         self.depth_canvas = NativePlotCanvas()
-        self._all_canvases = (self.fip_canvas, self.region_canvas, self.independent_fip_canvas, self.depth_canvas)
+        self.coverage_canvas = NativePlotCanvas()
+        self._all_canvases = (self.fip_canvas, self.region_canvas, self.independent_fip_canvas, self.depth_canvas,
+                              self.coverage_canvas)
         self.plot_tabs.addTab(self.fip_canvas, 'Field Fluids-in-Place')
         self.plot_tabs.addTab(self.region_canvas, 'Regional Fluids-in-Place')
 
@@ -161,6 +169,22 @@ class NativeInitQCView(QWidget):
         depth_box.addLayout(pick)
         depth_box.addWidget(self.depth_canvas, 1)
         self.plot_tabs.addTab(depth_page, 'Depth Profiles')
+
+        cov_page = QWidget()                            # #281 D2: the range chart, one table and column at a time
+        cov_box = QVBoxLayout(cov_page)
+        cov_box.setContentsMargins(0, 0, 0, 0)
+        cov_pick = QHBoxLayout()
+        cov_pick.addWidget(QLabel('Table and column:'))
+        self.coverage_combo = QComboBox()
+        self.coverage_combo.currentIndexChanged.connect(self._draw_coverage)
+        cov_pick.addWidget(self.coverage_combo)
+        cov_pick.addStretch(1)
+        cov_box.addLayout(cov_pick)
+        self.coverage_notes = QLabel('')
+        self.coverage_notes.setWordWrap(True)
+        cov_box.addWidget(self.coverage_notes)
+        cov_box.addWidget(self.coverage_canvas, 1)
+        self.plot_tabs.addTab(cov_page, 'Table Coverage')
         splitter.addWidget(self.plot_tabs)
 
         # Lower: Components, FIP table, FIP Closure, Deck Checks, Init Checks, Acceptance Gate
@@ -187,6 +211,35 @@ class NativeInitQCView(QWidget):
         refs_box.addWidget(QLabel('Stored tables no active cell uses (listed, not judged):'))
         refs_box.addWidget(self.unused_tables_table, 1)
 
+        self.coverage_table = _make_tree([
+            'Array', 'Table', 'Column', 'Value', 'Table Min', 'Table Max', 'Cells Min', 'Cells Max', 'Cells',
+            'Pore Volume', 'Below Cells', 'Below PV', 'Above Cells', 'Above PV', 'Non-finite', 'Status', 'Reason',
+        ])
+        conn_page = QWidget()                           # #281 D3
+        conn_box = QVBoxLayout(conn_page)
+        conn_box.setContentsMargins(0, 0, 0, 0)
+        self.connection_flags_label = QLabel('')
+        self.connection_flags_label.setWordWrap(True)
+        conn_box.addWidget(self.connection_flags_label)
+        self.wells_table = _make_tree(['Well', 'Defined Step', 'Defined Date', 'Connections Step', 'Connections Date',
+                                       'COMPDAT Step', 'Connections', 'Note'])
+        conn_box.addWidget(self.wells_table, 1)
+        self.only_flagged_check = QCheckBox('Only connections with a flag')
+        self.only_flagged_check.toggled.connect(self._fill_connections)
+        conn_box.addWidget(self.only_flagged_check)
+        self.connections_table = _make_tree([
+            'Well', 'I', 'J', 'K', 'State', 'In Schedule', 'Active', 'CF', 'Connection Depth', 'Cell Depth', 'EQLNUM',
+            'Below OWC By', 'Above GOC By', 'SWAT', 'SGAS', 'Flags',
+        ])
+        conn_box.addWidget(self.connections_table, 3)
+        conn_box.addWidget(QLabel(
+            'Cells two COMPDAT records connect (each record\'s typed factor, 0 meaning computed):'))
+        self.repeated_cells_table = _make_tree(['Well', 'I', 'J', 'K', 'Records'])
+        conn_box.addWidget(self.repeated_cells_table, 1)
+        conn_box.addWidget(QLabel('COMPDAT records Core did not expand:'))
+        self.unexpanded_table = _make_tree(['Well', 'Step', 'Reason'])
+        conn_box.addWidget(self.unexpanded_table, 1)
+
         self.table_tabs.addTab(self.components_table, 'Components')
         self.table_tabs.addTab(self.fip_table, 'Fluids-in-Place')
         self.table_tabs.addTab(self.fip_closure_table, 'FIP Closure')
@@ -195,6 +248,8 @@ class NativeInitQCView(QWidget):
         self.table_tabs.addTab(self.independent_fip_table, 'FIP: Cells vs Flow')
         self.table_tabs.addTab(self.depth_bins_table, 'Depth Profile Bins')
         self.table_tabs.addTab(refs_page, 'Region References')
+        self.table_tabs.addTab(self.coverage_table, 'Table Coverage')
+        self.table_tabs.addTab(conn_page, 'Well Connections')
         self.table_tabs.addTab(self.gate_table, 'Acceptance Gate')
         splitter.addWidget(self.table_tabs)
 
@@ -284,6 +339,8 @@ class NativeInitQCView(QWidget):
         self.export_depth_profiles_btn.setEnabled(has_ds and bool(idata.depth_profile_rows(self._dataset)))
         self.export_region_references_btn.setEnabled(
             has_ds and bool(idata.region_reference_rows(self._dataset) or idata.unused_tables(self._dataset)))
+        self.export_coverage_btn.setEnabled(has_ds and bool(idata.coverage_rows(self._dataset)))
+        self.export_connections_btn.setEnabled(has_ds and bool(idata.connection_rows(self._dataset)))
 
     def export_fip_csv(self, path: str | Path) -> Path:
         """Write stored field & regional Fluids-in-Place to CSV at ``path``."""
@@ -347,6 +404,20 @@ class NativeInitQCView(QWidget):
             export(path)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, f'Could not {title[0].lower()}{title[1:]}', str(exc))
+
+    def export_coverage_csv(self, path: str | Path) -> Path:
+        """Write Core's table coverage rows to CSV at ``path`` (#281)."""
+        return self._export_csv(path, idata.export_coverage_csv, 'table coverage')
+
+    def export_connections_csv(self, path: str | Path) -> Path:
+        """Write Core's well connection rows to CSV at ``path`` (#281)."""
+        return self._export_csv(path, idata.export_connections_csv, 'well connections')
+
+    def _export_coverage_dialog(self) -> None:
+        self._save_dialog('Export table coverage as CSV', 'table_coverage', self.export_coverage_csv)
+
+    def _export_connections_dialog(self) -> None:
+        self._save_dialog('Export well connections as CSV', 'well_connections', self.export_connections_csv)
 
     def _export_independent_fip_dialog(self) -> None:
         self._save_dialog('Export fluid in place, cells vs Flow, as CSV', 'fip_cells_vs_flow',
@@ -426,12 +497,19 @@ class NativeInitQCView(QWidget):
         self.depth_region_combo.blockSignals(True)
         self.depth_region_combo.clear()
         self.depth_region_combo.blockSignals(False)
+        self.coverage_combo.blockSignals(True)
+        self.coverage_combo.clear()
+        self.coverage_combo.blockSignals(False)
+        self.coverage_notes.setText('')
+        self.connection_flags_label.setText('')
         for canvas in self._all_canvases:
             canvas.clear(message)
         for tbl in (
             self.components_table, self.fip_table, self.fip_closure_table,
             self.deck_checks_table, self.checks_table, self.gate_table,
             self.independent_fip_table, self.depth_bins_table, self.region_refs_table, self.unused_tables_table,
+            self.coverage_table, self.wells_table, self.connections_table, self.repeated_cells_table,
+            self.unexpanded_table,
         ):
             tbl.clear()
         self._update_export_controls()
@@ -536,6 +614,31 @@ class NativeInitQCView(QWidget):
             self.depth_region_combo.addItem(str(eqlnum), eqlnum)
         self.depth_region_combo.blockSignals(False)
         self._draw_depth_profile()
+
+        self.coverage_combo.blockSignals(True)
+        self.coverage_combo.clear()
+        for choice in idata.coverage_choices(dataset):
+            self.coverage_combo.addItem(' · '.join(choice), choice)
+        self.coverage_combo.blockSignals(False)
+        status, why = idata.block_state(dataset, 'table_coverage')
+        self.coverage_notes.setText('\n'.join(idata.coverage_notes(dataset))
+                                    or f'Table coverage: {status}' + (f' ({why})' if why else ''))
+        self._draw_coverage()
+
+    def _draw_coverage(self, *_args) -> None:
+        if self._dataset is None:
+            return
+        choice = self.coverage_combo.currentData()
+        if choice is None:
+            status, why = idata.block_state(self._dataset, 'table_coverage')
+            self.coverage_canvas.clear(f'Table coverage: {status}' + (f' ({why})' if why and status != 'available'
+                                                                       else ': no evaluated table to draw'))
+            return
+        fig = idata.coverage_figure(self._dataset, *choice)
+        if fig is not None:
+            self.coverage_canvas.set_figure(fig)
+        else:
+            self.coverage_canvas.clear('No evaluated region value to draw.')
 
     def _draw_depth_profile(self, *_args) -> None:
         if self._dataset is None:
@@ -650,6 +753,7 @@ class NativeInitQCView(QWidget):
                         ])
 
         self._populate_view_blocks(dataset)
+        self._populate_coverage_and_connections(dataset)
 
         self.gate_table.clear()
         gate = dataset['acceptance_gate']
@@ -735,3 +839,41 @@ class NativeInitQCView(QWidget):
         self.unused_tables_table.clear()
         for u in idata.unused_tables(dataset):
             QTreeWidgetItem(self.unused_tables_table, [u['array'], _fmt(u.get('table')), _fmt(u.get('value'))])
+
+    def _fill_connections(self, *_args) -> None:
+        t = self.connections_table
+        t.clear()
+        if self._dataset is None:
+            return
+        if not self._status_row(t, 'completions', 'Well connections', 15):
+            return
+        for r in idata.connection_rows(self._dataset, self.only_flagged_check.isChecked()):
+            QTreeWidgetItem(t, [r['well'], *[_fmt(r.get(k)) for k in idata.CONNECTION_KEYS],
+                                ', '.join(r['flags']) or '—'])
+
+    def _populate_coverage_and_connections(self, dataset: dict) -> None:
+        """#281: Core's agugun/arsnt#638 and #642 blocks, as Core gives them; no colour, no verdict (D1, D4)."""
+        t = self.coverage_table
+        t.clear()
+        if self._status_row(t, 'table_coverage', 'Table coverage', 16):
+            for r in idata.coverage_rows(dataset):
+                QTreeWidgetItem(t, [
+                    r['array'], _fmt(r['table']), _fmt(r['column']), _fmt(r['value']),
+                    *[_fmt(r.get(k)) for k in idata.COVERAGE_KEYS], r['status'], r['reason'] or '—',
+                ])
+        self.connection_flags_label.setText(
+            idata.flag_counts_text(dataset)
+            or 'Well connections: {} ({})'.format(*idata.block_state(dataset, 'completions')))
+        self.wells_table.clear()
+        for w in idata.well_rows(dataset):
+            QTreeWidgetItem(self.wells_table, [
+                w['well'], _fmt(w['defined_step']), _fmt(w['defined_date']), _fmt(w['connections_step']),
+                _fmt(w['connections_date']), _fmt(w['compdat_step']), str(w['connections']), w['note'] or '—'])
+        self._fill_connections()
+        self.repeated_cells_table.clear()
+        for r in idata.repeated_cell_rows(dataset):
+            QTreeWidgetItem(self.repeated_cells_table, [r['well'], _fmt(r['i']), _fmt(r['j']), _fmt(r['k']),
+                                                        r['records']])
+        self.unexpanded_table.clear()
+        for r in idata.unexpanded_records(dataset):
+            QTreeWidgetItem(self.unexpanded_table, [_fmt(r.get('well')), _fmt(r.get('step')), _fmt(r.get('reason'))])
