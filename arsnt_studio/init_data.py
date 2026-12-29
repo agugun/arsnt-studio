@@ -893,6 +893,16 @@ CONNECTION_KEYS = ('i', 'j', 'k', 'state', 'in_schedule', 'active', 'cf', 'conne
                    'below_owc_by', 'above_goc_by', 'swat', 'sgas')
 
 
+def geo_version_id(dataset: dict) -> int | None:
+    """Linked geo component version_id for this deck, or None when absent or invalid (#291)."""
+    for comp in dataset.get('components') or []:
+        if isinstance(comp, dict) and comp.get('kind') == 'geo':
+            vid = comp.get('version_id')
+            if type(vid) is int and vid > 0:
+                return vid
+    return None
+
+
 def connection_rows(dataset: dict, only_flagged: bool = False) -> list[dict]:
     """One row per connection, as Core gives it; only those with a flag when asked (#281 D3)."""
     block = _available(dataset, 'completions')

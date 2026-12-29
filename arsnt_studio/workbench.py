@@ -805,6 +805,7 @@ class NativeQCWorkbench(QWidget):
         self.stored_sim.changed.connect(self._follow_sim_run)
         self.sim_state.open_geo_cell.connect(self.open_geo_cell)
         self.stored_init = NativeInitQCView(self)
+        self.stored_init.open_geo_cell.connect(self.open_geo_cell)
         self.stored_init.changed.connect(self._update_buttons)
         self.session_stack.addWidget(self.stored_init)
         root.addWidget(self.session_stack, 1)

@@ -56,6 +56,7 @@ class NativeInitQCView(QWidget):
     """Read-only native Qt view for Core's ``arsnt.init_qc_dataset`` v1 payload."""
 
     changed = Signal()
+    open_geo_cell = Signal(int, list, str)  # geo version id, [I, J, K], source label (#291)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -240,18 +241,35 @@ class NativeInitQCView(QWidget):
         self.wells_table = _make_tree(['Well', 'Defined Step', 'Defined Date', 'Connections Step', 'Connections Date',
                                        'COMPDAT Step', 'Connections', 'Note'])
         conn_box.addWidget(self.wells_table, 1)
+        conn_actions = QHBoxLayout()
         self.only_flagged_check = QCheckBox('Only connections with a flag')
         self.only_flagged_check.toggled.connect(self._fill_connections)
-        conn_box.addWidget(self.only_flagged_check)
+        conn_actions.addWidget(self.only_flagged_check)
+        conn_actions.addStretch()
+        self.open_connection_geo_btn = QPushButton('Open in Geo Viewer')
+        self.open_connection_geo_btn.setEnabled(False)
+        self.open_connection_geo_btn.setToolTip('Select a well connection or repeated cell to open in the Geo spatial viewer')
+        self.open_connection_geo_btn.clicked.connect(self._open_selected_connection_in_geo)
+        conn_actions.addWidget(self.open_connection_geo_btn)
+        conn_box.addLayout(conn_actions)
         self.connections_table = _make_tree([
             'Well', 'I', 'J', 'K', 'State', 'In Schedule', 'Active', 'CF', 'Connection Depth', 'Cell Depth', 'EQLNUM',
             'Below OWC By', 'Above GOC By', 'SWAT', 'SGAS', 'Flags',
         ])
+        self.connections_table.itemSelectionChanged.connect(
+            lambda: self._on_connection_table_selected(self.connections_table)
+        )
+        self.connections_table.itemDoubleClicked.connect(self._open_item_in_geo)
         conn_box.addWidget(self.connections_table, 3)
         conn_box.addWidget(QLabel(
             'Cells two COMPDAT records connect (each record\'s typed factor, 0 meaning computed):'))
         self.repeated_cells_table = _make_tree(['Well', 'I', 'J', 'K', 'Records'])
+        self.repeated_cells_table.itemSelectionChanged.connect(
+            lambda: self._on_connection_table_selected(self.repeated_cells_table)
+        )
+        self.repeated_cells_table.itemDoubleClicked.connect(self._open_item_in_geo)
         conn_box.addWidget(self.repeated_cells_table, 1)
+        self._active_conn_table: QTreeWidget = self.connections_table
         conn_box.addWidget(QLabel('COMPDAT records Core did not expand:'))
         self.unexpanded_table = _make_tree(['Well', 'Step', 'Reason'])
         conn_box.addWidget(self.unexpanded_table, 1)
@@ -880,16 +898,74 @@ class NativeInitQCView(QWidget):
         for u in idata.unused_tables(dataset):
             QTreeWidgetItem(self.unused_tables_table, [u['array'], _fmt(u.get('table')), _fmt(u.get('value'))])
 
+    def _connection_item_target(self, item: QTreeWidgetItem | None) -> tuple[int, list[int], str] | None:
+        if item is None or self._dataset is None:
+            return None
+        geo_vid = idata.geo_version_id(self._dataset)
+        if geo_vid is None:
+            return None
+        payload = item.data(0, Qt.ItemDataRole.UserRole)
+        if not isinstance(payload, dict):
+            return None
+        i, j, k = payload.get('i'), payload.get('j'), payload.get('k')
+        if any(type(v) is not int or v < 1 for v in (i, j, k)):
+            return None
+        deck_id = (self._dataset.get('deck') or {}).get('id')
+        well = payload.get('well') or 'well'
+        prefix = f'Deck #{deck_id} ' if deck_id is not None else ''
+        return geo_vid, [i, j, k], f'{prefix}well {well} ({i}, {j}, {k})'
+
+    def _update_connection_geo_button(self) -> None:
+        item = self._active_conn_table.currentItem()
+        target = self._connection_item_target(item)
+        if target is not None:
+            _, _ijk, label = target
+            self.open_connection_geo_btn.setEnabled(True)
+            self.open_connection_geo_btn.setToolTip(f'Open {label} in the Geo spatial viewer')
+            return
+        self.open_connection_geo_btn.setEnabled(False)
+        if self._dataset is None:
+            self.open_connection_geo_btn.setToolTip('Load an initialization dataset to open cells in the Geo viewer')
+        elif idata.geo_version_id(self._dataset) is None:
+            self.open_connection_geo_btn.setToolTip('No linked Geo model version is recorded for this deck')
+        elif item is None:
+            self.open_connection_geo_btn.setToolTip('Select a well connection or repeated cell to open in the Geo spatial viewer')
+        else:
+            self.open_connection_geo_btn.setToolTip('Selected row does not have valid integer (I, J, K) indices')
+
+    def _on_connection_table_selected(self, table: QTreeWidget) -> None:
+        self._active_conn_table = table
+        other = self.repeated_cells_table if table is self.connections_table else self.connections_table
+        if table.selectedItems() and other.selectedItems():
+            other.blockSignals(True)
+            other.clearSelection()
+            other.blockSignals(False)
+        self._update_connection_geo_button()
+
+    def _open_item_in_geo(self, item: QTreeWidgetItem, _col: int = 0) -> None:
+        target = self._connection_item_target(item)
+        if target is not None:
+            self.open_geo_cell.emit(*target)
+
+    def _open_selected_connection_in_geo(self) -> None:
+        self._open_item_in_geo(self._active_conn_table.currentItem())
+
     def _fill_connections(self, *_args) -> None:
         t = self.connections_table
         t.clear()
         if self._dataset is None:
+            self._update_connection_geo_button()
             return
         if not self._status_row(t, 'completions', 'Well connections', 15):
+            self._update_connection_geo_button()
             return
         for r in idata.connection_rows(self._dataset, self.only_flagged_check.isChecked()):
-            QTreeWidgetItem(t, [r['well'], *[_fmt(r.get(k)) for k in idata.CONNECTION_KEYS],
-                                ', '.join(r['flags']) or '—'])
+            item = QTreeWidgetItem(t, [r['well'], *[_fmt(r.get(k)) for k in idata.CONNECTION_KEYS],
+                                       ', '.join(r['flags']) or '—'])
+            item.setData(0, Qt.ItemDataRole.UserRole, {
+                'well': r.get('well'), 'i': r.get('i'), 'j': r.get('j'), 'k': r.get('k'),
+            })
+        self._update_connection_geo_button()
 
     def _populate_coverage_and_connections(self, dataset: dict) -> None:
         """#281: Core's agugun/arsnt#638 and #642 blocks, as Core gives them; no colour, no verdict (D1, D4)."""
@@ -912,8 +988,12 @@ class NativeInitQCView(QWidget):
         self._fill_connections()
         self.repeated_cells_table.clear()
         for r in idata.repeated_cell_rows(dataset):
-            QTreeWidgetItem(self.repeated_cells_table, [r['well'], _fmt(r['i']), _fmt(r['j']), _fmt(r['k']),
-                                                        r['records']])
+            item = QTreeWidgetItem(self.repeated_cells_table, [r['well'], _fmt(r['i']), _fmt(r['j']), _fmt(r['k']),
+                                                               r['records']])
+            item.setData(0, Qt.ItemDataRole.UserRole, {
+                'well': r.get('well'), 'i': r.get('i'), 'j': r.get('j'), 'k': r.get('k'),
+            })
         self.unexpanded_table.clear()
         for r in idata.unexpanded_records(dataset):
             QTreeWidgetItem(self.unexpanded_table, [_fmt(r.get('well')), _fmt(r.get('step')), _fmt(r.get('reason'))])
+        self._update_connection_geo_button()
