@@ -29,7 +29,7 @@ Refs: #110 (M0A), #108 (decision 6), agugun/arsnt#446. Owner: Claude Code.
 - **The "after" count:** once the M0A Studio pieces are on `main` (D4), starting with #284.
 - **Screenshots:** not committed, because they show local workspace paths.
 
-## The after count (2026-12-29)
+## The after count (2026-12-29, #290)
 
 - **Lists:** `docs/productivity/spe1-actions-main.csv`, Core `main` 513f64a and Studio `main` 9b82b30. The tables are in
   `spe1-baseline.md` › After.

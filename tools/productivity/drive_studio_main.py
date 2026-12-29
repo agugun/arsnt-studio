@@ -1,4 +1,4 @@
-"""Reach each screen the SPE1 protocol uses in Studio main, offscreen (#285, the after count). Records a decision
+"""Reach each screen the SPE1 protocol uses in Studio main, offscreen (#290, the after count of #285). Records a decision
 never: decision dialogs are read and closed, the QC page's decision submit is replaced by a recorder, and only builds
 and runs answer Yes.
 
