@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a `Readiness` page, where a study opens: each engineering component (Geological, Fluid, Rock, Well) and the Reservoir case with Core's status, reason and next action from `arsnt study readiness` (agugun/arsnt#660), an icon per status and no row colour, *Copy command* and *Show evidence*; an older Core reads "not provided by this Core version" (#284)
+
 - Record the SPE1 action baseline on Core 1.2.1 and Studio 1.2.0: a written protocol from a new study to a stored Flow run without AI, one row per action, and the totals (56 actions, 14 context switches, 15 engineering and 41 administrative), for the M0A before-and-after comparison (#285)
 
 - Show Core's table coverage and well connections in `NativeInitQCView`, as Core gives them with no colour or verdict in Studio: a `Table Coverage` plot tab (each region value's table range beside its cells' range) and table tab, and a `Well Connections` tab with Core's flags, a flagged-only filter, cells connected twice and records not expanded; two CSV exports (#281)

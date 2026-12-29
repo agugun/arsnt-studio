@@ -509,6 +509,25 @@ def make_icon(kind: str, color: str = '#3B82C4') -> QIcon:
         painter.drawRoundedRect(QRectF(5, 4.5, 8.5, 9.5), 1.2, 1.2)
         painter.setBrush(QColor('#FFFFFF'))
         painter.drawRoundedRect(QRectF(2.5, 2.5, 8.5, 9.5), 1.2, 1.2)
+    # Study readiness (#284 D5): one shape per Core status, in the icon colour. The shape tells them apart; no
+    # colour says good or bad, since these are workflow states, not engineering verdicts.
+    elif kind == 'status_not_started':           # an empty circle
+        painter.drawEllipse(QRectF(3, 3, 10, 10))
+    elif kind == 'status_in_progress':           # a half-filled circle
+        painter.drawEllipse(QRectF(3, 3, 10, 10))
+        painter.setBrush(fg)
+        painter.drawPie(QRectF(3, 3, 10, 10), 90 * 16, 180 * 16)
+    elif kind == 'status_ready_for_review':      # a circle with a dot: waits for a person
+        painter.drawEllipse(QRectF(3, 3, 10, 10))
+        painter.setBrush(fg)
+        painter.drawEllipse(QRectF(6.5, 6.5, 3, 3))
+    elif kind == 'status_accepted':              # a check mark
+        painter.drawLine(QPointF(3, 8.5), QPointF(6.5, 12))
+        painter.drawLine(QPointF(6.5, 12), QPointF(13, 4))
+    elif kind == 'status_needs_attention':       # a triangle with an exclamation mark
+        painter.drawPolygon(QPolygonF([QPointF(8, 2.5), QPointF(14, 13.5), QPointF(2, 13.5)]))
+        painter.drawLine(QPointF(8, 6.5), QPointF(8, 10))
+        painter.drawPoint(QPointF(8, 12))
     else:
         painter.drawRect(QRectF(3, 3, 10, 10))
 
