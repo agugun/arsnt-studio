@@ -15,6 +15,7 @@ from .fluid_view import _Signals
 from . import init_data as idata
 from .init_state_view import NativeInitStateView
 from .init_zones_view import NativeInitZonesView
+from .mobile_water_view import NativeMobileWaterView
 from .plot_canvas import NativePlotCanvas
 
 
@@ -251,6 +252,9 @@ class NativeInitQCView(QWidget):
         self.plot_tabs.addTab(self.initial_state, 'Initial State')
         self.init_zones = NativeInitZonesView(self)     # #304: likewise
         self.plot_tabs.addTab(self.init_zones, 'By Zone / Layer')
+        self.mobile_water = NativeMobileWaterView(self)  # #306: likewise
+        self.plot_tabs.addTab(self.mobile_water, 'Mobile Water')
+        self.core_tabs = (self.initial_state, self.init_zones, self.mobile_water)
         self.plot_tabs.currentChanged.connect(self._follow_initial_state)
 
         cov_page = QWidget()                            # #281 D2: the range chart, one table and column at a time
@@ -383,8 +387,8 @@ class NativeInitQCView(QWidget):
     def set_theme(self, theme: str) -> None:
         for canvas in self._all_canvases:
             canvas.set_theme(theme)
-        self.initial_state.set_theme(theme)
-        self.init_zones.set_theme(theme)
+        for tab in self.core_tabs:
+            tab.set_theme(theme)
 
     def reset_zoom(self) -> None:
         current = self.plot_tabs.currentWidget()
@@ -616,8 +620,8 @@ class NativeInitQCView(QWidget):
 
     def clear(self, message: str = 'No initialization / FIP QA/QC dataset loaded.') -> None:
         self._dataset = None
-        self.initial_state.invalidate()
-        self.init_zones.invalidate()
+        for tab in self.core_tabs:
+            tab.invalidate()
         self.header_label.setText(message)
         self.summary_label.setText('')
         self.notice_label.setText('')
@@ -648,8 +652,8 @@ class NativeInitQCView(QWidget):
 
     def set_dataset(self, dataset: dict) -> None:
         self._dataset = dataset
-        self.initial_state.invalidate()
-        self.init_zones.invalidate()
+        for tab in self.core_tabs:
+            tab.invalidate()
         deck = dataset['deck']
         counts = dataset['counts']
         gate = dataset['acceptance_gate']
@@ -831,9 +835,9 @@ class NativeInitQCView(QWidget):
             self.pv_depth_canvas.clear(f'EQLNUM {eqlnum}: no pore volume bins.')
 
     def _follow_initial_state(self, *_args) -> None:
-        """The Initial State and By Zone / Layer tabs read the view this page shows, once open (#298, #304)."""
+        """The tabs with their own Core command read the view this page shows, once open (#298, #304, #306)."""
         tab = self.plot_tabs.currentWidget()
-        if self._dataset is None or tab not in (self.initial_state, self.init_zones):
+        if self._dataset is None or tab not in self.core_tabs:
             return
         iv = self._dataset['init_view']
         if iv['status'] != 'available':

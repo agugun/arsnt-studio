@@ -1012,6 +1012,16 @@ class StudyReader:
         result = self._ask_core(args, lambda: check_zones_declaration(self.contract), 'zones and layers', cancel)
         return parse_zones(result.stdout, result.returncode, deck_id, result.stderr)
 
+    def read_mobile_water(self, deck_id: int, cancel: 'CoreCancel | None' = None) -> dict:
+        """The mobile water above the OWC in a deck's initial state, from Core (#306, agugun/arsnt#766)."""
+        from .mobile_water_data import check_mobile_water_declaration, parse_mobile_water
+
+        if type(deck_id) is not int or deck_id <= 0:
+            raise ValueError('Deck ID must be a positive integer.')
+        args = ['--config', str(self.connection.config), 'deck', 'init-mobile-water', str(deck_id), '--json']
+        result = self._ask_core(args, lambda: check_mobile_water_declaration(self.contract), 'mobile water', cancel)
+        return parse_mobile_water(result.stdout, result.returncode, deck_id, result.stderr)
+
     def _ask_core(self, args: list[str], check, what: str, cancel):
         """One Core command's result: the CLI verified and its declaration checked first, the workspace unchanged."""
         executable = self._verified_cli()
