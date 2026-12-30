@@ -56,22 +56,23 @@ class ReadState(QRunnable):
     (answer, whole), the whole slice None when it wasn't read. `cancel` stops it (#252 D1)."""
 
     def __init__(self, generation: int, connection: Connection, run_id: int, ask: tuple = (), whole: dict | None = None,
-                 cancel: CoreCancel | None = None):
+                 cancel: CoreCancel | None = None, read: str = 'read_sim_state'):
         super().__init__()
+        self.read = read
         self.generation, self.connection, self.run_id, self.ask = generation, connection, run_id, ask
         self.whole, self.cancel = whole, cancel or CoreCancel()
         self.signals = _Signals()
 
     def run(self):
         try:
-            reader = StudyReader(self.connection)
+            read = getattr(StudyReader(self.connection), self.read)
             whole = None
             if len(self.ask) == 5 and self.ask[4] is not None:
-                answer = reader.read_sim_state(self.run_id, *self.ask[:4], region=self.ask[4], cancel=self.cancel)
+                answer = read(self.run_id, *self.ask[:4], region=self.ask[4], cancel=self.cancel)
                 if self.whole is None:
-                    whole = reader.read_sim_state(self.run_id, *self.ask[:4], cancel=self.cancel)
+                    whole = read(self.run_id, *self.ask[:4], cancel=self.cancel)
             else:
-                answer = reader.read_sim_state(self.run_id, *self.ask[:4], cancel=self.cancel)
+                answer = read(self.run_id, *self.ask[:4], cancel=self.cancel)
             data = (answer, whole)
         except CoreCancelled:
             return                                      # a newer ask replaced it: nothing to say (#252 D1)
@@ -148,6 +149,12 @@ class StateCanvas(NativePlotCanvas):
 class NativeSimStateView(QWidget):
     changed = Signal()
     open_geo_cell = Signal(int, list, str)     # geo version id, [I, J, K], where the cell came from (#222)
+    # what the initial state's view (#298) reads and says differently
+    READ = 'read_sim_state'
+    NONE_LOADED = 'No stored simulation run loaded.'
+    LISTING_TEXT = "the run's report steps"
+    STATE_TEXT = 'restart state'
+    INIT_TEXT = "the run's INIT file"
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -180,7 +187,10 @@ class NativeSimStateView(QWidget):
         self.region_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         for label, w in (('Step', self.step_combo), ('Keyword', self.kw_combo), ('Slice', self.axis_combo),
                          ('Index', self.index_spin), ('Region', self.region_combo)):
-            bar.addWidget(QLabel(label))
+            lab = QLabel(label)
+            if w is self.step_combo:
+                self.step_label = lab
+            bar.addWidget(lab)
             bar.addWidget(w)
         self.wells_check = QCheckBox('Wells')
         self.wells_check.setChecked(True)
@@ -196,7 +206,7 @@ class NativeSimStateView(QWidget):
         bar.addWidget(self.qc_check)
         bar.addStretch(1)
         root.addLayout(bar)
-        self.status_label = QLabel('No stored simulation run loaded.')
+        self.status_label = QLabel(self.NONE_LOADED)
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
 
@@ -230,7 +240,7 @@ class NativeSimStateView(QWidget):
         self.link_notice = QLabel('')
         self.link_notice.setWordWrap(True)
         self.form.addRow('', self.link_notice)
-        split.addWidget(panel)
+        split.addWidget(self._details(panel))
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 1)
         root.addWidget(split, 1)
@@ -240,19 +250,23 @@ class NativeSimStateView(QWidget):
         self.axis_combo.currentIndexChanged.connect(self._axis_changed)
         self.index_spin.valueChanged.connect(self._ask_slice)
         self.region_combo.currentIndexChanged.connect(self._ask_slice)
-        self.clear('No stored simulation run loaded.')
+        self.clear(self.NONE_LOADED)
+
+    def _details(self, panel: QWidget) -> QWidget:
+        """The details beside the picture, as the view lays them out."""
+        return panel
 
     # ---- what the workbench calls
     def set_theme(self, theme: str) -> None:
         self.canvas.set_theme(theme)
 
-    def invalidate(self, message: str = 'No stored simulation run loaded.') -> None:
+    def invalidate(self, message: str = '') -> None:
         self._generation += 1
         self.stop_reads()
         self.target = None
         self.pending = None
         self._cache.clear()                            # a new run or Refresh: nothing kept (#252 D3)
-        self.clear(message)
+        self.clear(message or self.NONE_LOADED)
         self.changed.emit()
 
     def load(self, connection: Connection, run_id: int) -> None:
@@ -312,14 +326,14 @@ class NativeSimStateView(QWidget):
                 self._answered((answer, whole), '', cached=True)
                 return
         self.pending = ask
-        what = 'the run\'s report steps' if not ask else f'{ask[1]} at step {ask[0]}, {ask[2]} {ask[3]}'
+        what = self.LISTING_TEXT if not ask else f'{ask[1]} at step {ask[0]}, {ask[2]} {ask[3]}'
         if len(ask) == 5 and ask[4] is not None:
             what += f', within {ask[4][0]} {ask[4][1]}'
         self.status_label.setText(f'{BUSY_TEXT} ({what})')
         if hasattr(self.canvas, 'set_busy') and self.canvas.slice_data:
             self.canvas.set_busy(BUSY_TEXT)           # #214's veil, where this Studio has it: the last picture stays
         self._given_whole = whole                      # the whole slice handed to the worker from the cache (#252 D4)
-        job = ReadState(self._generation, connection, run_id, ask, whole=whole)
+        job = ReadState(self._generation, connection, run_id, ask, whole=whole, read=self.READ)
         self._cancel = self._cancels[self._generation] = job.cancel
         job.signals.finished.connect(self._finished, Qt.QueuedConnection)
         QThreadPool.globalInstance().start(job)
@@ -343,7 +357,9 @@ class NativeSimStateView(QWidget):
             if ask:
                 self._show_refusal(error)
             else:
-                self.clear(f'Could not read the restart state: {error}')
+                self.clear(f'Could not read the {self.STATE_TEXT}: {error}')
+        elif self._replaced(data):
+            pass                                       # said, and cleared, there
         elif not ask:
             self._cache.clear()                        # a new listing: slices read before it aren't kept (#252 D3)
             self._set_listing(data[0])
@@ -365,6 +381,10 @@ class NativeSimStateView(QWidget):
                 if cached:
                     self.status_label.setText(f'{self.status_label.text()} · {CACHED_TEXT}')
         self.changed.emit()
+
+    def _replaced(self, data: tuple) -> bool:
+        """Whether an answer isn't of what the view shows any more; a run's files don't change under it (#298)."""
+        return False
 
     # ---- listing and controls
     def clear(self, message: str) -> None:
@@ -405,7 +425,7 @@ class NativeSimStateView(QWidget):
         for label, region in ssd.region_choices(data):           # Qt keeps text, not tuples: NAME=N as the data
             self.region_combo.addItem(label, f'{region[0]}={region[1]}' if region else '')
         self._building = False
-        self.region_combo.setToolTip(off or "Within one region of the run's INIT file, as Core lists them")
+        self.region_combo.setToolTip(off or f'Within one region of {self.INIT_TEXT}, as Core lists them')
         self.fields['Regions'].setText(off or ', '.join(
             f"{r['keyword']} ({len(r['values'])} value{'' if len(r['values']) == 1 else 's'})"
             for r in data['regions']))
@@ -422,7 +442,7 @@ class NativeSimStateView(QWidget):
         self.fields['Geo model'].setToolTip(f"QC summary: {qc['file']['path']}" if qc.get('file') else '')
         steps = [s for s in data['steps'] if s['keywords']]
         f = self.fields
-        f['Run'].setText(f"#{data['run']['id']}" + (f" · {data['run']['status']}" if data['run'].get('status') else ''))
+        self._set_owner(data)
         f['Grid'].setText(f"{' x '.join(map(str, data['grid']['dims']))} · {data['grid']['active_cells']} active cells")
         f['Geo model'].setText(ssd.geo_text(data))
         self._files(data)
@@ -441,6 +461,10 @@ class NativeSimStateView(QWidget):
         self.status_label.setText(f"{len(data['steps'])} report steps · unit system "
                                   f"{data['unit_system'] or 'not named by the restart file'}")
         self._step_changed()
+
+    def _set_owner(self, data: dict) -> None:
+        run = data['run']
+        self.fields['Run'].setText(f"#{run['id']}" + (f" · {run['status']}" if run.get('status') else ''))
 
     def _files(self, data: dict) -> None:
         for name in ('UNRST', 'EGRID', 'INIT'):

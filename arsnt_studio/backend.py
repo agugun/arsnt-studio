@@ -964,36 +964,52 @@ class StudyReader:
         row or column, that slice, within one region (keyword, value) if given (#228, agugun/arsnt#573). Run on a
         worker with its own StudyReader. With `cancel` (#252 D1), another thread can stop Core's process: the read
         then raises CoreCancelled."""
-        from .sim_state_data import AXES, check_state_declaration, parse_listing, parse_slice
-
         if type(run_id) is not int or run_id <= 0:
             raise ValueError('Simulation run ID must be a positive integer.')
-        args = ['--config', str(self.connection.config), 'results', 'state', str(run_id), '--json']
+        return self._read_state('run', run_id, step, keyword, axis, index, region, cancel)
+
+    def read_init_state(self, deck_id: int, step: int | None = None, keyword: str | None = None,
+                        axis: str | None = None, index: int | None = None, region: tuple | None = None,
+                        cancel: 'CoreCancel | None' = None) -> dict:
+        """A deck's initial state from Core (#298, agugun/arsnt#747), as read_sim_state gives a run's. Core gives
+        report step 0 only, so the step is checked and not sent."""
+        if type(deck_id) is not int or deck_id <= 0:
+            raise ValueError('Deck ID must be a positive integer.')
+        if step not in (None, 0):
+            raise ValueError('The initial state is report step 0.')
+        return self._read_state('deck', deck_id, step, keyword, axis, index, region, cancel)
+
+    def _read_state(self, owner: str, ident: int, step, keyword, axis, index, region, cancel) -> dict:
+        from .sim_state_data import AXES, STATE_NAMES, check_state_declaration, parse_listing, parse_slice
+
+        what = STATE_NAMES[owner]
+        command = ['results', 'state'] if owner == 'run' else ['deck', 'init-state']
+        args = ['--config', str(self.connection.config), *command, str(ident), '--json']
         if step is not None:
             if type(step) is not int or not isinstance(keyword, str) or axis not in AXES or type(index) is not int:
-                raise ValueError('A restart state slice needs a step, a keyword and a layer, row or column.')
-            args += ['--step', str(step), '--kw', keyword, f'--{axis}', str(index)]
+                raise ValueError(f'A {what} slice needs a step, a keyword and a layer, row or column.')
+            args += [*(['--step', str(step)] if owner == 'run' else []), '--kw', keyword, f'--{axis}', str(index)]
             if region is not None:
                 if not (isinstance(region, tuple) and len(region) == 2 and isinstance(region[0], str)
                         and type(region[1]) is int):
                     raise ValueError('A region is a keyword and an integer value.')
                 args += ['--region', f'{region[0]}={region[1]}']
         executable = self._verified_cli()
-        check_state_declaration(self.contract)
+        check_state_declaration(self.contract, owner)
         if Connection.load(self.connection.config) != self.connection:
             raise ValueError('Workspace storage paths changed. Reopen the configuration.')
         try:
             result = run_core([executable, *args], cancel, cwd=self.connection.working_dir, timeout=60)
         except subprocess.TimeoutExpired as exc:
-            raise ValueError('The restart state read timed out. Refresh to retry.') from exc
+            raise ValueError(f'The {what} read timed out. Refresh to retry.') from exc
         except (OSError, UnicodeError) as exc:
-            raise ValueError('Unable to read the restart state from ARSNT Core.') from exc
+            raise ValueError(f'Unable to read the {what} from ARSNT Core.') from exc
         if Connection.load(self.connection.config) != self.connection:
             raise ValueError('Workspace storage paths changed during the read. Reopen the configuration.')
         if step is None:
-            return parse_listing(result.stdout, result.returncode, run_id, result.stderr)
-        return parse_slice(result.stdout, result.returncode, run_id, step, keyword, axis, index, result.stderr,
-                           region=region)
+            return parse_listing(result.stdout, result.returncode, ident, result.stderr, owner=owner)
+        return parse_slice(result.stdout, result.returncode, ident, step, keyword, axis, index, result.stderr,
+                           region=region, owner=owner)
 
     def read_init_qc_data(self, deck_id: int) -> dict:
         """Read one declared initialization & FIP QA/QC dataset. Run on a worker with its own StudyReader."""

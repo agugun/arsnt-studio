@@ -1058,8 +1058,9 @@ class NativeQCWorkbench(QWidget):
         if not self._active:
             return
         if not self.select_model_version('geo', version_id):
-            self.sim_state.show_link_notice(f"Geo version #{version_id} is not in Studio's model list; refresh the "
-                                            'study first.')
+            for view in (self.sim_state, self.stored_init.initial_state):
+                view.show_link_notice(f"Geo version #{version_id} is not in Studio's model list; refresh the study "
+                                      'first.')
             return
         self._pending_comment = None
         self._pending_cell = ('geo', int(version_id), [int(n) for n in ijk], source)
@@ -1074,11 +1075,12 @@ class NativeQCWorkbench(QWidget):
                          f"({' x '.join(map(str, grid[:3]))}); not pinned.")
             return
         anchor, label = {'cell': [i, j, k]}, f'cell {i},{j},{k} {source}'
+        kind = 'simulation run restart state' if source.startswith('from run') else 'initialization'
 
         def pin():
             self._set_anchor(anchor, label)
             self._pinned = {'label': label, 'anchor': anchor, 'figure': self.view_combo.currentText(),
-                            'source': f'ARSNT simulation run restart state, {source} (Core)'}
+                            'source': f'ARSNT {kind}, {source} (Core)'}
             self._show_cell_actions(anchor)                 # IJK only: the run's values are not the geo model's
         if 'layer_map' not in ((self._meta or {}).get('views') or []):
             pin()
@@ -1110,6 +1112,7 @@ class NativeQCWorkbench(QWidget):
 
     def stop_workbench(self):
         self.sim_state.stop_reads()                         # #252 D1: no Core read outlives the window
+        self.stored_init.initial_state.stop_reads()
         self._leave_stored_view()
         self.server.stop()
         self._reset_session_view()
