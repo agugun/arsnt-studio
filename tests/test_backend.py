@@ -45,7 +45,7 @@ def test_study_missing(workspace):
     with pytest.raises(ValueError): StudyReader(workspace).snapshot(100)
 
 
-@pytest.mark.parametrize('version', [0, 24, 28])
+@pytest.mark.parametrize('version', [0, 24, 30])
 def test_unsupported_schema_is_unchanged(workspace, version):
     with sqlite3.connect(workspace.database) as con:
         con.execute(f'PRAGMA user_version = {version}')
@@ -130,7 +130,7 @@ def test_core_without_contract_command(workspace, monkeypatch):
 @pytest.mark.parametrize('changes, message', [
     ({'contract': 2}, 'has contract 2; this Studio supports contract 1'),
     ({'contract': '1'}, 'has contract 1; this Studio supports'),
-    ({'schema': 28}, 'uses database schema 28; this Studio reads schemas 25, 26 and 27'),
+    ({'schema': 30}, 'uses database schema 30; this Studio reads schemas 25, 26, 27, 28 and 29'),
     ({'no_workspace': True}, 'did not report this workspace'),
     ({'ws_database': '/elsewhere/opm.db'}, 'read a different database'),
 ])
@@ -149,6 +149,20 @@ def test_schema_27_real_recording_matches_database(workspace, monkeypatch):
         con.execute('PRAGMA user_version = 27')
     before = workspace.database.read_bytes()
     payload = core_contract(workspace, 'contract-1-schema-27.json')
+    calls = fake_core(monkeypatch, payload)
+    reader = StudyReader(workspace)
+    assert reader.inventory_command('SPE1')[0] == '/test/arsnt'
+    assert reader.contract == payload
+    assert len(calls) == 1 and calls[0][-2:] == ['contract', '--json']
+    assert reader.snapshot(1)['study']['name'] == 'SPE1'
+    assert workspace.database.read_bytes() == before
+
+
+def test_schema_29_real_recording_matches_database(workspace, monkeypatch):
+    with sqlite3.connect(workspace.database) as con:
+        con.execute('PRAGMA user_version = 29')
+    before = workspace.database.read_bytes()
+    payload = core_contract(workspace, 'contract-1-schema-29.json')
     calls = fake_core(monkeypatch, payload)
     reader = StudyReader(workspace)
     assert reader.inventory_command('SPE1')[0] == '/test/arsnt'

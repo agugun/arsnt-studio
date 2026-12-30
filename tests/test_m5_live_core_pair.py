@@ -195,7 +195,7 @@ def test_m5_live_core_pair_contract_views_and_readonly_db(qtbot, tmp_path):
     c_proc = _run_core_cli(conn.config, 'contract', '--json')
     contract = parse_contract(c_proc.stdout, c_proc.returncode, conn, stderr=c_proc.stderr)
     assert contract['contract'] == 1
-    assert contract['schema'] == 27
+    assert contract['schema'] == db.schema_version()
     well_data.check_declaration(contract)
     sim_data.check_declaration(contract)
     init_data.check_declaration(contract)
@@ -260,7 +260,8 @@ def test_m5_live_schema_26_upgrade_gate_and_readonly_acceptance(tmp_path):
     con = db.connect(db_path, upgrade=False, create=True)
     try:
         con.executescript(db.schema_sql())
-        for name, sql in db.MIGRATIONS[:-1]:
+        # Apply migrations up through schema 26 (before res_lab_scal / fluid_generation_*)
+        for name, sql in db.MIGRATIONS[:26]:
             if not con.execute('SELECT 1 FROM sqlite_master WHERE name = ?', (name,)).fetchone():
                 for stmt in db._statements(sql):
                     con.execute(stmt)
@@ -280,10 +281,11 @@ def test_m5_live_schema_26_upgrade_gate_and_readonly_acceptance(tmp_path):
         parse_contract(pre_proc.stdout, pre_proc.returncode, conn, stderr=pre_proc.stderr)
     assert hashlib.sha256(db_path.read_bytes()).hexdigest() == pre_sha
 
-    # Explicit Core upgrade to schema 27
+    # Explicit Core upgrade to current schema (29)
+    expected_schema = db.schema_version()
     upgraded = db.connect(db_path, upgrade=True)
     try:
-        assert upgraded.execute('PRAGMA user_version').fetchone()[0] == 27
+        assert upgraded.execute('PRAGMA user_version').fetchone()[0] == expected_schema
     finally:
         upgraded.close()
 
@@ -291,7 +293,7 @@ def test_m5_live_schema_26_upgrade_gate_and_readonly_acceptance(tmp_path):
     post_proc = _run_core_cli(conn.config, 'contract', '--json')
     contract = parse_contract(post_proc.stdout, post_proc.returncode, conn, stderr=post_proc.stderr)
     assert contract['contract'] == 1
-    assert contract['schema'] == 27
+    assert contract['schema'] == expected_schema
     assert contract['workspace']['state'] == 'current'
     assert hashlib.sha256(db_path.read_bytes()).hexdigest() == post_sha
 

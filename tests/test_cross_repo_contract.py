@@ -21,8 +21,8 @@ from arsnt_studio.backend import Connection, StudyReader
 
 
 def _canonical_core_v1_contract() -> dict:
-    """Exact CLI recording from Core #525, including actual schema 27."""
-    return json.loads((Path(__file__).parent / 'fixtures' / 'contract-1-schema-27.json').read_text())
+    """Exact CLI recording from Core main (schema 29, 46 declared commands)."""
+    return json.loads((Path(__file__).parent / 'fixtures' / 'contract-1-schema-29.json').read_text())
 
 
 READER_MATRIX = [
@@ -314,5 +314,31 @@ def test_post_m4_results_qc_data_keys_and_fluid_auto_review_declared():
     sim_json = set(cmds['results qc-data']['json'])
     assert {'material_balance', 'operational_controls', 'history_alignment'} <= sim_json
     assert 'fluid auto-review' in cmds
-    assert {'independent_fip', 'depth_profiles', 'region_references'} <= set(cmds['deck qc-data']['json'])
+    assert {
+        'independent_fip',
+        'depth_profiles',
+        'saturation_distributions',
+        'region_references',
+        'table_coverage',
+        'completions',
+    } <= set(cmds['deck qc-data']['json'])
 
+
+# --- M5.21: Schema 29 Core contract sync (Core #624/#638/#642/#660/#669/#680/#695/#701/#743/#747; Studio #302) ---
+
+def test_schema_29_study_auto_qc_and_init_state_commands_declared():
+    contract = _canonical_core_v1_contract()
+    assert contract['schema'] == 29
+    cmds = contract['commands']
+
+    assert {'schema', 'study', 'statuses', 'components', 'reservoir', 'engineering_acceptance'} <= set(
+        cmds['study readiness']['json']
+    )
+    assert cmds['study adopt']['dataset_schema'] == {'name': 'arsnt.study_adoption', 'version': 1}
+    assert {'deck', 'view_sha256', 'files', 'grid', 'unit_system'} <= set(cmds['deck init-state']['json'])
+
+    assert cmds['fluid auto-qc-status']['dataset_schema'] == {'name': 'arsnt.fluid_auto_qc_status', 'version': 1}
+    assert cmds['fluid retry-auto-qc']['dataset_schema'] == {'name': 'arsnt.fluid_auto_qc_retry', 'version': 1}
+    for kind in ('geo', 'res', 'well'):
+        assert cmds[f'{kind} auto-qc-status']['dataset_schema'] == {'name': 'arsnt.model_auto_qc_status', 'version': 1}
+        assert cmds[f'{kind} retry-auto-qc']['dataset_schema'] == {'name': 'arsnt.model_auto_qc_retry', 'version': 1}

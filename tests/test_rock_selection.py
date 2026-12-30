@@ -110,7 +110,7 @@ def test_native_navigation_and_invalidation(qtbot):
     assert not s.details.toPlainText()
 
 
-@pytest.mark.parametrize('schema', [25, 26, 27])
+@pytest.mark.parametrize('schema', [25, 26, 27, 28, 29])
 def test_database_supported_and_contract_matches(workspace, monkeypatch, schema):
     with sqlite3.connect(workspace.database) as con:
         if schema >= 26:
