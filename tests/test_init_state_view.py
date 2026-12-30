@@ -245,3 +245,27 @@ def test_the_cell_goes_on_through_the_page(qtbot, page, core):
     with qtbot.waitSignal(page.open_geo_cell) as got:
         page.initial_state.open_geo_btn.click()
     assert got.args[2] == "from deck #1's initial state"
+
+
+def test_an_array_core_adds_is_listed_and_drawn_with_its_unit(qtbot, core, monkeypatch):
+    """#300: a remade view also has densities and the bubble point; the tab needs no change for them."""
+    real = _payload
+
+    def with_density(ask, sha=SHA, **listing):
+        if not ask:
+            answer = real(ask, sha, **listing)
+            d = json.loads(answer.stdout)
+            d['steps'][0]['keywords'] = ['OIL_DEN', *d['steps'][0]['keywords']]
+        else:
+            answer = real(['--kw', 'PRESSURE', *ask[2:]], sha)
+            d = json.loads(answer.stdout)
+            d.update(keyword=ask[1], unit='kg/m3')
+        return SimpleNamespace(returncode=0, stdout=json.dumps(d), stderr='')
+    monkeypatch.setitem(globals(), '_payload', with_density)
+    v = NativeInitStateView()
+    qtbot.addWidget(v)
+    v.load(core.conn, DECK, view_sha256=SHA)
+    _idle(qtbot, v)
+    v.kw_combo.setCurrentIndex(v.kw_combo.findText('OIL_DEN'))
+    _idle(qtbot, v)
+    assert v.slice['keyword'] == 'OIL_DEN' and 'kg/m3' in v.status_label.text()
