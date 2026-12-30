@@ -118,7 +118,7 @@ class NativeInitQCView(QWidget):
             'Export Cells vs Flow CSV…', 'Export Core\'s fluid in place from the cells beside Flow\'s as CSV',
             self._export_independent_fip_dialog, ctrl)
         self.export_depth_profiles_btn = self._export_button(
-            'Export Depth Bins CSV…', 'Export Core\'s pressure and saturation depth bins as CSV',
+            'Export Depth Bins CSV…', 'Export Core\'s pressure, saturation, Rs and Rv depth bins as CSV',
             self._export_depth_profiles_dialog, ctrl)
         self.export_region_references_btn = self._export_button(
             'Export Region References CSV…', 'Export Core\'s region number and table references as CSV',
@@ -142,9 +142,12 @@ class NativeInitQCView(QWidget):
         self.independent_fip_canvas = NativePlotCanvas()
         self.depth_canvas = NativePlotCanvas()
         self.pv_depth_canvas = NativePlotCanvas()
+        self.ratio_canvas = NativePlotCanvas()
+        self.saturation_canvas = NativePlotCanvas()
         self.coverage_canvas = NativePlotCanvas()
         self._all_canvases = (self.fip_canvas, self.region_canvas, self.independent_fip_canvas, self.depth_canvas,
-                              self.pv_depth_canvas, self.coverage_canvas)
+                              self.pv_depth_canvas, self.ratio_canvas, self.saturation_canvas,
+                              self.coverage_canvas)
         self.plot_tabs.addTab(self.fip_canvas, 'Field Fluids-in-Place')
         self.plot_tabs.addTab(self.region_canvas, 'Regional Fluids-in-Place')
 
@@ -186,6 +189,51 @@ class NativeInitQCView(QWidget):
         pv_box.addLayout(pv_pick)
         pv_box.addWidget(self.pv_depth_canvas, 1)
         self.plot_tabs.addTab(pv_page, 'Pore Volume by Depth')
+
+        ratio_page = QWidget()                          # #296: Rs and Rv by depth
+        ratio_box = QVBoxLayout(ratio_page)
+        ratio_box.setContentsMargins(0, 0, 0, 0)
+        ratio_pick = QHBoxLayout()
+        ratio_pick.addWidget(QLabel('Equilibration region (EQLNUM):'))
+        self.ratio_region_combo = QComboBox()
+        self.ratio_region_combo.currentIndexChanged.connect(self._draw_ratios)
+        ratio_pick.addWidget(self.ratio_region_combo)
+        self.ratio_note = QLabel('')
+        self.ratio_note.setWordWrap(True)
+        ratio_pick.addWidget(self.ratio_note, 1)
+        ratio_box.addLayout(ratio_pick)
+        ratio_box.addWidget(self.ratio_canvas, 1)
+        self.plot_tabs.addTab(ratio_page, 'Rs and Rv by Depth')
+
+        sat_page = QWidget()                            # #296: Core's saturation histograms
+        sat_box = QVBoxLayout(sat_page)
+        sat_box.setContentsMargins(0, 0, 0, 0)
+        sat_pick = QHBoxLayout()
+        sat_pick.addWidget(QLabel('Equilibration region (EQLNUM):'))
+        self.saturation_region_combo = QComboBox()
+        self.saturation_region_combo.currentIndexChanged.connect(self._draw_saturations)
+        sat_pick.addWidget(self.saturation_region_combo)
+        sat_pick.addWidget(QLabel('By:'))
+        self.saturation_weight_combo = QComboBox()
+        self.saturation_weight_combo.addItem('Cell count', 'cells')
+        self.saturation_weight_combo.addItem('Pore volume', 'pore_volume')
+        self.saturation_weight_combo.currentIndexChanged.connect(self._draw_saturations)
+        sat_pick.addWidget(self.saturation_weight_combo)
+        self.saturation_note = QLabel('')
+        self.saturation_note.setWordWrap(True)
+        sat_pick.addWidget(self.saturation_note, 1)
+        self.export_saturations_btn = self._export_button(
+            'Export Histograms CSV…', 'Export Core\'s initial saturation histograms as CSV',
+            self._export_saturations_dialog, sat_pick)
+        sat_box.addLayout(sat_pick)
+        sat_box.addWidget(self.saturation_canvas, 1)
+        self.plot_tabs.addTab(sat_page, 'Saturation Histograms')
+
+        # one EQLNUM selection for every tab that has one (#296)
+        self._region_combos = (self.depth_region_combo, self.pv_region_combo, self.ratio_region_combo,
+                               self.saturation_region_combo)
+        for combo in self._region_combos:
+            combo.currentIndexChanged.connect(lambda _i, c=combo: self._share_region(c))
 
         cov_page = QWidget()                            # #281 D2: the range chart, one table and column at a time
         cov_box = QVBoxLayout(cov_page)
@@ -371,6 +419,7 @@ class NativeInitQCView(QWidget):
         self.export_deck_checks_btn.setEnabled(bool(has_deck_checks))
         self.export_independent_fip_btn.setEnabled(has_ds and bool(idata.independent_fip_rows(self._dataset)))
         self.export_depth_profiles_btn.setEnabled(has_ds and bool(idata.depth_profile_rows(self._dataset)))
+        self.export_saturations_btn.setEnabled(has_ds and bool(idata.saturation_regions(self._dataset)))
         self.export_region_references_btn.setEnabled(
             has_ds and bool(idata.region_reference_rows(self._dataset) or idata.unused_tables(self._dataset)))
         self.export_coverage_btn.setEnabled(has_ds and bool(idata.coverage_rows(self._dataset)))
@@ -423,6 +472,10 @@ class NativeInitQCView(QWidget):
         """Write Core's depth profile bins, every region, to CSV at ``path`` (#277)."""
         return self._export_csv(path, idata.export_depth_profiles_csv, 'depth profile')
 
+    def export_saturation_distributions_csv(self, path: str | Path) -> Path:
+        """Write Core's saturation histograms, every region, to CSV at ``path`` (#296)."""
+        return self._export_csv(path, idata.export_saturation_distributions_csv, 'saturation histogram')
+
     def export_region_references_csv(self, path: str | Path) -> Path:
         """Write Core's region references and unused tables to CSV at ``path`` (#277)."""
         return self._export_csv(path, idata.export_region_references_csv, 'region references')
@@ -459,6 +512,10 @@ class NativeInitQCView(QWidget):
 
     def _export_depth_profiles_dialog(self) -> None:
         self._save_dialog('Export depth profile bins as CSV', 'depth_bins', self.export_depth_profiles_csv)
+
+    def _export_saturations_dialog(self) -> None:
+        self._save_dialog('Export saturation histograms as CSV', 'saturation_histograms',
+                          self.export_saturation_distributions_csv)
 
     def _export_region_references_dialog(self) -> None:
         self._save_dialog('Export region references as CSV', 'region_references', self.export_region_references_csv)
@@ -528,9 +585,10 @@ class NativeInitQCView(QWidget):
         self.currency_label.setVisible(False)
         self.independent_fip_basis.setText('')
         self.depth_note.setText('')
-        self.depth_region_combo.blockSignals(True)
-        self.depth_region_combo.clear()
-        self.depth_region_combo.blockSignals(False)
+        for combo in self._region_combos:
+            combo.blockSignals(True)
+            combo.clear()
+            combo.blockSignals(False)
         self.coverage_combo.blockSignals(True)
         self.coverage_combo.clear()
         self.coverage_combo.blockSignals(False)
@@ -656,6 +714,16 @@ class NativeInitQCView(QWidget):
         self.pv_region_combo.blockSignals(False)
         self._draw_pv_depth_profile()
 
+        for combo, regions in ((self.ratio_region_combo, idata.depth_profile_regions(dataset)),
+                               (self.saturation_region_combo, idata.saturation_regions(dataset))):
+            combo.blockSignals(True)
+            combo.clear()
+            for eqlnum in regions:
+                combo.addItem(str(eqlnum), eqlnum)
+            combo.blockSignals(False)
+        self._draw_ratios()
+        self._draw_saturations()
+
         self.coverage_combo.blockSignals(True)
         self.coverage_combo.clear()
         for choice in idata.coverage_choices(dataset):
@@ -714,6 +782,39 @@ class NativeInitQCView(QWidget):
             self.pv_depth_canvas.set_figure(fig)
         else:
             self.pv_depth_canvas.clear(f'EQLNUM {eqlnum}: no pore volume bins.')
+
+    def _share_region(self, source: QComboBox) -> None:
+        """The region chosen on one tab is the region of the others that have it."""
+        eqlnum = source.currentData()
+        for combo in self._region_combos:
+            i = combo.findData(eqlnum) if eqlnum is not None else -1
+            if combo is not source and i >= 0:
+                combo.setCurrentIndex(i)
+
+    def _draw_ratios(self, *_args) -> None:
+        if self._dataset is None:
+            return
+        eqlnum = self.ratio_region_combo.currentData()
+        note = idata.ratio_note(self._dataset, eqlnum)
+        self.ratio_note.setText(note)
+        fig = idata.ratio_depth_figure(self._dataset, eqlnum) if eqlnum is not None else None
+        if fig is not None:
+            self.ratio_canvas.set_figure(fig)
+        else:
+            self.ratio_canvas.clear(note or f'EQLNUM {eqlnum}: no Rs or Rv to draw.')
+
+    def _draw_saturations(self, *_args) -> None:
+        if self._dataset is None:
+            return
+        eqlnum = self.saturation_region_combo.currentData()
+        note = idata.saturation_note(self._dataset, eqlnum)
+        self.saturation_note.setText(note)
+        fig = (idata.saturation_figure(self._dataset, eqlnum, self.saturation_weight_combo.currentData())
+               if eqlnum is not None else None)
+        if fig is not None:
+            self.saturation_canvas.set_figure(fig)
+        else:
+            self.saturation_canvas.clear(note or 'No saturation histogram to draw.')
 
     def _populate_tables(self, dataset: dict) -> None:
         self.components_table.clear()
@@ -866,9 +967,8 @@ class NativeInitQCView(QWidget):
 
         t = self.depth_bins_table
         t.clear()
-        quantities = (dataset.get('depth_profiles') or {}).get('quantities') or []
         headers = ['EQLNUM', 'Top', 'Bottom', 'Cells', 'Pore Volume'] + [
-            f'{q} {stat}' for q in quantities for stat in ('min', 'max', 'pv_mean', 'non_finite')]
+            f'{q} {stat}' for q, stat in idata.depth_profile_stats(dataset)]
         t.setColumnCount(len(headers))
         t.setHeaderLabels(headers)
         if self._status_row(t, 'depth_profiles', 'Depth profiles', 1):
