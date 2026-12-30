@@ -119,7 +119,7 @@ class NativeInitQCView(QWidget):
             'Export Cells vs Flow CSV…', 'Export Core\'s fluid in place from the cells beside Flow\'s as CSV',
             self._export_independent_fip_dialog, ctrl)
         self.export_depth_profiles_btn = self._export_button(
-            'Export Depth Bins CSV…', 'Export Core\'s pressure, saturation, Rs and Rv depth bins as CSV',
+            'Export Depth Bins CSV…', 'Export Core\'s depth bins as CSV: pressures, saturations, Rs, Rv, densities',
             self._export_depth_profiles_dialog, ctrl)
         self.export_region_references_btn = self._export_button(
             'Export Region References CSV…', 'Export Core\'s region number and table references as CSV',
@@ -145,9 +145,12 @@ class NativeInitQCView(QWidget):
         self.pv_depth_canvas = NativePlotCanvas()
         self.ratio_canvas = NativePlotCanvas()
         self.saturation_canvas = NativePlotCanvas()
+        self.density_canvas = NativePlotCanvas()
+        self.difference_canvas = NativePlotCanvas()
         self.coverage_canvas = NativePlotCanvas()
         self._all_canvases = (self.fip_canvas, self.region_canvas, self.independent_fip_canvas, self.depth_canvas,
                               self.pv_depth_canvas, self.ratio_canvas, self.saturation_canvas,
+                              self.density_canvas, self.difference_canvas,
                               self.coverage_canvas)
         self.plot_tabs.addTab(self.fip_canvas, 'Field Fluids-in-Place')
         self.plot_tabs.addTab(self.region_canvas, 'Regional Fluids-in-Place')
@@ -206,6 +209,11 @@ class NativeInitQCView(QWidget):
         ratio_box.addWidget(self.ratio_canvas, 1)
         self.plot_tabs.addTab(ratio_page, 'Rs and Rv by Depth')
 
+        self.density_region_combo, self.density_note = self._depth_tab(        # #300
+            'Densities', self.density_canvas, self._draw_densities)
+        self.difference_region_combo, self.difference_note = self._depth_tab(
+            'Hydrostatic Difference', self.difference_canvas, self._draw_difference)
+
         sat_page = QWidget()                            # #296: Core's saturation histograms
         sat_box = QVBoxLayout(sat_page)
         sat_box.setContentsMargins(0, 0, 0, 0)
@@ -232,7 +240,8 @@ class NativeInitQCView(QWidget):
 
         # one EQLNUM selection for every tab that has one (#296)
         self._region_combos = (self.depth_region_combo, self.pv_region_combo, self.ratio_region_combo,
-                               self.saturation_region_combo)
+                               self.saturation_region_combo, self.density_region_combo,
+                               self.difference_region_combo)
         for combo in self._region_combos:
             combo.currentIndexChanged.connect(lambda _i, c=combo: self._share_region(c))
 
@@ -340,6 +349,24 @@ class NativeInitQCView(QWidget):
         self.table_tabs.addTab(conn_page, 'Well Connections')
         self.table_tabs.addTab(self.gate_table, 'Acceptance Gate')
         splitter.addWidget(self.table_tabs)
+
+    def _depth_tab(self, title: str, canvas: NativePlotCanvas, draw) -> tuple[QComboBox, QLabel]:
+        """A tab of one plot by depth: the region to show, a note, and the plot."""
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(0, 0, 0, 0)
+        pick = QHBoxLayout()
+        pick.addWidget(QLabel('Equilibration region (EQLNUM):'))
+        combo = QComboBox()
+        combo.currentIndexChanged.connect(draw)
+        pick.addWidget(combo)
+        note = QLabel('')
+        note.setWordWrap(True)
+        pick.addWidget(note, 1)
+        box.addLayout(pick)
+        box.addWidget(canvas, 1)
+        self.plot_tabs.addTab(page, title)
+        return combo, note
 
     @staticmethod
     def _export_button(text: str, tip: str, slot, layout: QHBoxLayout) -> QPushButton:
@@ -724,6 +751,8 @@ class NativeInitQCView(QWidget):
         self._draw_pv_depth_profile()
 
         for combo, regions in ((self.ratio_region_combo, idata.depth_profile_regions(dataset)),
+                               (self.density_region_combo, idata.depth_profile_regions(dataset)),
+                               (self.difference_region_combo, idata.depth_profile_regions(dataset)),
                                (self.saturation_region_combo, idata.saturation_regions(dataset))):
             combo.blockSignals(True)
             combo.clear()
@@ -731,6 +760,8 @@ class NativeInitQCView(QWidget):
                 combo.addItem(str(eqlnum), eqlnum)
             combo.blockSignals(False)
         self._draw_ratios()
+        self._draw_densities()
+        self._draw_difference()
         self._draw_saturations()
 
         self.coverage_combo.blockSignals(True)
@@ -769,7 +800,7 @@ class NativeInitQCView(QWidget):
             self.depth_note.setText(msg)
             self.depth_canvas.clear(msg)
             return
-        self.depth_note.setText(idata.depth_profile_note(self._dataset, eqlnum))
+        self.depth_note.setText(idata.pressure_profile_note(self._dataset, eqlnum))
         fig = idata.depth_profile_figure(self._dataset, eqlnum)
         if fig is not None:
             self.depth_canvas.set_figure(fig)
@@ -822,6 +853,26 @@ class NativeInitQCView(QWidget):
             self.ratio_canvas.set_figure(fig)
         else:
             self.ratio_canvas.clear(note or f'EQLNUM {eqlnum}: no Rs or Rv to draw.')
+
+    def _draw_densities(self, *_args) -> None:
+        self._draw_by_depth(self.density_region_combo, self.density_note, self.density_canvas, idata.density_note,
+                            idata.density_depth_figure, 'no density to draw')
+
+    def _draw_difference(self, *_args) -> None:
+        self._draw_by_depth(self.difference_region_combo, self.difference_note, self.difference_canvas,
+                            idata.hydrostatic_note, idata.pressure_difference_figure, 'no difference to draw')
+
+    def _draw_by_depth(self, combo: QComboBox, label: QLabel, canvas: NativePlotCanvas, note_of, figure_of,
+                       nothing: str) -> None:
+        if self._dataset is None:
+            return
+        eqlnum = combo.currentData()
+        note, fig = note_of(self._dataset, eqlnum), figure_of(self._dataset, eqlnum)
+        label.setText(note)
+        if fig is not None:
+            canvas.set_figure(fig)
+        else:
+            canvas.clear(note or f'EQLNUM {eqlnum}: {nothing}.')
 
     def _draw_saturations(self, *_args) -> None:
         if self._dataset is None:

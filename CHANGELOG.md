@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Init QC: phase densities by depth, the hydrostatic profile and bubble and dew point beside Flow's pressure, and a plot of Flow's pressure minus the profile, all as Core gives them (agugun/arsnt#751); a missing one shows Core's reason, and the depth bins CSV has the new values (#300)
+
 - Init QC: add an **Initial State** tab with maps and cross-sections of the initial state from Core's `arsnt deck init-state` (agugun/arsnt#747): the restart state view's keyword, layer, row or column, region, pinned cell, *Open in geo model* and geo QC marks, read when the tab is opened; it says when the view no longer describes the deck, and asks for a refresh when it was made again (#298)
 
 - Init QC: add **Rs and Rv by Depth** and **Saturation Histograms** plot tabs, drawn from Core's `depth_profiles` ratios and `saturation_distributions` (agugun/arsnt#743), with the Rs and Rv columns in the depth bins table and CSV and a histogram CSV export; the EQLNUM region chosen on one tab is now the region of all of them (#296)
