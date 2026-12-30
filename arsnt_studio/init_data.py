@@ -150,6 +150,9 @@ def _check_independent_fip(block: dict) -> None:
             _require(row.get(key) is None or _is_number(row[key]), f'independent_fip {key} must be a number or null')
 
 
+HYDROSTATIC = ('HYDROSTATIC', 'PRESSURE_DIFFERENCE')    # the profile, and Flow's pressure minus it (#300)
+
+
 def _check_depth_profiles(block: dict) -> None:
     regions = block.get('regions')
     _require(_list_of_dicts(regions) and all(_list_of_dicts(r.get('bins')) for r in regions),
@@ -169,6 +172,21 @@ def _check_depth_profiles(block: dict) -> None:
              'depth_profiles.ratios_not_available must map names to reasons')
     _require(all(isinstance(b.get(q), dict) for r in regions for b in r['bins'] for q in ratios),
              'depth_profiles bins need each ratio quantity')
+    for names, reasons in (('density_quantities', 'densities_not_available'),      # agugun/arsnt#751; same
+                           ('saturation_pressures', 'saturation_pressures_not_available')):
+        given = block.get(names, [])
+        _require(isinstance(given, list) and all(isinstance(q, str) for q in given),
+                 f'depth_profiles.{names} must be a list of names')
+        _require(isinstance(block.get(reasons, {}), dict), f'depth_profiles.{reasons} must map names to reasons')
+        _require(all(isinstance(b.get(q), dict) for r in regions for b in r['bins'] for q in given),
+                 f'depth_profiles bins need each of {names}')
+    for r in regions:
+        h = r.get('hydrostatic', {})
+        _require(isinstance(h, dict) and _list_of_dicts(h.get('columns', [])),
+                 'depth_profiles hydrostatic must be an object with columns')
+        _require(h.get('status') != 'available'
+                 or all(isinstance(b.get(q), dict) for b in r['bins'] for q in HYDROSTATIC),
+                 'depth_profiles bins need HYDROSTATIC and PRESSURE_DIFFERENCE where a profile is available')
 
 
 def _check_saturation_distributions(block: dict) -> None:
@@ -600,10 +618,19 @@ def _depth_axis(region: dict, axes: tuple[str, ...]) -> tuple[list, list, dict]:
     return shapes, notes, {'title': {'text': 'Depth (cell centre)'}, 'range': [max(depths) + pad, min(depths) - pad]}
 
 
+SATURATION_PRESSURE_NAMES = {'PBUB': 'Bubble point', 'PDEW': 'Dew point'}
+SATURATION_PRESSURE_COLORS = {'PBUB': '#9467BD', 'PDEW': '#8C564B'}
+
+
+def _has_hydrostatic(region: dict | None) -> bool:
+    return ((region or {}).get('hydrostatic') or {}).get('status') == 'available'
+
+
 def depth_profile_figure(dataset: dict, eqlnum: int) -> dict | None:
     """One EQLNUM region (#277 D3): pressure beside SWAT, SGAS and SOIL against depth, depth down. Per bin, at its
     middle, Core's pore-volume-weighted mean (solid) and its min and max (dotted); the region's datum, OWC and GOC as
-    stored. None when the region has no bins."""
+    stored. Core's hydrostatic profile and bubble and dew point beside the pressure, where given (#300). None when the
+    region has no bins."""
     block = _available(dataset, 'depth_profiles')
     region = _depth_region(dataset, eqlnum)
     if block is None or region is None or region.get('status') != 'available' or not region.get('bins'):
@@ -629,10 +656,23 @@ def depth_profile_figure(dataset: dict, eqlnum: int) -> dict | None:
             })
     if not traces:
         return None
+    computed = _has_hydrostatic(region)                 # #300 D2: beside Flow's pressure, on its axis
+    for q, name, color, dash in ((('HYDROSTATIC', 'Hydrostatic', '#FF7F0E', 'dash'),) if computed else ()) + tuple(
+            (q, SATURATION_PRESSURE_NAMES.get(q, q), SATURATION_PRESSURE_COLORS.get(q, '#8C564B'), 'dashdot')
+            for q in block.get('saturation_pressures') or []):
+        pts = [(m, b[q]['pv_mean']) for m, b in zip(mids, bins) if _is_number(b[q].get('pv_mean'))]
+        if pts:
+            traces.append({
+                'type': 'scatter', 'mode': 'lines', 'x': [v for _, v in pts], 'y': [m for m, _ in pts],
+                'xaxis': 'x', 'yaxis': 'y', 'name': name, 'showlegend': True,
+                'line': {'color': color, 'dash': dash, 'width': 2},
+                'meta': {'role': 'depth_profile', 'quantity': q, 'stat': 'pv_mean', 'eqlnum': eqlnum},
+            })
     shapes, notes, depth_axis = _depth_axis(region, ('x', 'x2'))
     unit = ((block.get('units') or {}).get('pressure')) or 'unit not given'
     title = (f"EQLNUM {eqlnum} — bins {float(region.get('bin_thickness') or 0):.6g} thick, "
-             f"weighted by {block.get('pore_volume') or 'pore volume'}; hydrostatic profile not computed (Core)")
+             f"weighted by {block.get('pore_volume') or 'pore volume'}; hydrostatic profile "
+             f"{'from the stored datum' if computed else 'not computed'} (Core)")
     return {
         'data': traces,
         'layout': {
@@ -740,14 +780,122 @@ def ratio_note(dataset: dict, eqlnum: int | None) -> str:
         return f'Rs and Rv by depth: {NOT_PROVIDED}'
     parts = [f'{q} not available: {why}' for q, why in (block.get('ratios_not_available') or {}).items()]
     region = _depth_region(dataset, eqlnum) if eqlnum is not None else None
-    for q in block['ratio_quantities'] if region else []:
+    if region:
+        parts += [*_left_out(region, block['ratio_quantities']), depth_profile_note(dataset, eqlnum)]
+    return '; '.join(p for p in parts if p)
+
+
+DENSITY_NAMES = {'OIL_DEN': ('Oil', '#2CA02C'), 'GAS_DEN': ('Gas', '#D62728'), 'WAT_DEN': ('Water', '#1F77B4')}
+
+
+def _drawable_region(dataset: dict, eqlnum: int | None) -> dict | None:
+    region = _depth_region(dataset, eqlnum) if eqlnum is not None else None
+    return region if region and region.get('status') == 'available' and region.get('bins') else None
+
+
+def _stat_traces(region: dict, q: str, name: str, color: str, role: str) -> list[dict]:
+    """A quantity's mean (solid), min and max (dotted) at the middle of each bin that has them."""
+    traces = []
+    for stat, dash, width in (('pv_mean', 'solid', 2), ('min', 'dot', 1), ('max', 'dot', 1)):
+        pts = [((b['top'] + b['bottom']) / 2, b[q][stat]) for b in region['bins'] if _is_number(b[q].get(stat))]
+        if pts:
+            traces.append({
+                'type': 'scatter', 'mode': 'lines+markers' if stat == 'pv_mean' else 'lines',
+                'x': [v for _, v in pts], 'y': [m for m, _ in pts], 'xaxis': 'x', 'yaxis': 'y',
+                'name': name if stat == 'pv_mean' else f'{name} {stat}', 'showlegend': stat == 'pv_mean',
+                'line': {'color': color, 'dash': dash, 'width': width},
+                'meta': {'role': role, 'quantity': q, 'stat': stat, 'eqlnum': region['eqlnum']},
+            })
+    return traces
+
+
+def _one_axis_figure(region: dict, traces: list, title: str, x_title: str) -> dict:
+    shapes, notes, depth_axis = _depth_axis(region, ('x',))
+    return {'data': traces, 'layout': {
+        'title': {'text': title}, 'xaxis': {'title': {'text': x_title}}, 'yaxis': depth_axis, 'shapes': shapes,
+        'annotations': notes}}
+
+
+def density_depth_figure(dataset: dict, eqlnum: int | None) -> dict | None:
+    """One EQLNUM region (#300 D1): Flow's oil, gas and water density against depth, each over the cells that have the
+    phase. None when there is no value to draw."""
+    block, region = _available(dataset, 'depth_profiles'), _drawable_region(dataset, eqlnum)
+    traces = [t for q in (block or {}).get('density_quantities') or [] if region
+              for t in _stat_traces(region, q, *DENSITY_NAMES.get(q, (q, '#9467BD')), 'density_depth')]
+    if not traces:
+        return None
+    unit = (block.get('units') or {}).get('density') or 'unit not given'
+    return _one_axis_figure(region, traces, f"EQLNUM {eqlnum} — phase densities by depth (Flow's), weighted by "
+                                            f"{block.get('pore_volume') or 'pore volume'}", f'Density ({unit})')
+
+
+def pressure_difference_figure(dataset: dict, eqlnum: int | None) -> dict | None:
+    """One EQLNUM region (#300 D3): Flow's pressure minus Core's hydrostatic profile against depth, not judged."""
+    block, region = _available(dataset, 'depth_profiles'), _drawable_region(dataset, eqlnum)
+    if block is None or region is None or not _has_hydrostatic(region):
+        return None
+    traces = _stat_traces(region, 'PRESSURE_DIFFERENCE', 'Flow minus hydrostatic', '#1F77B4', 'pressure_difference')
+    if not traces:
+        return None
+    for t in traces:
+        t['showlegend'] = False                         # one quantity, which the title names
+    unit = (block.get('units') or {}).get('pressure') or 'unit not given'
+    return _one_axis_figure(region, traces, f"EQLNUM {eqlnum} — Flow's pressure minus the hydrostatic profile, not "
+                                            'judged (Core)', f'Pressure difference ({unit})')
+
+
+def _left_out(region: dict, quantities: list) -> list[str]:
+    """The cells Core left out of a region's values, per quantity."""
+    parts = []
+    for q in quantities:
         for key, text in (('phase_absent', 'without the phase'), ('phase_unknown', 'with no finite saturation'),
                           ('non_finite', 'with no finite value')):
             n = sum(b[q].get(key) or 0 for b in region['bins'])
             if n:
                 parts.append(f'{q}: {n} cells {text} left out')
+    return parts
+
+
+def density_note(dataset: dict, eqlnum: int | None) -> str:
+    """Why a density isn't drawn, and the cells Core left out of the region's values."""
+    status, why = block_state(dataset, 'depth_profiles')
+    if status != 'available':
+        return f'Densities by depth: {status}' + (f' ({why})' if why else '')
+    block = dataset['depth_profiles']
+    if 'density_quantities' not in block:
+        return f'Densities by depth: {NOT_PROVIDED}'
+    parts = _reasons(block.get('densities_not_available') or {})
+    region = _depth_region(dataset, eqlnum) if eqlnum is not None else None
     if region:
-        parts.append(depth_profile_note(dataset, eqlnum))
+        parts += [*_left_out(region, block['density_quantities']), depth_profile_note(dataset, eqlnum)]
+    return '; '.join(p for p in parts if p)
+
+
+def _reasons(missing: dict) -> list[str]:
+    """Each reason once, with the names it is for."""
+    by_reason: dict[str, list[str]] = {}
+    for q, why in missing.items():
+        by_reason.setdefault(str(why), []).append(q)
+    return [f"{', '.join(names)} not available: {why}" for why, names in by_reason.items()]
+
+
+def hydrostatic_note(dataset: dict, eqlnum: int | None) -> str:
+    """Why the region has no hydrostatic profile, or where its density was extrapolated and what the difference has."""
+    status, why = block_state(dataset, 'depth_profiles')
+    if status != 'available':
+        return f'Hydrostatic profile: {status}' + (f' ({why})' if why else '')
+    region = _depth_region(dataset, eqlnum) if eqlnum is not None else None
+    if region is None:
+        return ''
+    if 'hydrostatic' not in region:
+        return f'Hydrostatic profile: {NOT_PROVIDED}'
+    h = region['hydrostatic']
+    if h.get('status') != 'available':
+        return f"Hydrostatic profile {h.get('status')}: {h.get('reason') or 'no reason given'}"
+    beyond = [str(c.get('phase')) for c in h.get('columns') or [] if c.get('extrapolated')]
+    parts = [f"density extrapolated beyond the cells with it in the column of: {', '.join(beyond)}"] if beyond else []
+    basis = dataset['depth_profiles'].get('hydrostatic_basis')
+    parts.append(str((basis if isinstance(basis, dict) else {}).get('difference') or ''))
     return '; '.join(p for p in parts if p)
 
 
@@ -836,12 +984,27 @@ def depth_profile_note(dataset: dict, eqlnum: int) -> str:
     return '; '.join(parts)
 
 
+def pressure_profile_note(dataset: dict, eqlnum: int) -> str:
+    """depth_profile_note, and why the hydrostatic line or a saturation pressure isn't there (#300 D4). An older Core
+    that gives neither says no more than it did."""
+    region, block = _depth_region(dataset, eqlnum), _available(dataset, 'depth_profiles') or {}
+    parts = [depth_profile_note(dataset, eqlnum)]
+    if region and 'hydrostatic' in region and not _has_hydrostatic(region):
+        parts.append(hydrostatic_note(dataset, eqlnum))
+    parts += _reasons(block.get('saturation_pressures_not_available') or {})
+    return '; '.join(p for p in parts if p)
+
+
 def depth_profile_stats(dataset: dict) -> list[tuple[str, str]]:
-    """Each quantity Core gives by depth with its statistics; Rs and Rv (#296) come last, with the cells left out."""
+    """Each quantity Core gives by depth with its statistics; those of one phase (Rs and Rv, #296; densities and
+    saturation pressures, #300) with the cells left out; last the hydrostatic profile and the difference."""
     block = _available(dataset, 'depth_profiles') or {}
     stats = ('min', 'max', 'pv_mean', 'non_finite')
     return ([(q, s) for q in block.get('quantities') or [] for s in stats]
-            + [(q, s) for q in block.get('ratio_quantities') or [] for s in (*stats, 'phase_absent', 'phase_unknown')])
+            + [(q, s) for names in ('ratio_quantities', 'density_quantities', 'saturation_pressures')
+               for q in block.get(names) or [] for s in (*stats, 'phase_absent', 'phase_unknown')]
+            + [(q, s) for q in HYDROSTATIC if any(_has_hydrostatic(r) for r in block.get('regions') or [])
+               for s in stats])
 
 
 def depth_profile_rows(dataset: dict) -> list[dict]:

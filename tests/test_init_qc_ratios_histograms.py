@@ -130,7 +130,7 @@ def test_the_view_draws_both_and_shares_the_region(view, tmp_path):
     assert len(view.ratio_canvas._subplots) == 2 and len(view.saturation_canvas._subplots) == 3
     assert all(view.saturation_canvas._bar_rects(t) for t in view.saturation_canvas._figure['data'])     # bars
     view.saturation_region_combo.setCurrentIndex(1)
-    assert [c.currentData() for c in view._region_combos] == [2, 2, 2, 2]
+    assert [c.currentData() for c in view._region_combos] == [2] * len(view._region_combos)
     assert view.depth_canvas._figure['data'][0]['meta']['eqlnum'] == 2
     view.depth_region_combo.setCurrentIndex(0)
     assert view.saturation_canvas._figure['data'][0]['meta']['eqlnum'] == 1
