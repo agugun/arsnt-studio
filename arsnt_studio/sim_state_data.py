@@ -29,6 +29,13 @@ AXIS_LABELS = {'layer': 'Layer K', 'row': 'Row J', 'column': 'Column I'}
 INACTIVE_GREY = '#A0A0A0'
 NOT_DECLARED = ('This Core does not declare restart state slices (arsnt results state). '
                 'Update Core to see them.')
+INIT_NOT_DECLARED = ('This Core does not give slices of a deck\'s initial state (arsnt deck init-state). '
+                     'Update Core to see it here.')
+INIT_ARGS = '<deck_id> --json [--kw NAME (--layer K | --row J | --column I) [--region NAME=N]]'
+STATE_NAMES = {'run': 'restart state', 'deck': 'initial state'}
+DECLARED = {'run': (COMMAND, ARGS, REQUIRED_FIELDS, NOT_DECLARED),      # and agugun/arsnt#747, a deck's initial state
+            'deck': ('deck init-state', INIT_ARGS,
+                     frozenset({'deck', 'view_sha256', 'files', 'grid', 'unit_system'}), INIT_NOT_DECLARED)}
 
 
 class NotDeclared(ValueError):
@@ -55,16 +62,18 @@ def _num(v) -> bool:
     return type(v) in (int, float) and math.isfinite(v)
 
 
-def check_state_declaration(contract: dict) -> None:
-    """Core declares `results state` as #546 does; an older Core raises NotDeclared."""
+def check_state_declaration(contract: dict, owner: str = 'run') -> None:
+    """Core declares `results state` as #546 does, or for a deck's initial state `deck init-state` as #747 does; an
+    older Core raises NotDeclared."""
+    name, args, required, missing = DECLARED[owner]
     if not isinstance(contract, dict):
         raise ValueError('Invalid or unsupported restart state: contract is not a JSON object')
-    command = (contract.get('commands') or {}).get(COMMAND)
+    command = (contract.get('commands') or {}).get(name)
     if command is None:
-        raise NotDeclared(NOT_DECLARED)
+        raise NotDeclared(missing)
     fields = command.get('json') if isinstance(command, dict) else None
-    _require(isinstance(command, dict) and command.get('args') == ARGS and isinstance(fields, list)
-             and all(isinstance(f, str) for f in fields) and REQUIRED_FIELDS <= set(fields),
+    _require(isinstance(command, dict) and command.get('args') == args and isinstance(fields, list)
+             and all(isinstance(f, str) for f in fields) and required <= set(fields),
              'command declaration')
 
 
@@ -73,20 +82,23 @@ def _file(f) -> bool:
             and isinstance(f.get('modified'), str))
 
 
-def _common(stdout: str, code: int, run_id: int, stderr: str) -> dict:
+def _common(stdout: str, code: int, ident: int, stderr: str, owner: str = 'run') -> dict:
     if code != 0:
-        raise ValueError(f'Core refused the restart state (exit {code}): '
+        raise ValueError(f'Core refused the {STATE_NAMES[owner]} (exit {code}): '
                          f'{stderr.strip()[:1500] or "no diagnostic returned"}')
     try:
         data = json.loads(stdout, parse_constant=_no_constant, parse_float=_strict_float)
     except ValueError as exc:
         raise ValueError(f'Invalid or unsupported restart state: malformed JSON ({exc})') from None
     _require(isinstance(data, dict), 'top-level JSON must be an object')
-    missing = sorted(REQUIRED_FIELDS - set(data))
+    missing = sorted(DECLARED[owner][2] - set(data))
     _require(not missing, f'missing top-level fields: {", ".join(missing)}')
-    run = data['run']
-    _require(isinstance(run, dict) and type(run.get('id')) is int and run['id'] == run_id,
-             f'run id mismatch (expected {run_id})')
+    who = data[owner]
+    _require(isinstance(who, dict) and type(who.get('id')) is int and who['id'] == ident,
+             f'{owner} id mismatch (expected {ident})')
+    if owner == 'deck':
+        _require(isinstance(who.get('name'), str) and isinstance(data['view_sha256'], str) and data['view_sha256'],
+                 'a deck needs its name and view_sha256')
     files = data['files']
     _require(isinstance(files, dict) and _file(files.get('UNRST')) and _file(files.get('EGRID')),
              'files must name the UNRST and EGRID with path, size_bytes and modified')
@@ -103,9 +115,14 @@ def _step(s) -> bool:
             and (s.get('elapsed_days') is None or _num(s['elapsed_days'])))
 
 
-def parse_listing(stdout: str, code: int, run_id: int, stderr: str = '') -> dict:
-    """The run's report steps and the cell keywords at each, and Core's link to its geo model (#222, as `geo_link`)."""
-    data = _common(stdout, code, run_id, stderr)
+def parse_listing(stdout: str, code: int, run_id: int, stderr: str = '', owner: str = 'run') -> dict:
+    """The run's report steps and the cell keywords at each, and Core's link to its geo model (#222, as `geo_link`).
+    For a deck's initial state (owner 'deck', #298), its one step, and whether its view is still the deck's."""
+    data = _common(stdout, code, run_id, stderr, owner)
+    if owner == 'deck':
+        why = data.get('view_not_current_reason')
+        _require(data.get('view_current') in (True, False, None) and (why is None or isinstance(why, str)),
+                 'view_current must be true, false or null, with its reason')
     steps = data.get('steps')
     _require(isinstance(steps, list) and all(_step(s) and isinstance(s.get('keywords'), list)
                                              and all(isinstance(k, str) for k in s['keywords']) for s in steps),
@@ -216,10 +233,10 @@ def cell_link(data: dict, ijk) -> tuple[bool, str]:
 
 
 def parse_slice(stdout: str, code: int, run_id: int, step: int, keyword: str, axis: str, index: int,
-                stderr: str = '', region: tuple[str, int] | None = None) -> dict:
+                stderr: str = '', region: tuple[str, int] | None = None, owner: str = 'run') -> dict:
     """One keyword at one step on one layer, row or column, as asked, within one region if asked (#228); its shape,
     nulls and stats checked."""
-    data = _common(stdout, code, run_id, stderr)
+    data = _common(stdout, code, run_id, stderr, owner)
     missing = sorted(SLICE_FIELDS - set(data))
     _require(not missing, f'missing slice fields: {", ".join(missing)}')
     _require(_step(data['step']) and data['step']['index'] == step, f'report step mismatch (expected {step})')

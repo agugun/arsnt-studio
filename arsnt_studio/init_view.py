@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 from .backend import Connection, StudyReader
 from .fluid_view import _Signals
 from . import init_data as idata
+from .init_state_view import NativeInitStateView
 from .plot_canvas import NativePlotCanvas
 
 
@@ -235,6 +236,11 @@ class NativeInitQCView(QWidget):
         for combo in self._region_combos:
             combo.currentIndexChanged.connect(lambda _i, c=combo: self._share_region(c))
 
+        self.initial_state = NativeInitStateView(self)  # #298: read from Core when its tab is opened
+        self.initial_state.open_geo_cell.connect(self.open_geo_cell)
+        self.plot_tabs.addTab(self.initial_state, 'Initial State')
+        self.plot_tabs.currentChanged.connect(self._follow_initial_state)
+
         cov_page = QWidget()                            # #281 D2: the range chart, one table and column at a time
         cov_box = QVBoxLayout(cov_page)
         cov_box.setContentsMargins(0, 0, 0, 0)
@@ -347,6 +353,7 @@ class NativeInitQCView(QWidget):
     def set_theme(self, theme: str) -> None:
         for canvas in self._all_canvases:
             canvas.set_theme(theme)
+        self.initial_state.set_theme(theme)
 
     def reset_zoom(self) -> None:
         current = self.plot_tabs.currentWidget()
@@ -578,6 +585,7 @@ class NativeInitQCView(QWidget):
 
     def clear(self, message: str = 'No initialization / FIP QA/QC dataset loaded.') -> None:
         self._dataset = None
+        self.initial_state.invalidate()
         self.header_label.setText(message)
         self.summary_label.setText('')
         self.notice_label.setText('')
@@ -608,6 +616,7 @@ class NativeInitQCView(QWidget):
 
     def set_dataset(self, dataset: dict) -> None:
         self._dataset = dataset
+        self.initial_state.invalidate()
         deck = dataset['deck']
         counts = dataset['counts']
         gate = dataset['acceptance_gate']
@@ -733,6 +742,7 @@ class NativeInitQCView(QWidget):
         self.coverage_notes.setText('\n'.join(idata.coverage_notes(dataset))
                                     or f'Table coverage: {status}' + (f' ({why})' if why else ''))
         self._draw_coverage()
+        self._follow_initial_state()
 
     def _draw_coverage(self, *_args) -> None:
         if self._dataset is None:
@@ -782,6 +792,16 @@ class NativeInitQCView(QWidget):
             self.pv_depth_canvas.set_figure(fig)
         else:
             self.pv_depth_canvas.clear(f'EQLNUM {eqlnum}: no pore volume bins.')
+
+    def _follow_initial_state(self, *_args) -> None:
+        """The Initial State tab reads the view this page shows, once the tab is open (#298)."""
+        if self._dataset is None or self.plot_tabs.currentWidget() is not self.initial_state:
+            return
+        iv = self._dataset['init_view']
+        if iv['status'] != 'available':
+            self.initial_state.invalidate(f"No initial state: {iv.get('reason') or iv['status']}")
+        elif self.target is not None and self.initial_state.target != self.target:
+            self.initial_state.load(*self.target, view_sha256=iv.get('view_sha256'))
 
     def _share_region(self, source: QComboBox) -> None:
         """The region chosen on one tab is the region of the others that have it."""
