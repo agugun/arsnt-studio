@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Init QC: add **Rs and Rv by Depth** and **Saturation Histograms** plot tabs, drawn from Core's `depth_profiles` ratios and `saturation_distributions` (agugun/arsnt#743), with the Rs and Rv columns in the depth bins table and CSV and a histogram CSV export; the EQLNUM region chosen on one tab is now the region of all of them (#296)
+
 - Init QC: add a **Pore Volume by Depth** plot tab in `NativeInitQCView` (`init_data.pore_volume_depth_figure`) showing Core's `depth_profiles` bin pore volume and active cell count against depth with stored contact markers (#292)
 
 - Init QC: link well connections and repeated cells in `NativeInitQCView` to the existing Geo spatial viewer via an **Open in Geo Viewer** button and row double-click (`open_geo_cell` -> `Workbench.open_geo_cell`) (#291)

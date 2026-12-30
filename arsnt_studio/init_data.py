@@ -162,6 +162,35 @@ def _check_depth_profiles(block: dict) -> None:
         c = r.get('contacts')
         _require(c is None or (isinstance(c, dict) and all(v is None or _is_number(v) for v in c.values())),
                  'depth_profiles contacts must be numbers or null')
+    ratios = block.get('ratio_quantities', [])          # agugun/arsnt#743; absent from an older Core
+    _require(isinstance(ratios, list) and all(isinstance(q, str) for q in ratios),
+             'depth_profiles.ratio_quantities must be a list of names')
+    _require(isinstance(block.get('ratios_not_available', {}), dict),
+             'depth_profiles.ratios_not_available must map names to reasons')
+    _require(all(isinstance(b.get(q), dict) for r in regions for b in r['bins'] for q in ratios),
+             'depth_profiles bins need each ratio quantity')
+
+
+def _check_saturation_distributions(block: dict) -> None:
+    edges, regions = block.get('edges'), block.get('regions')
+    _require(isinstance(edges, list) and len(edges) > 1 and all(_is_number(e) for e in edges)
+             and all(a < b for a, b in zip(edges, edges[1:])), 'saturation_distributions.edges must be rising numbers')
+    _require(isinstance(block.get('quantities'), list) and _list_of_dicts(regions),
+             'saturation_distributions needs quantities and a list of regions')
+    for r in regions:
+        _require(type(r.get('eqlnum')) is int and isinstance(r.get('saturations'), dict),
+                 'saturation_distributions regions need an integer eqlnum and saturations')
+        for q in block['quantities']:
+            h = r['saturations'].get(q)
+            _require(isinstance(h, dict), f'saturation_distributions regions need {q}')
+            for key in ('cells', 'pore_volume'):
+                _require(isinstance(h.get(key), list) and len(h[key]) == len(edges) - 1
+                         and all(_is_number(v) for v in h[key]),
+                         f'saturation_distributions {key} must be one number per bin')
+            for key in APART:
+                _require(isinstance(h.get(key), dict) and _is_number(h[key].get('cells'))
+                         and _is_number(h[key].get('pore_volume')),
+                         f'saturation_distributions {key} must give cells and pore_volume')
 
 
 def _check_region_references(block: dict) -> None:
@@ -220,9 +249,11 @@ def _check_completions(block: dict) -> None:
              'completions.flags must map flags to counts')
 
 
-VIEW_BLOCKS = {        # agugun/arsnt#608, #609, #618, #638, #642: each optional, its shape checked when available
+APART = {'below_0': 'below 0', 'above_1': 'above 1', 'non_finite': 'not finite'}     # counted outside the bins (Core)
+VIEW_BLOCKS = {        # agugun/arsnt#608, #609, #618, #638, #642, #743: each optional, its shape checked when available
     'independent_fip': _check_independent_fip,
     'depth_profiles': _check_depth_profiles,
+    'saturation_distributions': _check_saturation_distributions,
     'region_references': _check_region_references,
     'table_coverage': _check_table_coverage,
     'completions': _check_completions,
@@ -550,6 +581,25 @@ PROFILE_COLORS = {'PRESSURE': '#1F77B4', 'SWAT': '#1F77B4', 'SGAS': '#D62728', '
 CONTACTS = (('datum_depth', 'Datum', '#7F7F7F'), ('owc_depth', 'OWC', '#1F77B4'), ('goc_depth', 'GOC', '#D62728'))
 
 
+def _depth_axis(region: dict, axes: tuple[str, ...]) -> tuple[list, list, dict]:
+    """The region's stored datum, OWC and GOC as lines across each x axis, their labels, and the axis, depth down."""
+    contacts = region.get('contacts') or {}
+    depths = [b['top'] for b in region['bins']] + [b['bottom'] for b in region['bins']]
+    shapes, notes = [], []
+    for key, label, color in CONTACTS:
+        d = contacts.get(key)
+        if not _is_number(d):
+            continue
+        depths.append(d)
+        for ax in axes:
+            shapes.append({'type': 'line', 'xref': f'{ax} domain', 'x0': 0, 'x1': 1, 'yref': 'y', 'y0': d, 'y1': d,
+                           'line': {'color': color, 'dash': 'dash', 'width': 1.2}})
+        notes.append({'xref': 'x domain', 'x': 0.01, 'xanchor': 'left', 'yref': 'y', 'y': d,
+                      'text': f'{label} {d:.6g}', 'showarrow': False, 'font': {'size': 9, 'color': color}})
+    pad = (max(depths) - min(depths)) * 0.03 or 1.0
+    return shapes, notes, {'title': {'text': 'Depth (cell centre)'}, 'range': [max(depths) + pad, min(depths) - pad]}
+
+
 def depth_profile_figure(dataset: dict, eqlnum: int) -> dict | None:
     """One EQLNUM region (#277 D3): pressure beside SWAT, SGAS and SOIL against depth, depth down. Per bin, at its
     middle, Core's pore-volume-weighted mean (solid) and its min and max (dotted); the region's datum, OWC and GOC as
@@ -579,20 +629,7 @@ def depth_profile_figure(dataset: dict, eqlnum: int) -> dict | None:
             })
     if not traces:
         return None
-    contacts = region.get('contacts') or {}
-    depths = [b['top'] for b in bins] + [b['bottom'] for b in bins]
-    shapes, notes = [], []
-    for key, label, color in CONTACTS:
-        d = contacts.get(key)
-        if not _is_number(d):
-            continue
-        depths.append(d)
-        for xref in ('x domain', 'x2 domain'):
-            shapes.append({'type': 'line', 'xref': xref, 'x0': 0, 'x1': 1, 'yref': 'y', 'y0': d, 'y1': d,
-                           'line': {'color': color, 'dash': 'dash', 'width': 1.2}})
-        notes.append({'xref': 'x domain', 'x': 0.01, 'xanchor': 'left', 'yref': 'y', 'y': d,
-                      'text': f'{label} {d:.6g}', 'showarrow': False, 'font': {'size': 9, 'color': color}})
-    pad = (max(depths) - min(depths)) * 0.03 or 1.0
+    shapes, notes, depth_axis = _depth_axis(region, ('x', 'x2'))
     unit = ((block.get('units') or {}).get('pressure')) or 'unit not given'
     title = (f"EQLNUM {eqlnum} — bins {float(region.get('bin_thickness') or 0):.6g} thick, "
              f"weighted by {block.get('pore_volume') or 'pore volume'}; hydrostatic profile not computed (Core)")
@@ -602,7 +639,7 @@ def depth_profile_figure(dataset: dict, eqlnum: int) -> dict | None:
             'title': {'text': title},
             'xaxis': {'domain': [0.0, 0.45], 'title': {'text': f'Pressure ({unit})'}},
             'xaxis2': {'domain': [0.55, 1.0], 'title': {'text': 'Saturation'}},
-            'yaxis': {'title': {'text': 'Depth (cell centre)'}, 'range': [max(depths) + pad, min(depths) - pad]},
+            'yaxis': depth_axis,
             'shapes': shapes, 'annotations': notes,
         },
     }
@@ -640,20 +677,7 @@ def pore_volume_depth_figure(dataset: dict, eqlnum: int) -> dict | None:
         })
     if not traces:
         return None
-    contacts = region.get('contacts') or {}
-    depths = [b['top'] for b in bins] + [b['bottom'] for b in bins]
-    shapes, notes = [], []
-    for key, label, color in CONTACTS:
-        d = contacts.get(key)
-        if not _is_number(d):
-            continue
-        depths.append(d)
-        for xref in ('x domain', 'x2 domain'):
-            shapes.append({'type': 'line', 'xref': xref, 'x0': 0, 'x1': 1, 'yref': 'y', 'y0': d, 'y1': d,
-                           'line': {'color': color, 'dash': 'dash', 'width': 1.2}})
-        notes.append({'xref': 'x domain', 'x': 0.01, 'xanchor': 'left', 'yref': 'y', 'y': d,
-                      'text': f'{label} {d:.6g}', 'showarrow': False, 'font': {'size': 9, 'color': color}})
-    pad = (max(depths) - min(depths)) * 0.03 or 1.0
+    shapes, notes, depth_axis = _depth_axis(region, ('x', 'x2'))
     pv_label = block.get('pore_volume') or 'Pore Volume'
     title = (f"EQLNUM {eqlnum} — bin {pv_label} and active cells by depth "
              f"(bins {float(region.get('bin_thickness') or 0):.6g} thick)")
@@ -663,10 +687,140 @@ def pore_volume_depth_figure(dataset: dict, eqlnum: int) -> dict | None:
             'title': {'text': title},
             'xaxis': {'domain': [0.0, 0.45], 'title': {'text': pv_label}},
             'xaxis2': {'domain': [0.55, 1.0], 'title': {'text': 'Active Cells'}},
-            'yaxis': {'title': {'text': 'Depth (cell centre)'}, 'range': [max(depths) + pad, min(depths) - pad]},
+            'yaxis': depth_axis,
             'shapes': shapes, 'annotations': notes,
         },
     }
+
+
+RATIO_COLORS = {'RS': '#2CA02C', 'RV': '#D62728'}
+RATIO_NAMES = {'RS': 'Rs, cells with oil', 'RV': 'Rv, cells with free gas'}
+
+
+def ratio_depth_figure(dataset: dict, eqlnum: int) -> dict | None:
+    """One EQLNUM region (#296): Rs and Rv against depth, depth down, each on its own axis with Core's unit; the mean
+    solid, min and max dotted, over the cells that have the phase. None when there is no value to draw."""
+    block = _available(dataset, 'depth_profiles')
+    region = _depth_region(dataset, eqlnum)
+    if block is None or region is None or region.get('status') != 'available' or not region.get('bins'):
+        return None
+    drawn = [q for q in block.get('ratio_quantities') or []
+             if any(_is_number(b[q].get('pv_mean')) for b in region['bins'])]
+    if not drawn:
+        return None
+    axes = ('x', 'x2')[:len(drawn)]
+    domains = ([0.0, 1.0],) if len(drawn) == 1 else ([0.0, 0.45], [0.55, 1.0])
+    traces, layout = [], {}
+    for q, ax, domain in zip(drawn, axes, domains):
+        for stat, dash, width in (('pv_mean', 'solid', 2), ('min', 'dot', 1), ('max', 'dot', 1)):
+            pts = [((b['top'] + b['bottom']) / 2, b[q][stat]) for b in region['bins'] if _is_number(b[q].get(stat))]
+            traces.append({
+                'type': 'scatter', 'mode': 'lines+markers' if stat == 'pv_mean' else 'lines',
+                'x': [v for _, v in pts], 'y': [m for m, _ in pts], 'xaxis': ax, 'yaxis': 'y',
+                'name': q if stat == 'pv_mean' else f'{q} {stat}', 'showlegend': stat == 'pv_mean',
+                'line': {'color': RATIO_COLORS.get(q, '#9467BD'), 'dash': dash, 'width': width},
+                'meta': {'role': 'ratio_depth', 'quantity': q, 'stat': stat, 'eqlnum': eqlnum},
+            })
+        unit = (block.get('units') or {}).get(q) or 'unit not given'
+        layout[ax.replace('x', 'xaxis')] = {'domain': domain, 'title': {'text': f'{RATIO_NAMES.get(q, q)} ({unit})'}}
+    shapes, notes, depth_axis = _depth_axis(region, axes)
+    return {'data': traces, 'layout': {
+        'title': {'text': f"EQLNUM {eqlnum} — {' and '.join(drawn)} by depth, "
+                          f"weighted by {block.get('pore_volume') or 'pore volume'}"},
+        **layout, 'yaxis': depth_axis, 'shapes': shapes, 'annotations': notes}}
+
+
+def ratio_note(dataset: dict, eqlnum: int | None) -> str:
+    """Why Rs or Rv isn't drawn, and the cells Core left out of the region's values."""
+    status, why = block_state(dataset, 'depth_profiles')
+    if status != 'available':
+        return f'Rs and Rv by depth: {status}' + (f' ({why})' if why else '')
+    block = dataset['depth_profiles']
+    if 'ratio_quantities' not in block:
+        return f'Rs and Rv by depth: {NOT_PROVIDED}'
+    parts = [f'{q} not available: {why}' for q, why in (block.get('ratios_not_available') or {}).items()]
+    region = _depth_region(dataset, eqlnum) if eqlnum is not None else None
+    for q in block['ratio_quantities'] if region else []:
+        for key, text in (('phase_absent', 'without the phase'), ('phase_unknown', 'with no finite saturation'),
+                          ('non_finite', 'with no finite value')):
+            n = sum(b[q].get(key) or 0 for b in region['bins'])
+            if n:
+                parts.append(f'{q}: {n} cells {text} left out')
+    if region:
+        parts.append(depth_profile_note(dataset, eqlnum))
+    return '; '.join(p for p in parts if p)
+
+
+def saturation_regions(dataset: dict) -> list[int]:
+    block = _available(dataset, 'saturation_distributions')
+    return [r['eqlnum'] for r in block['regions']] if block else []
+
+
+def _saturation_region(dataset: dict, eqlnum: int | None) -> dict | None:
+    block = _available(dataset, 'saturation_distributions')
+    return next((r for r in block['regions'] if r['eqlnum'] == eqlnum), None) if block else None
+
+
+def saturation_figure(dataset: dict, eqlnum: int, weight: str = 'cells') -> dict | None:
+    """One EQLNUM region (#296): Core's bins of SWAT, SGAS and SOIL side by side, by ``cells`` or ``pore_volume``."""
+    region = _saturation_region(dataset, eqlnum)
+    if region is None:
+        return None
+    block = dataset['saturation_distributions']
+    edges, quantities = block['edges'], block['quantities']
+    if not quantities:
+        return None
+    label = 'Active cells' if weight == 'cells' else str(block.get('pore_volume') or 'Pore volume')
+    gap = 0.06
+    span = (1.0 - gap * (len(quantities) - 1)) / len(quantities)
+    traces, layout = [], {'title': {'text': f'EQLNUM {eqlnum} — initial saturations by {label.lower()}'
+                                    if weight == 'cells' else f'EQLNUM {eqlnum} — initial saturations by {label}'},
+                          'yaxis': {'title': {'text': label}}}
+    for i, q in enumerate(quantities):
+        ax = 'x' if i == 0 else f'x{i + 1}'
+        left = i * (span + gap)
+        layout[ax.replace('x', 'xaxis')] = {'domain': [left, min(left + span, 1.0)], 'title': {'text': q},
+                                            'range': [edges[0], edges[-1]]}
+        traces.append({
+            'type': 'bar', 'x': [(a + b) / 2 for a, b in zip(edges, edges[1:])],
+            'width': [b - a for a, b in zip(edges, edges[1:])], 'y': region['saturations'][q][weight],
+            'xaxis': ax, 'yaxis': 'y', 'name': q, 'showlegend': False,
+            'marker': {'color': PROFILE_COLORS.get(q, '#9467BD')},
+            'meta': {'role': 'saturation_distribution', 'quantity': q, 'weight': weight, 'eqlnum': eqlnum},
+        })
+    return {'data': traces, 'layout': layout}
+
+
+def saturation_note(dataset: dict, eqlnum: int | None) -> str:
+    """Why a saturation isn't drawn, and the values Core counted outside the bins."""
+    status, why = block_state(dataset, 'saturation_distributions')
+    if status != 'available':
+        return f'Saturation histograms: {status}' + (f' ({why})' if why else '')
+    block = dataset['saturation_distributions']
+    parts = [f'{q} not available: {why}' for q, why in (block.get('not_available') or {}).items()]
+    region = _saturation_region(dataset, eqlnum)
+    for q in block['quantities'] if region else []:
+        for key, text in APART.items():
+            h = region['saturations'][q][key]
+            if h['cells']:
+                parts.append(f"{q}: {h['cells']} cells {text} (pore volume {h['pore_volume']:.6g}), not in the bins")
+    return '; '.join(parts)
+
+
+def export_saturation_distributions_csv(dataset: dict) -> str:
+    """Every region's bins, then the values counted apart, which have no edges."""
+    _need(dataset, 'saturation_distributions', 'Saturation histograms')
+    block = dataset['saturation_distributions']
+    edges, rows = block['edges'], []
+    for r in block['regions']:
+        for q in block['quantities']:
+            h = r['saturations'][q]
+            rows += [[r['eqlnum'], q, 'bin', a, b, c, pv]
+                     for a, b, c, pv in zip(edges, edges[1:], h['cells'], h['pore_volume'])]
+            rows += [[r['eqlnum'], q, key, None, None, h[key]['cells'], h[key]['pore_volume']] for key in APART]
+    if not rows:
+        raise ValueError('No saturation histogram bins available for CSV export.')
+    return _csv(['eqlnum', 'quantity', 'group', 'from', 'to', 'cells', 'pore_volume'], rows)
 
 
 def depth_profile_note(dataset: dict, eqlnum: int) -> str:
@@ -682,9 +836,16 @@ def depth_profile_note(dataset: dict, eqlnum: int) -> str:
     return '; '.join(parts)
 
 
+def depth_profile_stats(dataset: dict) -> list[tuple[str, str]]:
+    """Each quantity Core gives by depth with its statistics; Rs and Rv (#296) come last, with the cells left out."""
+    block = _available(dataset, 'depth_profiles') or {}
+    stats = ('min', 'max', 'pv_mean', 'non_finite')
+    return ([(q, s) for q in block.get('quantities') or [] for s in stats]
+            + [(q, s) for q in block.get('ratio_quantities') or [] for s in (*stats, 'phase_absent', 'phase_unknown')])
+
+
 def depth_profile_rows(dataset: dict) -> list[dict]:
-    """Every region's bins, flat: eqlnum, top, bottom, cells, pore volume, then each quantity's min, max, pv_mean
-    and non_finite."""
+    """Every region's bins, flat: eqlnum, top, bottom, cells, pore volume, then depth_profile_stats."""
     block = _available(dataset, 'depth_profiles')
     if block is None:
         return []
@@ -693,10 +854,8 @@ def depth_profile_rows(dataset: dict) -> list[dict]:
         for b in r.get('bins') or []:
             row = {'eqlnum': r['eqlnum'], 'top': b['top'], 'bottom': b['bottom'], 'cells': b.get('cells'),
                    'pore_volume': b.get('pore_volume')}
-            for q in block.get('quantities') or []:
-                stats = b.get(q) if isinstance(b.get(q), dict) else {}
-                for stat in ('min', 'max', 'pv_mean', 'non_finite'):
-                    row[f'{q}_{stat}'] = stats.get(stat)
+            for q, stat in depth_profile_stats(dataset):
+                row[f'{q}_{stat}'] = b[q].get(stat) if isinstance(b.get(q), dict) else None
             rows.append(row)
     return rows
 
