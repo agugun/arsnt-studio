@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Synchronize Studio with Core Contract 1 / schema 29 (`a58544d`, 46 declared commands): accept additive schemas 28–29 read-only in `backend.py`, record canonical `tests/fixtures/contract-1-schema-29.json`, update cross-repo contract/release-gate/live-pair suites (schema 26→29 upgrade gate, schema 30 refusal), refresh `docs/COMPATIBILITY.md`, and qualify clean-venv paired Core + Studio wheel/sdist installs (#302, #108)
+
 - Init QC: phase densities by depth, the hydrostatic profile and bubble and dew point beside Flow's pressure, and a plot of Flow's pressure minus the profile, all as Core gives them (agugun/arsnt#751); a missing one shows Core's reason, and the depth bins CSV has the new values (#300)
 
 - Init QC: add an **Initial State** tab with maps and cross-sections of the initial state from Core's `arsnt deck init-state` (agugun/arsnt#747): the restart state view's keyword, layer, row or column, region, pinned cell, *Open in geo model* and geo QC marks, read when the tab is opened; it says when the view no longer describes the deck, and asks for a refresh when it was made again (#298)

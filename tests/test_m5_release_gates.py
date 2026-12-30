@@ -17,10 +17,10 @@ import pytest
 from arsnt_studio.backend import SUPPORTED_SCHEMAS, Connection, parse_contract
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CONTRACT_FIXTURE = REPO_ROOT / 'tests' / 'fixtures' / 'contract-1-schema-27.json'
+CONTRACT_FIXTURE = REPO_ROOT / 'tests' / 'fixtures' / 'contract-1-schema-29.json'
 
 
-def _contract_for(conn: Connection, *, core_schema: int = 27, ws_schema: int = 27, state: str = 'current') -> dict:
+def _contract_for(conn: Connection, *, core_schema: int = 29, ws_schema: int = 29, state: str = 'current') -> dict:
     data = json.loads(CONTRACT_FIXTURE.read_text(encoding='utf-8'))
     data['schema'] = core_schema
     data['workspace'] = {
@@ -43,10 +43,10 @@ def _conn(tmp_path: Path) -> Connection:
     return Connection(config=cfg, database=db, file_store=tmp_path, working_dir=tmp_path)
 
 
-# --- 1. Schema 25/26/27 capability negotiation & strict refusal ---
+# --- 1. Schema 25–29 capability negotiation & strict refusal ---
 
 @pytest.mark.parametrize('schema', sorted(SUPPORTED_SCHEMAS))
-def test_m5_supported_schemas_25_26_27_accepted_when_current(tmp_path, schema):
+def test_m5_supported_schemas_25_to_29_accepted_when_current(tmp_path, schema):
     conn = _conn(tmp_path)
     payload = _contract_for(conn, core_schema=schema, ws_schema=schema, state='current')
     parsed = parse_contract(json.dumps(payload), 0, conn)
@@ -55,7 +55,7 @@ def test_m5_supported_schemas_25_26_27_accepted_when_current(tmp_path, schema):
     assert parsed['workspace']['state'] == 'current'
 
 
-@pytest.mark.parametrize('bad_schema', [24, 28, 99])
+@pytest.mark.parametrize('bad_schema', [24, 30, 99])
 def test_m5_unsupported_schemas_refused_strictly(tmp_path, bad_schema):
     conn = _conn(tmp_path)
     payload = _contract_for(conn, core_schema=bad_schema, ws_schema=bad_schema, state='current')
@@ -67,24 +67,24 @@ def test_m5_database_mismatch_contract_mismatch_and_pending_upgrade_refused(tmp_
     conn = _conn(tmp_path)
 
     # Different database path reported by Core -> refused
-    other_db = _contract_for(conn, core_schema=27, ws_schema=27, state='current')
+    other_db = _contract_for(conn, core_schema=29, ws_schema=29, state='current')
     other_db['workspace']['database'] = str(tmp_path / 'other.db')
     with pytest.raises(ValueError, match='different database'):
         parse_contract(json.dumps(other_db), 0, conn)
 
     # Unsupported contract version (e.g. 2) -> refused
-    bad_contract = _contract_for(conn, core_schema=27, ws_schema=27, state='current')
+    bad_contract = _contract_for(conn, core_schema=29, ws_schema=29, state='current')
     bad_contract['contract'] = 2
     with pytest.raises(ValueError, match='contract'):
         parse_contract(json.dumps(bad_contract), 0, conn)
 
     # Pending upgrade (returncode 2 / state='upgrade') -> refused
-    pending = _contract_for(conn, core_schema=27, ws_schema=26, state='upgrade')
+    pending = _contract_for(conn, core_schema=29, ws_schema=26, state='upgrade')
     with pytest.raises(ValueError):
         parse_contract(json.dumps(pending), 2, conn)
 
     # Newer database (state='newer') -> refused
-    newer = _contract_for(conn, core_schema=27, ws_schema=28, state='newer')
+    newer = _contract_for(conn, core_schema=29, ws_schema=30, state='newer')
     with pytest.raises(ValueError):
         parse_contract(json.dumps(newer), 2, conn)
 

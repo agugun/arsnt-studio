@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import sys
+import pytest
 from arsnt_studio.app import Studio
 from PySide6.QtCore import QProcess
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -179,10 +180,10 @@ def test_unsupported_schema_after_connect_marks_snapshot_stale(qtbot, workspace)
     window = open_studio(qtbot, workspace)
     window.loaded_data.show_result(READY_INVENTORY)
     with sqlite3.connect(workspace.database) as con:
-        con.execute('PRAGMA user_version = 28')
+        con.execute('PRAGMA user_version = 30')
     window.refresh()
     assert 'STALE' in window.summary.text()
-    assert 'Unsupported ARSNT database schema 28' in window.statusBar().currentMessage()
+    assert 'Unsupported ARSNT database schema 30' in window.statusBar().currentMessage()
     assert not window.loaded_data.check.isEnabled()
     assert window.loaded_data.readiness.rowCount() == 0
 
@@ -204,12 +205,13 @@ def test_supported_schema_26_after_connect_refreshes_read_only(qtbot, workspace)
     assert workspace.database.read_bytes() == before
 
 
-def test_supported_schema_27_after_connect_refreshes_read_only(qtbot, workspace):
+@pytest.mark.parametrize('schema', [27, 28, 29])
+def test_supported_schema_27_to_29_after_connect_refreshes_read_only(qtbot, workspace, schema):
     window = open_studio(qtbot, workspace)
-    # Synthetic board fixture, not a full lab-SCAL migration. The actual Core
-    # fresh and upgraded databases are verified in the schema-27 smoke script.
+    # Synthetic board fixture; actual Core fresh and upgraded databases are
+    # verified in tests/test_m5_live_core_pair.py.
     with sqlite3.connect(workspace.database) as con:
-        con.execute('PRAGMA user_version = 27')
+        con.execute(f'PRAGMA user_version = {schema}')
     before = workspace.database.read_bytes()
     window.refresh()
     assert window.board_fresh
