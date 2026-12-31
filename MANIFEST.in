@@ -6,3 +6,6 @@ global-exclude __pycache__ *.py[cod]
 # The SPE1 action baseline's test reads its CSV, its documents and the tally script (#285).
 graft docs/productivity
 include tools/productivity/tally.py
+
+# The Flow pair snapshot regression loads the verification driver from source.
+include tools/verify-spe-flow-pair.py
