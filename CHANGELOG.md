@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rechecked with Core `541eb81`, which has the 1.3.0 approval rules: the contract fixture, the pinned Core of the SPE1 and SPE9 job and `docs/COMPATIBILITY.md` name it; no change to the app (#322)
+
 - Approve stays locked, and says why, when Core marks a finding as blocking approval (a failed mandatory check, agugun/arsnt#818): in the decision dialog, Approve together and the QC workbench. Rejecting stays possible (#320)
 
 - Reviews and the QC workbench: approving shows what QC found for the submission, as Core lists it, with a field to justify each material warning (agugun/arsnt#815). **Approve together…** approves two or more waiting model versions with one confirmation, all or none (agugun/arsnt#814). Both need a Core that declares them; with an older one, approving a single version is as before (#318)
