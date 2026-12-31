@@ -1,6 +1,6 @@
 {
   "arsnt": "1.2.1",
-  "version_line": "arsnt 1.2.1 (main, 498 commits after v1.2.1, 7d68841)",
+  "version_line": "arsnt 1.2.1 (main, 603 commits after v1.2.1, 541eb81)",
   "contract": 1,
   "schema": 29,
   "commands": {
@@ -657,6 +657,7 @@
         "qc_ready_at",
         "qc_report",
         "open_change_comments",
+        "qc_findings",
         "recorded_decision",
         "legacy_review",
         "engineering_acceptance"
@@ -667,7 +668,15 @@
       }
     },
     "review approve": {
-      "args": "<kind> <version_id> [--comment TEXT] [--qc-report FILE_ID] [--submitted QC_READY_AT]",
+      "args": "<kind> <version_id> [--comment TEXT] [--qc-report FILE_ID] [--submitted QC_READY_AT] [--justify FINDING TEXT]...",
+      "json": null,
+      "exit": {
+        "0": "done",
+        "1": "refused or failed, the reason on stderr"
+      }
+    },
+    "review approve-together": {
+      "args": "--model KIND ID [REPORT SUBMITTED] --model ... [--comment TEXT] [--justify FINDING TEXT]...",
       "json": null,
       "exit": {
         "0": "done",

@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      CORE_SHA: 9c3d29a39bfda557789b4832069e1406501b9e99
+      CORE_SHA: 541eb81597b0d8082c1c3d5c53f15b8181656db6
       QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v4

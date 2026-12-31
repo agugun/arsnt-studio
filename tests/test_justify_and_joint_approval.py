@@ -33,13 +33,12 @@ def contract_of(ws, *, joint=True, justify=True):
     with sqlite3.connect(ws.database) as con:
         schema = con.execute('PRAGMA user_version').fetchone()[0]
     c = core_contract(ws, 'contract-1-schema-29.json', schema=schema)
-    if justify:
-        c['commands']['review readiness']['json'].append('qc_findings')
-        c['commands']['review approve']['args'] += ' [--justify FINDING TEXT]...'
-    if joint:
-        c['commands']['review approve-together'] = {
-            'args': '--model <kind> <version_id> [<qc_report> <submitted>] --model ... [--comment TEXT]'
-                    + (' [--justify FINDING TEXT]...' if justify else ''), 'json': None, 'exit': {}}
+    if not justify:                    # an older Core: before warnings needed a justification, or joint approval
+        c['commands']['review readiness']['json'].remove('qc_findings')
+        for command in ('review approve', 'review approve-together'):
+            c['commands'][command]['args'] = c['commands'][command]['args'].replace(' [--justify FINDING TEXT]...', '')
+    if not joint:
+        del c['commands']['review approve-together']
     return c
 
 
