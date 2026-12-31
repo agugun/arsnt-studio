@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The opt-in real OPM Flow job also runs simulations: SPE1 and SPE9 to their end, one killed partway and one Flow refuses, stored by Core and read by Studio's own parsers, with every stored value compared with Flow's summary file and no file changed by the reads; its Core pin is refreshed (#314)
+
 - Record the pinned Core–Studio read-only integration checkpoint and outstanding release gates with a reproducible disposable audit driver; no production change (#310)
 
 - Refresh canonical `tests/fixtures/contract-1-schema-29.json` from Core `7d68841` (48 declared commands, adding `deck init-zones` and `deck init-mobile-water`), add cross-repo `NotDeclared` degradation tests for `deck init-state`/`init-zones`/`init-mobile-water`, and update `docs/COMPATIBILITY.md` with paired RC wheel qualification (#308, #108)

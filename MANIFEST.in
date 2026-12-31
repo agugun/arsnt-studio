@@ -9,3 +9,4 @@ include tools/productivity/tally.py
 
 # The Flow pair snapshot regression loads the verification driver from source.
 include tools/verify-spe-flow-pair.py
+include tools/verify-spe-run-pair.py

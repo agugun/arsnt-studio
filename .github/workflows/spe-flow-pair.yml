@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/spe-flow-pair.yml'
       - 'tools/verify-spe-flow-pair.py'
+      - 'tools/verify-spe-run-pair.py'
 permissions:
   contents: read
 jobs:
@@ -12,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      CORE_SHA: a77aa7a4eba29dfe6d83cf81145aac90afd86bc7
+      CORE_SHA: f4343851553bbacfca1e182bf75de3e5556c3855
       QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v4
@@ -51,3 +52,5 @@ jobs:
           python -m pytest -n 0 -vv -rs tests/test_spe1_spe9_fluid_verification.py
       - name: Studio reads real Flow initialization outputs without mutation
         run: python studio/tools/verify-spe-flow-pair.py --core core --core-sha "$CORE_SHA"
+      - name: Complete, killed and refused Flow runs through Core and Studio
+        run: python studio/tools/verify-spe-run-pair.py --core core --core-sha "$CORE_SHA"
