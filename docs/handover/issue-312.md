@@ -32,7 +32,9 @@ python studio/tools/verify-spe-flow-pair.py --core core \
 The driver creates two disposable temporary workspaces, exercises actual Flow
 initialization output through Core CLI and Studio's contract / init-data / well /
 state / zone / mobile-water parsers and CSV exporters, and compares hashes of
-every file before and after reading. It prints one JSON record per successful
+every persistent file before and after reading (only the exact transient SQLite
+`opm.db-shm` WAL-index/read-lock sidecar is excluded; the database, WAL,
+rollback journal and stored engineering outputs remain hash-checked). It prints one JSON record per successful
 case (grid, output-file hashes, CSV row counts, database hash, read-only state,
 pending initial-state review). No fixture is persisted.
 
@@ -50,3 +52,17 @@ pending initial-state review). No fixture is persisted.
   actual job logs record both cases passing.
 - Native GUI and human engineering/UAT remain blocked/not evaluated. The
   release owners must assess those gates separately.
+
+## CI correction
+- [Initial paired run](https://github.com/agugun/arsnt-studio/actions/runs/52930204681/job/163892515410)
+  checked out Core `a77aa7a4eba29dfe6d83cf81145aac90afd86bc7` and Studio merge
+  `1cbac68db8848b17d90e30e0513f6c39f083fad4` (PR head `f24964fcd532658ed91cfb4cc778beba43b4184c`),
+  with Flow 2026.10: the two Core SPE tests passed in 31.91 s; Studio verification
+  failed because the SQLite WAL-index shared-memory sidecar changed during reads.
+- The snapshot now ignores only that exact runtime sidecar, retaining hashes
+  of the database, WAL, journals, all other files and file existence. No
+  engineering check or approval gate is removed. The new regression test checks
+  sidecar creation, changes and deletion, as well as detection of protected file
+  mutation, removal and unexpected additions.
+- Local `python -m py_compile` passed; `python tests/test_flow_pair_snapshot.py -v`
+  passed (1 test). Real paired Flow CI must be rerun; local Flow is unavailable.

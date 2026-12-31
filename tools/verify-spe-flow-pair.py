@@ -28,7 +28,13 @@ def sha(path):
 
 
 def snapshot(root):
-    return {str(p.relative_to(root)): sha(p) for p in root.rglob('*') if p.is_file()}
+    # SQLite WAL readers may update the transient WAL-index/read-lock bytes in
+    # the database's shared-memory sidecar without modifying database content.
+    # Exclude only that exact sidecar: the database, WAL, rollback journal,
+    # and every stored engineering artifact remain subject to byte comparison.
+    shm = root / 'opm.db-shm'
+    return {str(p.relative_to(root)): sha(p) for p in root.rglob('*')
+            if p.is_file() and p != shm}
 
 
 def csv_rows(text):
