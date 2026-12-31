@@ -145,8 +145,9 @@ class Connection:
         return ['--config', str(self.config), 'review', 'thread', str(feedback_id), '--reply', clean_reply]
 
     def review_decision_args(self, review_type: str, kind: str, target_id: int, action: str, *,
-                             comment: str | None = None, shown: dict | None = None) -> list[str]:
-        """shown: what the engineer was shown ({'qc_report', 'submitted'} or {'view_sha256'}), passed so Core refuses
+                             comment: str | None = None, shown: dict | None = None,
+                             justifications: dict[str, str] | None = None) -> list[str]:
+        """justifications: why each material warning is acceptable, by Core's finding id (agugun/arsnt#815). shown: what the engineer was shown ({'qc_report', 'submitted'} or {'view_sha256'}), passed so Core refuses
         the decision if it changed (agugun/arsnt#339); only the options the caller found declared."""
         if type(target_id) is not int or target_id <= 0:
             raise ValueError('Review target ID must be a positive integer.')
@@ -176,7 +177,34 @@ class Connection:
             if value is None or str(value).strip() == '':
                 continue                         # never passed empty: Core refuses an empty one
             args.extend([allowed[key], str(value)])
+        if justifications and (review_type, action) != ('Model QC', 'approve'):
+            raise ValueError('Only approving a model version takes justifications.')
+        return args + self._justify_args(justifications)
+
+    @staticmethod
+    def _justify_args(justifications: dict[str, str] | None) -> list[str]:
+        args = []
+        for finding, text in (justifications or {}).items():
+            if not re.fullmatch(r'[0-9a-f]{8,64}', finding) or not text.strip():
+                raise ValueError('A justification needs its finding and a text.')
+            text = text.strip()                      # with a space, Core doesn't read "-2 m is fine" as an option
+            args += ['--justify', finding, f' {text}' if text.startswith('-') else text]
         return args
+
+    def approve_together_args(self, versions: list[tuple], *, comment: str | None = None,
+                              justifications: dict[str, str] | None = None) -> list[str]:
+        """versions: (kind, version ID, QC report file ID, when submitted), as the engineer was shown them."""
+        if len(versions) < 2:
+            raise ValueError('Approving together takes two versions or more.')
+        args = ['--config', str(self.config), 'review', 'approve-together']
+        for kind, version_id, report, submitted in versions:
+            if kind not in MODEL_KINDS or any(type(n) is not int or n <= 0 for n in (version_id, report)) \
+                    or not submitted:
+                raise ValueError(f'{kind} version {version_id}: its QC report or submission is not known.')
+            args += ['--model', kind, str(version_id), str(report), str(submitted)]
+        if (comment or '').strip():
+            args += ['--comment', comment.strip()]
+        return args + self._justify_args(justifications)
 
     def review_workbench_args(self, kind: str, version_id: int, *, no_open: bool = False,
                               port: int | None = None, json_line: bool = False) -> list[str]:
@@ -1089,7 +1117,8 @@ class StudyReader:
                                                                          SHOWN_OPTIONS[review_type][k])}
 
     def review_decision_command(self, review_type: str, kind: str, target_id: int, action: str, *,
-                                comment: str | None = None, shown: dict | None = None) -> tuple[str, list[str]]:
+                                comment: str | None = None, shown: dict | None = None,
+                                justifications: dict[str, str] | None = None) -> tuple[str, list[str]]:
         """The command Studio runs for the engineer, typing the word into a hidden terminal: it must carry what the
         engineer was shown, or Core would confirm whatever it reads then. A Core that can't be told (before
         agugun/arsnt#339) gets no decision from here; the copied command still works (#71 review)."""
@@ -1099,9 +1128,25 @@ class StudyReader:
             raise ValueError('This ARSNT Core can\'t be told what you were shown, so Studio records no decision '
                              'through it: update ARSNT Core (agugun/arsnt#339), or copy the command and run it in '
                              'your terminal, where Core shows what it decides on before you type.')
+        self._check_justify(f'review {action}', justifications)
         return executable, self.connection.review_decision_args(
-            review_type, kind, target_id, action, comment=comment, shown=declared_shown,
+            review_type, kind, target_id, action, comment=comment, shown=declared_shown, justifications=justifications,
         )
+
+    def _check_justify(self, command: str, justifications: dict | None):
+        if justifications and not declared(self.contract, command, '--justify'):
+            raise ValueError('This ARSNT Core takes no justification of a warning: update ARSNT Core '
+                             '(agugun/arsnt#815).')
+
+    def approve_together_command(self, versions: list[tuple], *, comment: str | None = None,
+                                 justifications: dict[str, str] | None = None) -> tuple[str, list[str]]:
+        """The command for a joint approval: bound to what the engineer was shown, as for one version."""
+        executable = self._verified_cli()
+        if not declared(self.contract, 'review approve-together', '--model'):
+            raise ValueError('This ARSNT Core approves one version at a time: update ARSNT Core (agugun/arsnt#814).')
+        self._check_justify('review approve-together', justifications)
+        return executable, self.connection.approve_together_args(versions, comment=comment,
+                                                                 justifications=justifications)
 
     def review_workbench_command(self, kind: str, version_id: int, *,
                                  no_open: bool = True, port: int = 0) -> tuple[str, list[str]]:
@@ -1123,7 +1168,7 @@ class StudyReader:
 
     def review_decision_shell_command(self, review_type: str, kind: str, target_id: int, action: str, *,
                                       comment: str | None = None, shown: dict | None = None,
-                                      fresh: bool = False) -> str:
+                                      fresh: bool = False, justifications: dict[str, str] | None = None) -> str:
         """The command to copy. fresh: read Core's contract again first (when copying: Core may have been upgraded
         since it was last read); otherwise only when it was never read (the preview, typed into)."""
         if shown and (fresh or self.contract is None):   # the command carries only declared options
@@ -1132,7 +1177,8 @@ class StudyReader:
             except ValueError:                       # no Core to ask here: the command as before, without them
                 pass
         args = self.connection.review_decision_args(review_type, kind, target_id, action, comment=comment,
-                                                    shown=self._declared_shown(review_type, action, shown))
+                                                    shown=self._declared_shown(review_type, action, shown),
+                                                    justifications=justifications)
         return shlex.join(['arsnt', *args])
 
     def review_workbench_shell_command(self, kind: str, version_id: int) -> str:

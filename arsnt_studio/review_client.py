@@ -103,7 +103,8 @@ class ReviewClient:
         }, auth=True)
 
     def decide(self, version_id: int, action: str, confirm: str, comment: str = '', *,
-               qc_report_file_id: int | None = None, qc_ready_at: str | None = None) -> dict:
+               qc_report_file_id: int | None = None, qc_ready_at: str | None = None,
+               justifications: dict[str, str] | None = None) -> dict:
         """qc_report_file_id and qc_ready_at: the QC report and submission the engineer was shown. Core refuses the
         decision, recording nothing, if the version has another one now (#69, Core #336). An older Core, which
         doesn't send them in its decision state, gets neither."""
@@ -112,4 +113,6 @@ class ReviewClient:
             body['qc_report_file_id'] = int(qc_report_file_id)
         if qc_ready_at:
             body['qc_ready_at'] = qc_ready_at
+        if justifications:                       # by Core's finding id (agugun/arsnt#815)
+            body['justifications'] = justifications
         return self._request('POST', '/api/decide', body, auth=True)
