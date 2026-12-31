@@ -6,6 +6,8 @@
 
 - Refresh canonical `tests/fixtures/contract-1-schema-29.json` from Core `7d68841` (48 declared commands, adding `deck init-zones` and `deck init-mobile-water`), add cross-repo `NotDeclared` degradation tests for `deck init-state`/`init-zones`/`init-mobile-water`, and update `docs/COMPATIBILITY.md` with paired RC wheel qualification (#308, #108)
 
+- Add a focused, opt-in real OPM Flow SPE1/SPE9 initialization-to-Studio verification job with pinned Core, read-only adapter and CSV checks, and pending engineering acceptance (#312)
+
 - Init QC: add a **Mobile Water** tab with the water above its critical saturation above the OWC, per equilibration region, from Core's `arsnt deck init-mobile-water` (agugun/arsnt#766): a plot by depth, a table and its CSV; nothing is judged (#306)
 
 - Init QC: add a **By Zone / Layer** tab with the cells, pore volume, fluids in place and region numbers of the initial state per stored zone and per layer, from Core's `arsnt deck init-zones` (agugun/arsnt#757): a bar plot, two tables and their CSV, read when the tab is opened (#304)
