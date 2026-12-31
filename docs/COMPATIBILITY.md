@@ -1,5 +1,7 @@
 # Studio and Core compatibility
 
+See the [M5.23 bounded checkpoint (#310)](handover/issue-310.md) for newer pinned Core–Studio read-only parser and migration evidence, distinct from the full test and packaging evidence below. Engineering, native desktop, Flow, packaging and documentation release gates remain open.
+
 ## Development pair for 1.3.0 (pre-release, M5 / #108)
 
 | Component | Verified revision | Scope |
