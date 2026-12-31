@@ -342,3 +342,35 @@ def test_schema_29_study_auto_qc_and_init_state_commands_declared():
     for kind in ('geo', 'res', 'well'):
         assert cmds[f'{kind} auto-qc-status']['dataset_schema'] == {'name': 'arsnt.model_auto_qc_status', 'version': 1}
         assert cmds[f'{kind} retry-auto-qc']['dataset_schema'] == {'name': 'arsnt.model_auto_qc_retry', 'version': 1}
+
+
+# --- M5.22: Init auxiliary commands (Core #747/#761/#766; Studio #298/#304/#306/#308) ---
+
+@pytest.mark.parametrize('cmd_name,checker_path', [
+    ('deck init-state', 'sim_state_data.deck'),
+    ('deck init-zones', 'init_zones_data'),
+    ('deck init-mobile-water', 'mobile_water_data'),
+])
+def test_deck_init_auxiliary_commands_declared_and_optional_for_older_core(cmd_name, checker_path):
+    from arsnt_studio import init_zones_data, mobile_water_data, sim_state_data
+
+    def _check(c: dict) -> None:
+        if checker_path == 'sim_state_data.deck':
+            sim_state_data.check_state_declaration(c, owner='deck')
+        elif checker_path == 'init_zones_data':
+            init_zones_data.check_zones_declaration(c)
+        else:
+            mobile_water_data.check_mobile_water_declaration(c)
+
+    contract = _canonical_core_v1_contract()
+    assert cmd_name in contract['commands']
+    _check(contract)
+
+    # Older Core omitting the auxiliary init command raises NotDeclared without affecting any QC dataset reader
+    older = copy.deepcopy(contract)
+    del older['commands'][cmd_name]
+    with pytest.raises(sim_state_data.NotDeclared):
+        _check(older)
+    for _cmd_name, mod, _method in READER_MATRIX:
+        mod.check_declaration(older)
+

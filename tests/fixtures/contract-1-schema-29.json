@@ -1,6 +1,6 @@
 {
   "arsnt": "1.2.1",
-  "version_line": "arsnt 1.2.1 (main, 482 commits after v1.2.1, a58544d)",
+  "version_line": "arsnt 1.2.1 (main, 498 commits after v1.2.1, 7d68841)",
   "contract": 1,
   "schema": 29,
   "commands": {
@@ -600,6 +600,50 @@
       "exit": {
         "0": "the listing (also of a view no longer the deck's, which it says), or the slice",
         "1": "refused or failed (no initialization view, its files missing, keyword not written, slice outside the grid, region not in its INIT file, view made again meanwhile), the reason on stderr"
+      }
+    },
+    "deck init-zones": {
+      "args": "<deck_id> --json",
+      "json": [
+        "deck",
+        "view_sha256",
+        "view_current",
+        "view_not_current_reason",
+        "grid",
+        "unit_system",
+        "geo_version_id",
+        "basis",
+        "components",
+        "region_arrays",
+        "zones",
+        "layers"
+      ],
+      "exit": {
+        "0": "the rows by layer, and by zone or why there are none (also of a view no longer the deck's, which it says)",
+        "1": "refused or failed (no initialization view, one without Flow's pore volume, its files missing, view made again meanwhile), the reason on stderr"
+      }
+    },
+    "deck init-mobile-water": {
+      "args": "<deck_id> --json",
+      "json": [
+        "deck",
+        "view_sha256",
+        "view_current",
+        "view_not_current_reason",
+        "grid",
+        "unit_system",
+        "units",
+        "pore_volume",
+        "endpoint_scaling",
+        "swcr_source",
+        "saturation_tolerance",
+        "judged",
+        "note",
+        "regions"
+      ],
+      "exit": {
+        "0": "one row per region, evaluated or why not (also of a view no longer the deck's, which it says)",
+        "1": "refused or failed (no initialization view, its files missing, view made again meanwhile), the reason on stderr"
       }
     },
     "review readiness": {
