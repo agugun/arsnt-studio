@@ -16,8 +16,14 @@ See the [M5.23 bounded checkpoint (#310)](handover/issue-310.md) for newer pinne
 - **Installation & packaging qualification:** Both `arsnt` (`1.2.1` pre-tag wheel 1,106 KB, 229 `.py` modules, `LICENSE`, 6 console scripts) and `arsnt-studio` (`1.2.0` pre-tag wheel 368 KB, 58 `.py` modules, `LICENSE`, `arsnt-studio` console script) build cleanly, install into a clean paired venv, negotiate Contract 1 / schema 29 / 48 commands (including `deck init-state`, `deck init-zones`, `deck init-mobile-water`), and open a fresh Core-initialized schema-29 workspace read-only with byte-identical SQLite SHA-256.
 - **Full Studio offscreen regression sweep** (`QT_QPA_PLATFORM=offscreen pytest -q`, `#302` baseline): **1,297 passed, 27 skipped, 0 failed**.
 
+**Rechecked on 2026-12-31 (`#322`): Studio `5ac1205` + `#322` and [Core `541eb81`](https://github.com/agugun/arsnt/commit/541eb81597b0d8082c1c3d5c53f15b8181656db6).** Core now has joint approval (agugun/arsnt#814), justified warnings (agugun/arsnt#815), blocking mandatory checks (agugun/arsnt#818) and the deck rebuild after an adoption (agugun/arsnt#821). Contract 1, schema 29, 49 declared commands (new: `review approve-together`).
+- **SPE1 and SPE9 with real OPM Flow** (`tools/verify-spe-flow-pair.py`, `tools/verify-spe-run-pair.py`): both pass. SPE1 and SPE9 run to their end; four SPE1 runs that were killed, stopped or refused are recorded as failed.
+- **`real_core` tests:** 23 passed, 8 skipped (they need workspaces from the S02 and S04 handovers).
+- **Full Studio offscreen suite:** 1,386 passed, 0 failed.
+- The earlier results in this section are for the revisions they name. See [the handover](handover/issue-322.md).
+
 **Known limitations / remaining release gates before tagging v1.3.0** (tracked in `#108` and `#190`):
-- Automated tests use synthetic/recorded fixtures and disposable SQLite workspaces; full SPE1 and SPE9 end-to-end OPM Flow initialization and simulation runs must be executed on a host with `flow` installed.
+- Automated tests use synthetic/recorded fixtures and disposable SQLite workspaces; the SPE1 and SPE9 runs with real OPM Flow (`#314`, `#316`, `#322`) use stand-in QC reports and test-only approvals, so they are not an engineering acceptance.
 - Native desktop Wayland/X11 GUI session verification and signed `.deb` / wheel packaging UAT remain separate release-candidate gates.
 - All native QC views and deterministic checks are read-only inspection aids and never replace human engineering approval or simulator validation.
 
