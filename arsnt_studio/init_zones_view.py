@@ -7,37 +7,26 @@ from __future__ import annotations
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
-                               QSizePolicy, QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from . import init_zones_data as zdata
-from .backend import Connection, CoreCancel
-from .init_state_view import REPLACED
+from .init_core_tab import InitCoreTab
 from .plot_canvas import NativePlotCanvas
-from .sim_state_view import ReadState, _stop_all
-
-NONE_LOADED = 'No zones or layers loaded.'
 
 
 def _text(v) -> str:
     return '—' if v is None else f'{v:.6g}' if isinstance(v, float) else str(v)
 
 
-class NativeInitZonesView(QWidget):
-    changed = Signal()
+class NativeInitZonesView(InitCoreTab):
+    READ = 'read_init_zones'
+    NONE_LOADED = 'No zones or layers loaded.'
+    WHAT = 'zones and layers'
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.target: tuple[Connection, int] | None = None
-        self.data: dict | None = None
-        self.view_sha256: str | None = None            # of the view the page shows
-        self._generation = 0
-        self._cancels: dict[int, CoreCancel] = {}
-        self.destroyed.connect(partial(_stop_all, self._cancels))
-        # the height the page's other tabs need, as the Initial State tab does (#298)
-        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
-
         root = QVBoxLayout(self)
         root.setContentsMargins(4, 4, 4, 4)
         bar = QHBoxLayout()
@@ -47,7 +36,7 @@ class NativeInitZonesView(QWidget):
             bar.addWidget(QLabel(text))
             bar.addWidget(combo)
             combo.currentIndexChanged.connect(slot)
-        self.note_label = QLabel(NONE_LOADED)
+        self.note_label = QLabel(self.NONE_LOADED)
         self.note_label.setWordWrap(True)
         bar.addWidget(self.note_label, 1)
         self.export_fluids_btn = QPushButton('Export Fluids CSV…')
@@ -74,49 +63,10 @@ class NativeInitZonesView(QWidget):
         split.setStretchFactor(1, 1)
         split.setSizes([1000, 1000])                   # halves
         root.addWidget(split, 1)
-        self.clear(NONE_LOADED)
+        self.clear(self.NONE_LOADED)
 
-    def sizeHint(self) -> QSize:
-        return QSize(super().sizeHint().width(), 0)    # as above: QTabWidget asks for this whatever the policy
-
-    # ---- what the page calls
     def set_theme(self, theme: str) -> None:
         self.canvas.set_theme(theme)
-
-    def stop_reads(self) -> None:
-        _stop_all(self._cancels)
-
-    def invalidate(self, message: str = '') -> None:
-        self._generation += 1
-        self.stop_reads()
-        self.target = None
-        self.clear(message or NONE_LOADED)
-
-    def load(self, connection: Connection, deck_id: int, view_sha256: str | None = None) -> None:
-        self.invalidate('Reading from ARSNT Core…')
-        self.target, self.view_sha256 = (connection, deck_id), view_sha256
-        job = ReadState(self._generation, connection, deck_id, read='read_init_zones')
-        self._cancels[self._generation] = job.cancel
-        job.signals.finished.connect(self._finished, Qt.QueuedConnection)
-        QThreadPool.globalInstance().start(job)
-
-    @property
-    def busy(self) -> bool:
-        return bool(self._cancels)
-
-    def _finished(self, generation: int, answer, error: str) -> None:
-        self._cancels.pop(generation, None)
-        if generation != self._generation or self.target is None:
-            return                                     # another deck, or the page moved on
-        if isinstance(answer, dict):
-            self.clear(answer['not_declared'])
-        elif error:
-            self.clear(f'Could not read the zones and layers: {error}')
-        elif self.view_sha256 is not None and answer[0]['view_sha256'] != self.view_sha256:
-            self.clear(REPLACED)
-        else:
-            self.set_data(answer[0])
-        self.changed.emit()
 
     # ---- the picture and the tables
     def clear(self, message: str) -> None:

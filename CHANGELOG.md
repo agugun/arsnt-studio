@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Init QC: add a **Mobile Water** tab with the water above its critical saturation above the OWC, per equilibration region, from Core's `arsnt deck init-mobile-water` (agugun/arsnt#766): a plot by depth, a table and its CSV; nothing is judged (#306)
+
 - Init QC: add a **By Zone / Layer** tab with the cells, pore volume, fluids in place and region numbers of the initial state per stored zone and per layer, from Core's `arsnt deck init-zones` (agugun/arsnt#757): a bar plot, two tables and their CSV, read when the tab is opened (#304)
 
 - Synchronize Studio with Core Contract 1 / schema 29 (`a58544d`, 46 declared commands): accept additive schemas 28–29 read-only in `backend.py`, record canonical `tests/fixtures/contract-1-schema-29.json`, update cross-repo contract/release-gate/live-pair suites (schema 26→29 upgrade gate, schema 30 refusal), refresh `docs/COMPATIBILITY.md`, and qualify clean-venv paired Core + Studio wheel/sdist installs (#302, #108)

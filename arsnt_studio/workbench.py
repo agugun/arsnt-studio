@@ -1112,8 +1112,8 @@ class NativeQCWorkbench(QWidget):
 
     def stop_workbench(self):
         self.sim_state.stop_reads()                         # #252 D1: no Core read outlives the window
-        self.stored_init.initial_state.stop_reads()
-        self.stored_init.init_zones.stop_reads()
+        for tab in self.stored_init.core_tabs:
+            tab.stop_reads()
         self._leave_stored_view()
         self.server.stop()
         self._reset_session_view()
