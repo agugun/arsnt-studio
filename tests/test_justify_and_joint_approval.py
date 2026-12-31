@@ -290,6 +290,52 @@ def test_the_workbench_locks_approval_on_unread_findings(window, core, rows, err
     assert not wb.approve_btn.isEnabled() and (error or 'out of form') in wb.board_label.text()
 
 
+# ---------------------------------------------------------------- what blocks (#320)
+BLOCKING = {**finding(C, 'mandatory', 'NTG within 0-1', 'fail'), 'blocks_approval': True}
+
+
+def test_only_core_says_what_blocks(qtbot):
+    form = wj.JustificationForm()
+    qtbot.addWidget(form)
+    form.show_findings([finding(C, 'mandatory', 'NTG', 'fail')])         # an older Core doesn't block on it
+    assert form.complete()
+    form.show_findings([finding(), BLOCKING])
+    form.fields[A].setText('sealing')
+    assert form.blocked() and not form.complete()
+    with pytest.raises(ValueError):
+        wj.parse([{**finding(), 'blocks_approval': 'yes'}])
+
+
+def test_a_blocking_finding_locks_the_dialog(window, monkeypatch):
+    readiness_gives(window, monkeypatch, [BLOCKING])
+    select_pending(window, 102)
+    seen = []
+
+    def act(dialog):
+        next(e for e in dialog.findChildren(QLineEdit) if 'to confirm' in e.placeholderText()).setText('approve')
+        seen.extend(button(dialog, b).isEnabled() for b in ('Confirm', 'Copy'))
+    in_dialog(act)
+    window.open_decision_dialog(reject=False)
+    assert seen == [False, False]
+
+
+def test_a_blocking_finding_locks_approving_together(qtbot, window):
+    dialog = ja.JointApprovalDialog(pair(window), lambda e: ([BLOCKING] if e.target[1] == 'geo' else [], ''))
+    qtbot.addWidget(dialog)
+    for box in dialog.boxes:
+        box.setChecked(True)
+    dialog.confirm.setText('approve')
+    assert not dialog.run_btn.isEnabled()
+
+
+def test_a_blocking_finding_locks_the_workbench(window, core):  # noqa: F811
+    with_findings(core, [BLOCKING])
+    wb = load(window, core)
+    wb.confirm_input.setText('SPE1_Oil v2')
+    wb.decision_comment.setText('NTG above 1')
+    assert not wb.approve_btn.isEnabled() and wb.reject_btn.isEnabled()
+
+
 # ---------------------------------------------------------------- a real Core
 @pytest.fixture
 def paired(tmp_path, monkeypatch, qtbot):
@@ -413,3 +459,19 @@ def test_a_real_workbench_takes_one(paired):
         server.shutdown()
         server.server_close()
     assert statuses(paired) == ['qc_ready', 'approved'], paired.said
+
+
+@pytest.mark.real_core
+def test_a_real_core_marks_what_blocks(paired):
+    """A failed mandatory check in the submission's QC findings: Core says it blocks, and Studio locks Approve."""
+    from arsnt.core import warning_review
+    if 'blocks_approval' not in warning_review.FIELDS:
+        pytest.skip('this ARSNT Core blocks on no check (agugun/arsnt#818)')
+    report = paired.connection.file_store / 'qc'
+    (report / 'qc_summary.json').write_text(json.dumps({'version_id': paired.g, 'findings': [
+        {'area': 'properties', 'check': 'NTG within 0-1', 'status': 'fail', 'detail': '1.2'}]}))
+    rows, why = paired._core_findings(next(e for e in paired._joint_candidates() if e.target[1] == 'geo'))
+    assert why == '' and [r['blocks_approval'] for r in rows] == [True]
+    versions = paired._joint_candidates()
+    assert paired.execute_joint_approval(versions) is None
+    assert 'mandatory QC check' in paired.said[-1] and statuses(paired) == ['qc_ready', 'qc_ready']
