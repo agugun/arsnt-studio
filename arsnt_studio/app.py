@@ -34,6 +34,8 @@ from . import study_readiness as sr
 from . import remaster_view as rv
 from .graph_view import WorkflowGraphPage
 from . import review_decision as rd
+from . import joint_approval as ja
+from . import warning_justifications as wj
 from .workbench import NativeQCWorkbench, nothing_recorded, run_interactive_decision
 
 
@@ -402,6 +404,11 @@ class Studio(QMainWindow):
         self.approve_review_btn.clicked.connect(lambda: self.open_decision_dialog(reject=False))
         self.reject_review_btn = QPushButton('Reject…')
         self.reject_review_btn.clicked.connect(lambda: self.open_decision_dialog(reject=True))
+        self.approve_together_btn = QPushButton('Approve together…')
+        self.approve_together_btn.setIcon(make_icon('pending'))
+        self.approve_together_btn.setToolTip('Approve two or more waiting model versions: all or none')
+        self.approve_together_btn.clicked.connect(self.open_joint_approval)
+        pend_bar.addWidget(self.approve_together_btn)
         pend_bar.addStretch()
         pending_layout.addLayout(pend_bar)
         pend_bar = QHBoxLayout()            # a second row: the page fits a narrow window (#32)
@@ -1622,6 +1629,7 @@ class Studio(QMainWindow):
         self.approve_review_btn.setEnabled(active and e is not None and e.approve)
         self.reject_review_btn.setEnabled(active and e is not None and e.reject)
         self._show_review_decision(e)
+        self.approve_together_btn.setEnabled(active and len(self._joint_candidates()) >= 2)
         self.open_workbench_btn.setEnabled(active and is_model)
         can_ri = active and pending is not None and (
             pending['review'] == 'Initial state' or (is_model and pending['kind'] == 'geo')
@@ -1640,6 +1648,30 @@ class Studio(QMainWindow):
         return rd.eligibility(self.current, (pending['review'], pending['kind'], pending['core_id']),
                               fresh=self.board_fresh, connected=self.reader is not None,
                               stale_reason=getattr(self, 'stale_reason', ''))
+
+    def _joint_candidates(self):
+        return ja.candidates(self.current, fresh=self.board_fresh, connected=self.reader is not None)
+
+    def _core_findings(self, e) -> tuple[list[dict], str]:
+        """What QC found for the version e shows, as Core lists it, and why it couldn't be read ('' when it was).
+        Core refuses an approval without a justification it needs, so a failed read never lets one through."""
+        _, kind, version_id = e.target
+        try:
+            target = readiness.target_for(self.current, kind, version_id)
+            if target is None:
+                raise ValueError('the version is not on the board')
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                data = self.reader.read_review_readiness(target)
+            finally:
+                QApplication.restoreOverrideCursor()
+            if not wj.declared_by(self.reader.contract):
+                return [], ''                    # an older Core: it asks for none
+            if data.get(wj.FIELD) is None:       # not as submitted: Core's guard says why
+                raise ValueError(data['legacy_review']['message'])
+            return wj.parse(data[wj.FIELD]), ''
+        except Exception as exc:
+            return [], f"What QC found could not be read ({str(exc).rstrip('.')}). ARSNT Core checks it again."
 
     def _show_review_decision(self, e):
         if e is None:
@@ -2953,6 +2985,16 @@ class Studio(QMainWindow):
             warn.setWordWrap(True)
             layout.addWidget(warn)
 
+        justify = wj.JustificationForm(dialog)               # why each material warning is acceptable (#318)
+        if is_model and not reject:
+            rows, why = self._core_findings(before)
+            justify.show_findings(rows)
+            layout.addWidget(justify)
+            if why:
+                unread = QLabel(f'⚠ {why}')
+                unread.setWordWrap(True)
+                layout.addWidget(unread)
+
         comment_edit = QLineEdit(dialog)
         comment_edit.setPlaceholderText('Required reason for rejection…' if reject else 'Optional review comment…')
         confirm_edit = QLineEdit(dialog)
@@ -2988,18 +3030,21 @@ class Studio(QMainWindow):
                 cmd = self.reader.review_decision_shell_command(
                     pending['review'], pending['kind'], pending['core_id'], action,
                     comment=comment_edit.text(), shown=rd.shown(before),     # what this dialog shows (#71)
+                    justifications=justify.justifications(),
                 )
                 cmd_view.setPlainText(cmd)
                 valid_cmd = True
             except Exception as exc:
                 cmd_view.setPlainText(str(exc))
                 valid_cmd = False
+            valid_cmd = valid_cmd and justify.complete()
             copy_btn.setEnabled(valid_cmd)
             typed = confirm_edit.text().strip().lower()
             run_btn.setEnabled(valid_cmd and typed == confirm_word)
 
         comment_edit.textChanged.connect(refresh_cmd)
         confirm_edit.textChanged.connect(refresh_cmd)
+        justify.changed.connect(refresh_cmd)
         refresh_cmd()
 
         def do_execute():
@@ -3008,7 +3053,7 @@ class Studio(QMainWindow):
             ok = self.execute_review_decision(
                 pending['review'], pending['kind'], pending['core_id'], action,
                 confirm_word=confirm_edit.text().strip().lower(),
-                comment=comment_edit.text(), before=before,
+                comment=comment_edit.text(), before=before, justifications=justify.justifications(),
             )
             if ok or ok is None:            # None: refused, the target moved on; the dialog's target is gone
                 dialog.accept()
@@ -3025,7 +3070,8 @@ class Studio(QMainWindow):
                 try:                        # built again, with Core's contract read now: Core may be upgraded
                     text = self.reader.review_decision_shell_command(
                         pending['review'], pending['kind'], pending['core_id'], action,
-                        comment=comment_edit.text(), shown=rd.shown(before), fresh=True)
+                        comment=comment_edit.text(), shown=rd.shown(before), fresh=True,
+                        justifications=justify.justifications())
                 except Exception as exc:
                     QMessageBox.warning(self, 'Not copied', f'Nothing was copied: {exc}')
                     return
@@ -3054,7 +3100,8 @@ class Studio(QMainWindow):
                           'reject' if action.startswith('reject') else 'approve')
 
     def execute_review_decision(self, review_type: str, kind: str, target_id: int, action: str, *,
-                                confirm_word: str, comment: str | None = None, before=None) -> bool | None:
+                                confirm_word: str, comment: str | None = None, before=None,
+                                justifications: dict[str, str] | None = None) -> bool | None:
         """Record a human decision through Core's CLI, after reading the study again: if the target or what the
         engineer saw about it (before, an rd.Eligibility) changed, nothing is recorded and None is returned."""
         if not self.board_fresh or self.reader is None or self.connection is None or self.current is None:
@@ -3073,11 +3120,16 @@ class Studio(QMainWindow):
             program, args = self.reader.review_decision_command(
                 review_type, kind, target_id, action, comment=comment,
                 shown=rd.shown(before),     # Core refuses if what the engineer saw changed (agugun/arsnt#339, #71)
+                **({'justifications': justifications} if justifications else {}),
             )
         except Exception as exc:
             QMessageBox.warning(self, 'Cannot record decision', str(exc))
             return False
-        self._log_info(f'Recording human review decision via ARSNT Core ({action} {kind} #{target_id})…')
+        return self._run_decision(program, args, confirm_word, f'{action} on {kind} #{target_id}')
+
+    def _run_decision(self, program, args, confirm_word: str, what: str) -> bool | None:
+        """Give Core the engineer's word: True when recorded, None when refused or not known, False when not run."""
+        self._log_info(f'Recording human review decision via ARSNT Core ({what})…')
         try:
             ok, output = run_interactive_decision(program, args, self.connection.working_dir, confirm_word)
         except Exception as exc:
@@ -3097,9 +3149,40 @@ class Studio(QMainWindow):
             self.refresh()
             return None
         self._log_info(f'Decision recorded: {output}')
-        self.statusBar().showMessage(f'Recorded {action} on {kind} #{target_id}')
+        self.statusBar().showMessage(f'Recorded {what}')
         self.refresh()
         return True
+
+    def open_joint_approval(self):
+        versions = self._joint_candidates()
+        if not self.board_fresh or self.reader is None or self.process is not None or len(versions) < 2:
+            return
+        dialog = ja.JointApprovalDialog(versions, self._core_findings, self)
+        if dialog.exec() == QDialog.Accepted:
+            self.execute_joint_approval(dialog.chosen(), comment=dialog.comment.text(),
+                                        justifications=dialog.justifications())
+
+    def execute_joint_approval(self, versions, *, comment: str | None = None,
+                               justifications: dict[str, str] | None = None) -> bool | None:
+        """Approve versions (rd.Eligibility, as shown) through Core, all or none, after reading the study again."""
+        for before in versions:
+            why = self._recheck_decision(before.target, 'approve', before)
+            if why:
+                QMessageBox.warning(self, 'Not recorded', f"Nothing was recorded: {why.rstrip('.')}.\n\nThe board is "
+                                    'refreshed: look at the versions again before deciding.')
+                self._log_info(f'Joint approval not recorded: {why}')
+                self.refresh()
+                return None
+        try:
+            shown = [(e, rd.shown(e)) for e in versions]
+            program, args = self.reader.approve_together_command(
+                [(e.target[1], e.target[2], s.get('qc_report'), s.get('submitted')) for e, s in shown],
+                comment=comment, justifications=justifications)
+        except Exception as exc:
+            QMessageBox.warning(self, 'Cannot record decision', str(exc))
+            return False
+        return self._run_decision(program, args, ja.WORD,
+                                  'approval of ' + ', '.join(f'{e.target[1]} #{e.target[2]}' for e in versions))
 
     def open_selected_workbench(self):
         pending = self.selected_pending_review()

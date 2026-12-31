@@ -36,6 +36,7 @@ from .init_view import NativeInitQCView
 from .backend import Connection
 from .review_client import ReviewClient, ReviewClientError
 from .theme import make_icon, status_colors
+from .warning_justifications import JustificationForm, parse as parse_findings
 
 WORKBENCH_URL_RE = re.compile(r'http://127\.0\.0\.1:(\d+)/\?version_id=(\d+)#token=([A-Za-z0-9_-]+)')
 CONFIRM_WORDS = frozenset({'approve', 'accept', 'reject'})
@@ -667,6 +668,10 @@ class NativeQCWorkbench(QWidget):
         self.board_label.setVisible(False)
         app_layout.addWidget(self.board_label)
 
+        self.justify_form = JustificationForm(height=150)       # what QC found, and why it is acceptable (#318)
+        self.justify_form.changed.connect(self._update_decision_buttons)
+        app_layout.addWidget(self.justify_form)
+
         note_row = QHBoxLayout()
         note_row.setSpacing(6)
         note_row.addWidget(QLabel('Note / reason:'))
@@ -1156,6 +1161,8 @@ class NativeQCWorkbench(QWidget):
         self.decision_header.setText('No model loaded.')
         self._shown_decision = None
         self._shown_submission = (None, None)
+        self._findings_error = ''
+        self.justify_form.show_findings([])
         self.blocker_label.setVisible(False)
         self.confirm_input.clear()
         self.decision_comment.clear()
@@ -3350,6 +3357,12 @@ class NativeQCWorkbench(QWidget):
             self.confirm_input.clear()     # typed for what was shown before: type it again for this (#69 review)
         self.decision_header.setText(f'Decision on {kind} {name} v{ver} (version ID {self._version_id}) '
                                      f'[{status}]')
+        self._findings_error = dec.get('findings_error') or ''
+        try:
+            found = parse_findings(dec.get('findings') or []) if status == 'qc_ready' else []
+        except ValueError as exc:
+            found, self._findings_error = [], str(exc)
+        self.justify_form.show_findings(found)
         self.confirm_label.setText(f"Type '{confirm_text}':")
         self.confirm_input.setPlaceholderText(f"Type '{confirm_text}' to unlock")
 
@@ -3380,7 +3393,7 @@ class NativeQCWorkbench(QWidget):
     def _show_board(self, board):
         """Studio's guards (stale, disconnected, superseded, gone, a change comment Core's panel doesn't list yet)
         and a missing QC report, beside Core's own state."""
-        lines = []
+        lines = [f'⚠ {self._findings_error}'] if self._findings_error else []
         if self._meta is not None and not self._meta.get('qc_report', True):
             lines.append("⚠ No QC report recorded: Core records no decision on this version.")
         if self._board_has_another_report(board):
@@ -3416,10 +3429,12 @@ class NativeQCWorkbench(QWidget):
             and bool(dec.get('can_decide'))
         self.confirm_input.setEnabled(ready)
         self.decision_comment.setEnabled(ready)
+        self.justify_form.set_editable(ready)
         confirm_ok = ready and (self.confirm_input.text().strip() == (dec.get('confirm_text') or ''))
         has_blockers = bool(dec.get('blockers'))
         has_reason = bool(self.decision_comment.text().strip())
-        self.approve_btn.setEnabled(confirm_ok and not has_blockers and (board is None or board.approve))
+        self.approve_btn.setEnabled(confirm_ok and not has_blockers and (board is None or board.approve)
+                                    and not self._findings_error and self.justify_form.complete())
         self.reject_btn.setEnabled(confirm_ok and has_reason and (board is None or board.reject))
 
     def _submit_decision(self, action: str):
@@ -3444,6 +3459,7 @@ class NativeQCWorkbench(QWidget):
                 confirm=self.confirm_input.text().strip(),
                 comment=self.decision_comment.text().strip(),
                 qc_report_file_id=report, qc_ready_at=submitted,
+                justifications=self.justify_form.justifications() if action == 'approve' else None,
             )
         except ReviewClientError as exc:
             # say why, show the version as Core has it now, never resend (#69)
