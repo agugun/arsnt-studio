@@ -14,6 +14,7 @@ from .backend import Connection, StudyReader
 from .fluid_view import _Signals
 from . import init_data as idata
 from .init_state_view import NativeInitStateView
+from .init_zones_view import NativeInitZonesView
 from .plot_canvas import NativePlotCanvas
 
 
@@ -248,6 +249,8 @@ class NativeInitQCView(QWidget):
         self.initial_state = NativeInitStateView(self)  # #298: read from Core when its tab is opened
         self.initial_state.open_geo_cell.connect(self.open_geo_cell)
         self.plot_tabs.addTab(self.initial_state, 'Initial State')
+        self.init_zones = NativeInitZonesView(self)     # #304: likewise
+        self.plot_tabs.addTab(self.init_zones, 'By Zone / Layer')
         self.plot_tabs.currentChanged.connect(self._follow_initial_state)
 
         cov_page = QWidget()                            # #281 D2: the range chart, one table and column at a time
@@ -381,6 +384,7 @@ class NativeInitQCView(QWidget):
         for canvas in self._all_canvases:
             canvas.set_theme(theme)
         self.initial_state.set_theme(theme)
+        self.init_zones.set_theme(theme)
 
     def reset_zoom(self) -> None:
         current = self.plot_tabs.currentWidget()
@@ -613,6 +617,7 @@ class NativeInitQCView(QWidget):
     def clear(self, message: str = 'No initialization / FIP QA/QC dataset loaded.') -> None:
         self._dataset = None
         self.initial_state.invalidate()
+        self.init_zones.invalidate()
         self.header_label.setText(message)
         self.summary_label.setText('')
         self.notice_label.setText('')
@@ -644,6 +649,7 @@ class NativeInitQCView(QWidget):
     def set_dataset(self, dataset: dict) -> None:
         self._dataset = dataset
         self.initial_state.invalidate()
+        self.init_zones.invalidate()
         deck = dataset['deck']
         counts = dataset['counts']
         gate = dataset['acceptance_gate']
@@ -825,14 +831,15 @@ class NativeInitQCView(QWidget):
             self.pv_depth_canvas.clear(f'EQLNUM {eqlnum}: no pore volume bins.')
 
     def _follow_initial_state(self, *_args) -> None:
-        """The Initial State tab reads the view this page shows, once the tab is open (#298)."""
-        if self._dataset is None or self.plot_tabs.currentWidget() is not self.initial_state:
+        """The Initial State and By Zone / Layer tabs read the view this page shows, once open (#298, #304)."""
+        tab = self.plot_tabs.currentWidget()
+        if self._dataset is None or tab not in (self.initial_state, self.init_zones):
             return
         iv = self._dataset['init_view']
         if iv['status'] != 'available':
-            self.initial_state.invalidate(f"No initial state: {iv.get('reason') or iv['status']}")
-        elif self.target is not None and self.initial_state.target != self.target:
-            self.initial_state.load(*self.target, view_sha256=iv.get('view_sha256'))
+            tab.invalidate(f"No initial state: {iv.get('reason') or iv['status']}")
+        elif self.target is not None and tab.target != self.target:
+            tab.load(*self.target, view_sha256=iv.get('view_sha256'))
 
     def _share_region(self, source: QComboBox) -> None:
         """The region chosen on one tab is the region of the others that have it."""

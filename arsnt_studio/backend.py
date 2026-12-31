@@ -995,8 +995,27 @@ class StudyReader:
                         and type(region[1]) is int):
                     raise ValueError('A region is a keyword and an integer value.')
                 args += ['--region', f'{region[0]}={region[1]}']
+        result = self._ask_core(args, lambda: check_state_declaration(self.contract, owner), what, cancel)
+        if step is None:
+            return parse_listing(result.stdout, result.returncode, ident, result.stderr, owner=owner)
+        return parse_slice(result.stdout, result.returncode, ident, step, keyword, axis, index, result.stderr,
+                           region=region, owner=owner)
+
+    def read_init_zones(self, deck_id: int, cancel: 'CoreCancel | None' = None) -> dict:
+        """Fluids in place and region numbers of a deck's initial state by zone and by layer, from Core (#304,
+        agugun/arsnt#757)."""
+        from .init_zones_data import check_zones_declaration, parse_zones
+
+        if type(deck_id) is not int or deck_id <= 0:
+            raise ValueError('Deck ID must be a positive integer.')
+        args = ['--config', str(self.connection.config), 'deck', 'init-zones', str(deck_id), '--json']
+        result = self._ask_core(args, lambda: check_zones_declaration(self.contract), 'zones and layers', cancel)
+        return parse_zones(result.stdout, result.returncode, deck_id, result.stderr)
+
+    def _ask_core(self, args: list[str], check, what: str, cancel):
+        """One Core command's result: the CLI verified and its declaration checked first, the workspace unchanged."""
         executable = self._verified_cli()
-        check_state_declaration(self.contract, owner)
+        check()
         if Connection.load(self.connection.config) != self.connection:
             raise ValueError('Workspace storage paths changed. Reopen the configuration.')
         try:
@@ -1007,10 +1026,7 @@ class StudyReader:
             raise ValueError(f'Unable to read the {what} from ARSNT Core.') from exc
         if Connection.load(self.connection.config) != self.connection:
             raise ValueError('Workspace storage paths changed during the read. Reopen the configuration.')
-        if step is None:
-            return parse_listing(result.stdout, result.returncode, ident, result.stderr, owner=owner)
-        return parse_slice(result.stdout, result.returncode, ident, step, keyword, axis, index, result.stderr,
-                           region=region, owner=owner)
+        return result
 
     def read_init_qc_data(self, deck_id: int) -> dict:
         """Read one declared initialization & FIP QA/QC dataset. Run on a worker with its own StudyReader."""
