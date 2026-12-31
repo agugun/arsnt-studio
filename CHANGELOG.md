@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Record the pinned Core–Studio read-only integration checkpoint and outstanding release gates with a reproducible disposable audit driver; no production change (#310)
+
 - Refresh canonical `tests/fixtures/contract-1-schema-29.json` from Core `7d68841` (48 declared commands, adding `deck init-zones` and `deck init-mobile-water`), add cross-repo `NotDeclared` degradation tests for `deck init-state`/`init-zones`/`init-mobile-water`, and update `docs/COMPATIBILITY.md` with paired RC wheel qualification (#308, #108)
 
 - Init QC: add a **Mobile Water** tab with the water above its critical saturation above the OWC, per equilibration region, from Core's `arsnt deck init-mobile-water` (agugun/arsnt#766): a plot by depth, a table and its CSV; nothing is judged (#306)
