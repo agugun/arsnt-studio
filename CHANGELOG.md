@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Record the pinned Core–Studio read-only integration checkpoint and outstanding release gates with a reproducible disposable audit driver; no production change (#310)
+
 - Refresh canonical `tests/fixtures/contract-1-schema-29.json` from Core `7d68841` (48 declared commands, adding `deck init-zones` and `deck init-mobile-water`), add cross-repo `NotDeclared` degradation tests for `deck init-state`/`init-zones`/`init-mobile-water`, and update `docs/COMPATIBILITY.md` with paired RC wheel qualification (#308, #108)
 
 - Add a focused, opt-in real OPM Flow SPE1/SPE9 initialization-to-Studio verification job with pinned Core, read-only adapter and CSV checks, and pending engineering acceptance (#312)
