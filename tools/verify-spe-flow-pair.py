@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gc
 import hashlib
 import io
 import json
@@ -32,9 +33,13 @@ def snapshot(root):
     # the database's shared-memory sidecar without modifying database content.
     # Exclude only that exact sidecar: the database, WAL, rollback journal,
     # and every stored engineering artifact remain subject to byte comparison.
-    shm = root / 'opm.db-shm'
+    # Core's test templates leave connections open in this process. Close them first: closed by the garbage collector
+    # between two snapshots, the last one would fold the WAL into the database. With none open, a read-only reader
+    # leaves an empty WAL behind: no content, so no change. A WAL that holds anything is compared (#322).
+    gc.collect()
+    shm, wal = root / 'opm.db-shm', root / 'opm.db-wal'
     return {str(p.relative_to(root)): sha(p) for p in root.rglob('*')
-            if p.is_file() and p != shm}
+            if p.is_file() and p != shm and not (p == wal and p.stat().st_size == 0)}
 
 
 def csv_rows(text):

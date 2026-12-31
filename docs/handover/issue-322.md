@@ -11,6 +11,10 @@
 - **`tests/test_justify_and_joint_approval.py`:** the fixture has these now, so the helper removes them to stand for an
   older Core, where it added them before.
 - **`SPE1 SPE9 Flow pair` job:** Core pin moves from `9c3d29a` to `541eb81`.
+- **`tools/verify-spe-flow-pair.py`, `snapshot`** (used by both pair scripts): closes the connections Core's test
+  templates left open in the check's own process, and ignores an **empty** `opm.db-wal`. CI failed once on that file: when
+  no other connection is open, SQLite leaves an empty one after a read-only read. The database was identical. A WAL with
+  content, the database and every other file are compared as before.
 - No change to the app.
 
 ## Evidence (local, 2026-12-31, OPM Flow 2026.04, offscreen)
