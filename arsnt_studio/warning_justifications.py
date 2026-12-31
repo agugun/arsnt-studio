@@ -11,6 +11,8 @@ from PySide6.QtWidgets import QFrame, QLabel, QLineEdit, QScrollArea, QVBoxLayou
 FIELD = 'qc_findings'
 WORDS = {'mandatory': 'Mandatory check', 'material': 'Material warning', 'advisory': 'Advisory'}
 
+BLOCKS = '. It blocks approval: the version is corrected and resubmitted, or rejected.'
+
 
 def declared_by(contract: dict | None) -> bool:
     """Whether Core's `review readiness` gives the findings."""
@@ -23,7 +25,8 @@ def parse(rows) -> list[dict]:
     if not isinstance(rows, list) or not all(
             isinstance(r, dict) and isinstance(r.get('finding'), str) and r['finding']
             and isinstance(r.get('text'), str) and isinstance(r.get('status'), str)
-            and type(r.get('needs_justification')) is bool for r in rows):
+            and type(r.get('needs_justification')) is bool
+            and type(r.get('blocks_approval', False)) is bool for r in rows):       # agugun/arsnt#818
         raise ValueError("Core's QC findings are out of form.")
     return rows
 
@@ -60,9 +63,10 @@ class JustificationForm(QScrollArea):
         layout = QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
-        # what needs an answer first, then failures, then the rest
-        for row in sorted(rows, key=lambda r: (not r['needs_justification'], r['status'] != 'fail')):
-            label = QLabel(describe(row))
+        # what blocks first, then what needs an answer, then failures, then the rest
+        for row in sorted(rows, key=lambda r: (not r.get('blocks_approval'), not r['needs_justification'],
+                                               r['status'] != 'fail')):
+            label = QLabel(describe(row) + (BLOCKS if row.get('blocks_approval') else ''))
             label.setTextFormat(Qt.PlainText)            # a modeler's text, never markup
             label.setWordWrap(True)
             label.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -80,14 +84,19 @@ class JustificationForm(QScrollArea):
         layout.addStretch()
         self.setWidget(body)
         self.setVisible(bool(rows))
-        self.setFixedHeight(min(self._height, 12 + 30 * len(rows) + 32 * len(self.fields)))
+        self.setFixedHeight(min(self._height, 12 + 30 * (len(rows) + self.blocked()) + 32 * len(self.fields)))
 
     def set_editable(self, on: bool):
         for field in self.fields.values():
             field.setEnabled(on)
 
+    def blocked(self) -> bool:
+        """Whether Core says a finding blocks the approval (a failed mandatory check)."""
+        return any(r.get('blocks_approval') for r in self._rows)
+
     def complete(self) -> bool:
-        return all(f.text().strip() for f in self.fields.values())
+        """Whether an approval can go to Core: nothing blocks it, and each justification is given."""
+        return not self.blocked() and all(f.text().strip() for f in self.fields.values())
 
     def justifications(self) -> dict[str, str]:
         return {k: f.text().strip() for k, f in self.fields.items() if f.text().strip()}

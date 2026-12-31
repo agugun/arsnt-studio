@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Approve stays locked, and says why, when Core marks a finding as blocking approval (a failed mandatory check, agugun/arsnt#818): in the decision dialog, Approve together and the QC workbench. Rejecting stays possible (#320)
+
 - Reviews and the QC workbench: approving shows what QC found for the submission, as Core lists it, with a field to justify each material warning (agugun/arsnt#815). **Approve together…** approves two or more waiting model versions with one confirmation, all or none (agugun/arsnt#814). Both need a Core that declares them; with an older one, approving a single version is as before (#318)
 
 - Run QC: the notice starts with a warning when Core reports that a run stopped before its simulation ended (agugun/arsnt#801), with the report step it reached, and the log table shows the percent of the simulated time. The opt-in real OPM Flow job moves to Core `9c3d29a` and adds a run stopped with `arsnt runs stop` and a killed run settled by a new session (#316)
