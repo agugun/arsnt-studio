@@ -1,0 +1,53 @@
+name: SPE1 SPE9 Flow pair
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/spe-flow-pair.yml'
+      - 'tools/verify-spe-flow-pair.py'
+permissions:
+  contents: read
+jobs:
+  flow-pair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CORE_SHA: a77aa7a4eba29dfe6d83cf81145aac90afd86bc7
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: studio
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: agugun/arsnt
+          ref: ${{ env.CORE_SHA }}
+          path: core
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: OPM Flow from the pinned Core checkout's installer
+        working-directory: core
+        run: |
+          if ! .github/scripts/opm-flow-from-docker.sh; then
+            sudo rm -rf /usr/local/bin/flow /opt/opm
+            .github/scripts/opm-flow-from-ppa.sh
+          fi
+          flow --version
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
+      - name: Install exact paired packages
+        run: python -m pip install -e 'core[dev,geo,opm,resqml]' -e 'studio[dev]'
+      - name: Core immutable capture and actual Flow comparison
+        working-directory: core
+        run: |
+          git rev-parse HEAD
+          python -c 'import opm.io.ecl'
+          python -m pytest -n 0 -vv -rs tests/test_spe1_spe9_fluid_verification.py
+      - name: Studio reads real Flow initialization outputs without mutation
+        run: python studio/tools/verify-spe-flow-pair.py --core core --core-sha "$CORE_SHA"
