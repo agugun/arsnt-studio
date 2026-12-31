@@ -1,6 +1,7 @@
-"""Opt-in: real OPM Flow simulation runs, stored by Core and read by Studio's own parsers (#314).
+"""Opt-in: real OPM Flow simulation runs, stored by Core and read by Studio's own parsers (#314, #316).
 
-SPE1 and SPE9 run to their end, one SPE1 run is killed partway and one is refused by Flow. Uses the pinned Core
+SPE1 and SPE9 run to their end. SPE1 is also killed partway, killed and settled by a new session, stopped with
+`arsnt runs stop`, and refused by Flow. Uses the pinned Core
 checkout's public test templates, with the suite's QC report stand-ins and test-only model and initial-state approvals
 in disposable workspaces: not an engineering acceptance, a native desktop check or a productivity measurement.
 """
@@ -17,6 +18,7 @@ import time
 from pathlib import Path
 
 pair = runpy.run_path(str(Path(__file__).with_name('verify-spe-flow-pair.py')))
+CUT = 'simulation_did_not_reach_its_end'
 git_head, snapshot, csv_rows = pair['git_head'], pair['snapshot'], pair['csv_rows']
 
 
@@ -42,8 +44,10 @@ def workspace(root, build):
     return cfg, config, built['deck_id']
 
 
-def run(cfg, deck_id, stop_at_step=None):
-    """Run the deck in Flow through Core's service; kill it once its log reaches a report step, if given."""
+def run(cfg, deck_id, stop_at_step=None, how='kill', config=None):
+    """Run the deck in Flow through Core's service, to its end or until its log reaches a report step. Then `how`:
+    'kill' kills it, 'new session' also leaves it to another service to settle, 'command' uses `arsnt runs stop`."""
+    from arsnt import cli
     from arsnt.servers.sim_server import SimService
     from arsnt.sim import runner
 
@@ -55,7 +59,23 @@ def run(cfg, deck_id, stop_at_step=None):
             while runner.progress(log).get('report_step', 0) < stop_at_step:
                 assert proc.poll() is None and time.monotonic() < end, 'Flow ended before it could be killed'
                 time.sleep(0.005)
-            proc.kill()
+            if how == 'command':
+                try:
+                    cli.main(['--config', str(config), 'runs', 'stop', str(run_id)])
+                except SystemExit as e:
+                    assert e.code == 0, ('arsnt runs stop', e.code)
+            else:
+                proc.kill()
+            if how != 'kill':
+                proc.wait(30)
+                other = SimService(cfg)
+                try:
+                    answer = other.wait(run_id, timeout_s=60)
+                    row = other._run(run_id)
+                finally:
+                    other.con.close()
+                assert row['status'] == 'failed', row
+                return row, answer
         answer = sim.wait(run_id, timeout_s=900)
         row = sim._run(run_id)
         assert row['status'] in ('stored', 'failed'), row
@@ -113,7 +133,10 @@ def read(root, config, row, complete):
         assert row['status'] == 'stored' and row['returncode'] == 0 and out['log_state'] == 'finished', out
         out['vectors'], out['points'] = compare(data, row['smspec_path'])
         assert data['numerical_diagnostics']['status'] == 'available'
+        assert evq['simulation_ended'] is True and CUT not in data['scope_gaps'], out
         out['material_balance'] = {p['phase']: p['status'] for p in data['material_balance']['phases']}
+        # tested, whatever the verdict: that is the engineer's to read
+        assert {'oil', 'water', 'gas'} <= {p for p, s in out['material_balance'].items() if s != 'not_tested'}, out
         out['csv_data_rows'] = {k: csv_rows(f(data)) for k, f in (
             ('numerical', sim_data.export_numerical_csv), ('material_balance', sim_data.export_material_balance_csv),
             ('summary_checks', sim_data.export_summary_checks_csv),
@@ -129,6 +152,7 @@ def read(root, config, row, complete):
         assert row['status'] == 'failed' and row['returncode'] != 0 and out['log_state'] != 'finished', out
         assert data['series'] == {} and data['counts']['total_points'] == 0
         assert 'no_summary_results' in data['scope_gaps']
+        assert evq['simulation_ended'] is False and CUT in data['scope_gaps'], out
     after = snapshot(root)
     assert before == after, ('Studio reads changed files', sorted(k for k in before.keys() | after.keys()
                                                                   if before.get(k) != after.get(k)))
@@ -185,6 +209,12 @@ def main():
                 row, answer = run(cfg, deck_id, stop_at_step=3)
                 assert answer['ok'] is False
                 show('SPE1 killed partway', t0, read(root, config, row, complete=False))
+                for case, how, note in (('SPE1 killed, settled by a new session', 'new session', 'it stopped before'),
+                                        ('SPE1 stopped with arsnt runs stop', 'command', 'stopped by')):
+                    t0 = time.monotonic()
+                    row, answer = run(cfg, deck_id, stop_at_step=3, how=how, config=config)
+                    assert note in (row['note'] or ''), row['note']
+                    show(case, t0, read(root, config, row, complete=False))
                 t0, cfg.flow_bin = time.monotonic(), refusing_flow(root, flow)
                 row, answer = run(cfg, deck_id)
                 assert answer['ok'] is False

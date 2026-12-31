@@ -330,8 +330,13 @@ class NativeSimQCView(QWidget):
             and int((mb.get('counts') or {}).get('fail', 0) or 0) > 0
             else ''
         )
+        cut = ''
+        if 'simulation_did_not_reach_its_end' in (dataset.get('scope_gaps') or []):    # Core's finding (agugun/arsnt#801)
+            step, steps = log_diag.get('report_step'), log_diag.get('report_steps')
+            at = f' (report step {step} of {steps})' if step is not None and steps is not None else ''
+            cut = f'SIMULATION STOPPED BEFORE ITS END{at} · '
         self.notice_label.setText(
-            f"{sc_fail}{mb_fail}Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
+            f"{cut}{sc_fail}{mb_fail}Read-only Core snapshot ({dataset['stored_source_fingerprint'][:36]}…) · "
             f"{qc_note} · scope gaps: {gaps}"
         )
 
@@ -483,7 +488,8 @@ class NativeSimQCView(QWidget):
         else:
             for label, key in (
                 ('State', 'state'), ('Report step', 'report_step'), ('Total report steps', 'report_steps'),
-                ('Simulated date', 'date'), ('Total days', 'total_days'), ('Sim time (s)', 'sim_s'),
+                ('Simulated date', 'date'), ('Total days', 'total_days'), ('Simulated time done (%)', 'pct'),
+                ('Sim time (s)', 'sim_s'),
             ):
                 QTreeWidgetItem(self.log_table, [label, _fmt(log_diag.get(key))])
             errors = log_diag.get('errors') or []

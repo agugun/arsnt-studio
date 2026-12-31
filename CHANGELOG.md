@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run QC: the notice starts with a warning when Core reports that a run stopped before its simulation ended (agugun/arsnt#801), with the report step it reached, and the log table shows the percent of the simulated time. The opt-in real OPM Flow job moves to Core `9c3d29a` and adds a run stopped with `arsnt runs stop` and a killed run settled by a new session (#316)
+
 - The opt-in real OPM Flow job also runs simulations: SPE1 and SPE9 to their end, one killed partway and one Flow refuses, stored by Core and read by Studio's own parsers, with every stored value compared with Flow's summary file and no file changed by the reads; its Core pin is refreshed (#314)
 
 - Record the pinned Core–Studio read-only integration checkpoint and outstanding release gates with a reproducible disposable audit driver; no production change (#310)

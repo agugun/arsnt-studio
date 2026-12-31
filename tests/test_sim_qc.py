@@ -867,3 +867,34 @@ def test_native_sim_qc_view_lifecycle_bar_and_resinsight_handoff(qtbot):
 
 
 
+
+
+# --- A run that stopped before its simulation ended (#316) ---
+
+def test_native_sim_qc_view_says_first_that_a_stored_run_stopped_partway(qtbot):
+    view = NativeSimQCView()
+    qtbot.addWidget(view)
+    view.set_dataset(_done_dataset(7))                  # an older Core, or a complete run: nothing is claimed
+    assert 'STOPPED' not in view.notice_label.text()
+
+    ds = _done_dataset(7)
+    ds['log_diagnostics'].update(state='running', report_step=11, report_steps=123, pct=8.9)
+    ds['scope_gaps'].append('simulation_did_not_reach_its_end')
+    view.set_dataset(ds)
+    assert view.notice_label.text().startswith(
+        'SIMULATION STOPPED BEFORE ITS END (report step 11 of 123) · Read-only Core snapshot')
+    assert ['Simulated time done (%)', '8.9'] in _tree_rows(view.log_table)
+
+    ds['log_diagnostics'].update(report_step=None, report_steps=None)          # stopped before its first step
+    view.set_dataset(ds)
+    assert view.notice_label.text().startswith('SIMULATION STOPPED BEFORE ITS END · ')
+
+
+def test_studio_leaves_it_to_core_whether_a_run_stopped_partway(qtbot):
+    view = NativeSimQCView()
+    qtbot.addWidget(view)
+    ds = _done_dataset(7)                               # still running: Core reports no gap
+    ds['run']['status'] = ds['execution_vs_qc']['execution_status'] = 'running'
+    ds['execution_vs_qc']['simulation_ended'] = False
+    view.set_dataset(ds)
+    assert 'STOPPED' not in view.notice_label.text()
