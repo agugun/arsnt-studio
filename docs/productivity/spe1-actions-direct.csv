@@ -1,0 +1,62 @@
+step,app,action,class,reason,evidence
+setup,terminal,arsnt workspace create ~/ars-agents --client none,administrative,setup,run
+setup,terminal,arsnt samples fetch --for spe1,administrative,setup,run
+setup,terminal,arsnt study init MyFirstStudy --sample spe1,administrative,setup,run
+setup,terminal,arsnt-studio (start Studio),administrative,setup,driven
+data,terminal,arsnt data from-deck MyFirstStudy SPE1CASE1.DATA --complete,administrative,operate,run
+fluid,studio,click Workflow in the Project Tree,administrative,navigation,driven
+fluid,studio,select the fluid row,administrative,navigation,driven
+fluid,studio,click Build Fluid (Core),administrative,operate,driven
+fluid,studio,click Yes (Run ARSNT workflow action),administrative,confirmation,driven
+fluid,studio,click Open Fluid QA/QC,administrative,navigation,driven
+fluid,studio,look at the stored fluid QA/QC (PVT tables and plots),engineering,look,code
+fluid,studio,click Approve…,administrative,confirmation,driven
+fluid,studio,type 'approve',administrative,confirmation,code
+fluid,studio,click Confirm & Approve,engineering,decide,code
+geo,studio,click Workflow in the Project Tree,administrative,navigation,driven
+geo,studio,select the geo row,administrative,navigation,driven
+geo,studio,click Build Geo (Core),administrative,operate,driven
+geo,studio,click Yes (Run ARSNT workflow action),administrative,confirmation,driven
+geo,studio,click Open Geological QA/QC,administrative,navigation,driven
+geo,studio,look at view layer_map,engineering,look,code
+geo,studio,look at view section,engineering,look,code
+geo,studio,look at view distributions,engineering,look,code
+geo,studio,look at view poroperm,engineering,look,code
+geo,studio,look at view diff_map,engineering,look,code
+geo,studio,look at view grid_summary,engineering,look,code
+geo,studio,look at view cells,engineering,look,code
+geo,studio,look at view revision_compare,engineering,look,code
+geo,studio,look at view property_stats,engineering,look,code
+geo,studio,type 'MyFirstStudy_Geo v1' in the decision bar,administrative,confirmation,code
+geo,studio,click Approve,engineering,decide,code
+res,studio,click Workflow in the Project Tree,administrative,navigation,verified
+res,studio,select the res row,administrative,navigation,verified
+res,studio,click Build Res (Core),administrative,operate,verified
+res,studio,click Yes (Run ARSNT workflow action),administrative,confirmation,verified
+res,studio,click Open Rock QA/QC,administrative,navigation,verified
+res,studio,look at view kr,engineering,look,code
+res,studio,type 'MyFirstStudy_Res v1' in the decision bar,administrative,confirmation,code
+res,studio,click Approve,engineering,decide,code
+well,studio,click Workflow in the Project Tree,administrative,navigation,verified
+well,studio,select the well row,administrative,navigation,verified
+well,studio,click Build Well (Core),administrative,operate,verified
+well,studio,click Yes (Run ARSNT workflow action),administrative,confirmation,verified
+well,studio,click Open Well QA/QC,administrative,navigation,verified
+well,studio,look at view schedule,engineering,look,code
+well,studio,look at view history,engineering,look,code
+well,studio,look at view cumulative,engineering,look,code
+well,studio,type 'MyFirstStudy_Wells v1' in the decision bar,administrative,confirmation,code
+well,studio,click Approve,engineering,decide,code
+deck,studio,click Workflow in the Project Tree,administrative,navigation,verified
+deck,studio,select the deck row,administrative,navigation,verified
+deck,studio,click Build Deck (Core),administrative,operate,verified
+deck,studio,click Yes (Run ARSNT workflow action),administrative,confirmation,verified
+deck,studio,click Inspect Init & FIP QA/QC,administrative,navigation,verified
+deck,studio,"look at the initial state (fluids in place, checks, depth profiles)",engineering,look,code
+deck,studio,click Accept initial state…,administrative,confirmation,verified
+deck,studio,type 'accept',administrative,confirmation,code
+deck,studio,click Confirm & Accept Initial State,engineering,decide,code
+run,studio,click Workflow in the Project Tree,administrative,navigation,verified
+run,studio,select the run row,administrative,navigation,verified
+run,studio,click Run Simulation (Flow),administrative,operate,verified
+run,studio,click Yes (Run ARSNT workflow action),administrative,confirmation,verified

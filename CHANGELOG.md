@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Check five direct Workflow evidence routes and track SPE1 action counts (#338)
+
+- Open pending Fluid, Geological, Rock and Well QA/QC from Workflow (#337)
+
+- Open pending initialization evidence directly from Workflow (#336)
+
 - Add a separate live SPE1 regression for native presentation interactions preserving adopted models, initialization acceptance and historical simulation evidence (#332)
 
 - Re-pin SPE1/SPE9 Flow qualification after guarded adoption; check the live contract against its fixture and exercise paired fresh/upgrade and failed-run reads (#330)
