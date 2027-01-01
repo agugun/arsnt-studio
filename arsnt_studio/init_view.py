@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from .backend import Connection, StudyReader
+from .export_menu import ExportMenuButton
 from .fluid_view import _Signals
 from . import init_data as idata
 from .init_state_view import NativeInitStateView
@@ -93,45 +94,35 @@ class NativeInitQCView(QWidget):
         root.addWidget(self.currency_label)
 
         ctrl = QHBoxLayout()
-        self.export_fip_btn = QPushButton('Export FIP CSV…')
-        self.export_fip_btn.setToolTip('Export stored field and regional Fluids-in-Place as CSV')
-        self.export_fip_btn.clicked.connect(self._export_fip_dialog)
-        self.export_fip_btn.setEnabled(False)
-        ctrl.addWidget(self.export_fip_btn)
-
-        self.export_components_btn = QPushButton('Export Components CSV…')
-        self.export_components_btn.setToolTip('Export linked deck component revisions as CSV')
-        self.export_components_btn.clicked.connect(self._export_components_dialog)
-        self.export_components_btn.setEnabled(False)
-        ctrl.addWidget(self.export_components_btn)
-
-        self.export_fip_closure_btn = QPushButton('Export FIP Closure CSV…')
-        self.export_fip_closure_btn.setToolTip('Export regional-vs-field FIP closure reconciliation as CSV')
-        self.export_fip_closure_btn.clicked.connect(self._export_fip_closure_dialog)
-        self.export_fip_closure_btn.setEnabled(False)
-        ctrl.addWidget(self.export_fip_closure_btn)
-
-        self.export_deck_checks_btn = QPushButton('Export Checks CSV…')
-        self.export_deck_checks_btn.setToolTip('Export Core deck/initialization consistency checks as CSV')
-        self.export_deck_checks_btn.clicked.connect(self._export_deck_checks_dialog)
-        self.export_deck_checks_btn.setEnabled(False)
-        ctrl.addWidget(self.export_deck_checks_btn)
-
-        self.export_independent_fip_btn = self._export_button(
+        self.export_menu_btn = ExportMenuButton()
+        self.export_fip_btn = self.export_menu_btn.add(
+            'Export FIP CSV…', 'Export stored field and regional Fluids-in-Place as CSV',
+            self._export_fip_dialog)
+        self.export_components_btn = self.export_menu_btn.add(
+            'Export Components CSV…', 'Export linked deck component revisions as CSV',
+            self._export_components_dialog)
+        self.export_fip_closure_btn = self.export_menu_btn.add(
+            'Export FIP Closure CSV…', 'Export regional-vs-field FIP closure reconciliation as CSV',
+            self._export_fip_closure_dialog)
+        self.export_deck_checks_btn = self.export_menu_btn.add(
+            'Export Checks CSV…', 'Export Core deck/initialization consistency checks as CSV',
+            self._export_deck_checks_dialog)
+        self.export_independent_fip_btn = self.export_menu_btn.add(
             'Export Cells vs Flow CSV…', 'Export Core\'s fluid in place from the cells beside Flow\'s as CSV',
-            self._export_independent_fip_dialog, ctrl)
-        self.export_depth_profiles_btn = self._export_button(
+            self._export_independent_fip_dialog)
+        self.export_depth_profiles_btn = self.export_menu_btn.add(
             'Export Depth Bins CSV…', 'Export Core\'s depth bins as CSV: pressures, saturations, Rs, Rv, densities',
-            self._export_depth_profiles_dialog, ctrl)
-        self.export_region_references_btn = self._export_button(
+            self._export_depth_profiles_dialog)
+        self.export_region_references_btn = self.export_menu_btn.add(
             'Export Region References CSV…', 'Export Core\'s region number and table references as CSV',
-            self._export_region_references_dialog, ctrl)
-        self.export_coverage_btn = self._export_button(
+            self._export_region_references_dialog)
+        self.export_coverage_btn = self.export_menu_btn.add(
             'Export Coverage CSV…', 'Export Core\'s table coverage of the initial state as CSV',
-            self._export_coverage_dialog, ctrl)
-        self.export_connections_btn = self._export_button(
+            self._export_coverage_dialog)
+        self.export_connections_btn = self.export_menu_btn.add(
             'Export Connections CSV…', 'Export Core\'s well connections against the initialized grid as CSV',
-            self._export_connections_dialog, ctrl)
+            self._export_connections_dialog)
+        ctrl.addWidget(self.export_menu_btn)
         ctrl.addStretch(1)
         root.addLayout(ctrl)
 
