@@ -349,6 +349,15 @@ class FluidStoredView(QWidget):
         QThreadPool.globalInstance().start(job)
         self.changed.emit()
 
+    def decision_identity(self):
+        """Identity of a successfully loaded waiting fluid revision, not a decision or QC result."""
+        if self._target is None or self._loading or self._dataset is None:
+            return None
+        rev = self._dataset['revision']
+        if rev['id'] != self._target[1] or rev['status'] != 'qc_ready':
+            return None
+        return (*self._target, self._dataset['stored_source_fingerprint']['sha256'])
+
     def refresh(self):
         if self._target is not None and not self._loading:
             self.load(*self._target)

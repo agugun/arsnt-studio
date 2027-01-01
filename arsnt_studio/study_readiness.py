@@ -191,6 +191,7 @@ class StudyReadinessPage(QWidget):
     """The Readiness page: one row per component, Core's status, reason and next action (#284)."""
 
     evidence_requested = Signal(object)          # evidence_target(row)
+    joint_review_requested = Signal()            # opens the same human review dialog as Reviews
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -222,6 +223,11 @@ class StudyReadinessPage(QWidget):
         self.evidence_btn.clicked.connect(self.show_evidence)
         bar.addWidget(self.copy_btn)
         bar.addWidget(self.evidence_btn)
+        self.joint_review_btn = QPushButton('Approve together…')
+        self.joint_review_btn.setEnabled(False)
+        self.joint_review_btn.setToolTip('Choose waiting model revisions for one human, all-or-none Core approval')
+        self.joint_review_btn.clicked.connect(self.joint_review_requested.emit)
+        bar.addWidget(self.joint_review_btn)
         bar.addStretch(1)
         box.addLayout(bar)
         self.note_label = QLabel('')

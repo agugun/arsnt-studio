@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open exact-target human decisions from stored Fluid and Initialization QA/QC, and the existing joint approval dialog from study Readiness, without a separate Reviews-page visit (#326)
+
 - Re-pin the SPE1/SPE9 Flow pair qualification to Core `81cc7c3` after the QC provenance and run fixes; evidence remains revision-specific (#324)
 
 - Rechecked with Core `541eb81`, which has the 1.3.0 approval rules: the contract fixture, the pinned Core of the SPE1 and SPE9 job and `docs/COMPATIBILITY.md` name it; no change to the app (#322)

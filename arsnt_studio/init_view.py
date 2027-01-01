@@ -415,6 +415,19 @@ class NativeInitQCView(QWidget):
         QThreadPool.globalInstance().start(job)
         self.changed.emit()
 
+    def decision_identity(self):
+        """The exact current initialization view displayed by this read-only inspector."""
+        if self.target is None or self.loading or self._dataset is None:
+            return None
+        iv = self._dataset.get('init_view') or {}
+        gate = self._dataset.get('acceptance_gate') or {}
+        digest = iv.get('view_sha256')
+        if (self._dataset['deck']['id'] != self.target[1] or iv.get('status') != 'available'
+                or iv.get('current') is not True or not digest or gate.get('view_sha256') != digest
+                or gate.get('view_current') is not True):
+            return None
+        return (*self.target, digest)
+
     def refresh(self) -> None:
         if self.target and not self.loading:
             self.load(*self.target)
