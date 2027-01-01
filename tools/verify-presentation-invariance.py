@@ -28,6 +28,24 @@ def unchanged(root, before, label):
     assert not changed, (label, 'changed stored files', changed)
 
 
+def verified_geo_copies(root, before, read_cells):
+    """Only first-read copies matching original study bytes can join the snapshot (Core #544)."""
+    import numpy as np
+
+    sources = {digest: root / name for name, digest in before.items() if name.startswith('files/')}
+    after = snapshot(root)
+    copies = {}
+    for name in after.keys() - before.keys():
+        path = root / name
+        assert path.parent == root / 'files/cache/geo-arrays' and path.suffix == '.npy', name
+        assert path.stem in sources and not path.is_symlink(), name
+        values = np.load(path, allow_pickle=False)
+        assert values.ndim == 1 and values.dtype == np.float64, name
+        np.testing.assert_array_equal(values, read_cells(sources[path.stem]))
+        copies[name] = after[name]
+    return copies
+
+
 def state(cfg, deck_id):
     """Core's authoritative adopted case, run gate, readiness, and exact decision/task/audit rows."""
     from arsnt.core import db, readiness, studies
@@ -176,7 +194,14 @@ def check(root, output, cfg, config, deck_id):
         assert state(cfg, deck_id) == start, f'{label}: engineering identity/readiness/records changed'
         unchanged(root, before, label)
 
-    geo_calls = geo_interactions(cfg, case['geo']['version_id'])
+    from arsnt.validators._util import read_cells
+    geo_id = case['geo']['version_id']
+    geo_interactions(cfg, geo_id)
+    copies = verified_geo_copies(root, before, read_cells)
+    before.update(copies)
+    checkpoint('first geo read')
+    results['verified_geo_copies'] = len(copies)
+    geo_calls = geo_interactions(cfg, geo_id)
     checkpoint('geo'); results['geo_read_requests'] = geo_calls
 
     for kind, view_cls in (('fluid', FluidStoredView), ('res', RockStoredView), ('well', NativeWellQCView),
