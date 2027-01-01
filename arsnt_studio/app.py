@@ -3,7 +3,9 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
+import time
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QProcess, QProcessEnvironment, QUrl, QDir, QTime, QSize, QThreadPool
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFont
@@ -22,6 +24,7 @@ from .ai_dispatch import (
 from .artifacts import MODEL_KINDS, inspect_artifact
 from .backend import (Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory,
                       config_file_exists, config_not_found_message, core_failure_message, core_output_for_log, declared,
+                      simulation_failure, started_run,
                       parse_resinsight_launch, viewer_recovery, VIEWER_TASKS)
 from .artifacts import task_result_id
 from .collaboration import continuation_prompt, task_handover_prompt
@@ -74,6 +77,8 @@ def fill_table(table, values, *, status_columns=(), theme='light'):
     table.resizeRowsToContents()
 
 
+COMMAND_LIMIT_S = 30       # a command that only reads or records: longer means it hangs
+BUILD_LIMIT_S = 600        # loading data, building a version or a deck with its QC, a report
 VIEWER_CHECK_MS = 5000     # how long after a ResInsight launch Studio checks that it is still running
 
 
@@ -195,6 +200,8 @@ class Studio(QMainWindow):
         self.listed_remasters = []      # Core's last list, kept when it fails to answer
         self.folder = None
         self.process = None
+        self.run_number = None
+        self.run_process = None                 # a simulation: in the background, so the pages stay usable (#342)
         self.viewer_process = None
         self.ai_process = None
         self.ai_clients: list[AIClientInfo] = []
@@ -1232,6 +1239,10 @@ class Studio(QMainWindow):
         self.state_badge = QLabel('Disconnected')
         self.state_badge.setObjectName('stateBadge')
         self.state_badge.setProperty('state', 'idle')
+        self.run_badge = QLabel('')             # a simulation started here, and for how long (#342)
+        self.run_badge.setObjectName('runBadge')
+        self.run_badge.hide()
+        bar.addPermanentWidget(self.run_badge)
         bar.addPermanentWidget(self.state_badge)
 
         self.readonly_badge = QLabel('READ-ONLY')
@@ -2122,6 +2133,12 @@ class Studio(QMainWindow):
         if not self.board_fresh or self.process is not None or self.reader is None or self.current is None:
             return
         study_name = self.current['study']['name']
+        simulation = (task, action) == ('run', 'run')
+        if simulation and self.run_process is not None:
+            QMessageBox.information(self, 'A simulation is running', f'{self.run_badge.text()}.\n\nStudio runs one '
+                                    'simulation at a time. Start another when it ends, or in a terminal: '
+                                    f'arsnt study run {shlex.quote(study_name)}')
+            return
         try:
             program, args = self.reader.workflow_action_command(study_name, task, action)
         except Exception as exc:
@@ -2132,7 +2149,11 @@ class Studio(QMainWindow):
             f'{description} for study "{study_name}" via ARSNT Core?'
         ) != QMessageBox.Yes:
             return
-        self._run_review_cli(program, args, f'{description} ({study_name})', failure_title='Workflow action refused')
+        if simulation:
+            self._start_simulation(program, args, f'{description} ({study_name})', study_name)
+            return
+        self._run_review_cli(program, args, f'{description} ({study_name})', failure_title='Workflow action refused',
+                             limit_s=None if action == 'reopen' else BUILD_LIMIT_S)
 
     def copy_task_ai_prompt(self, task_row: dict):
         if not self.board_fresh or not self.current:
@@ -3008,9 +3029,11 @@ class Studio(QMainWindow):
         return observation
 
     def _run_review_cli(self, program: str, args: list[str], description: str, on_success=None, *,
-                        failure_title: str = 'ARSNT action not recorded', on_result=None):
+                        failure_title: str = 'ARSNT action not recorded', on_result=None,
+                        limit_s: float | None = None):
         if not self.board_fresh or self.process is not None:
             return
+        limit_s = limit_s or COMMAND_LIMIT_S
         process = QProcess(self)
         self.process = process
         self.pending_review_action = (description, on_success, failure_title)
@@ -3023,7 +3046,78 @@ class Studio(QMainWindow):
         process.setArguments(args)
         process.finished.connect(lambda code, status: self._review_cli_finished(process, code, status))
         process.errorOccurred.connect(lambda error: self._review_cli_error(process, error))
-        QTimer.singleShot(30000, lambda: process.kill() if self.process is process else None)
+        QTimer.singleShot(int(limit_s * 1000), lambda: self._give_up(process, limit_s))
+        process.start()
+
+    def _give_up(self, process, limit_s: float):
+        if self.process is process:
+            process.setProperty('gave_up_after', limit_s)
+            process.kill()
+
+    def _start_simulation(self, program: str, args: list[str], description: str, study_name: str):
+        """Run the study's deck in the background, for as long as it takes: Core waits for Flow, stores the results
+        and completes the task. The pages stay usable meanwhile (#342)."""
+        if self.run_process is not None:
+            return
+        process = QProcess(self)
+        self.run_process = process
+        connection, started, said = self.connection, time.monotonic(), {'stderr': ''}
+
+        def show_elapsed():
+            s = int(time.monotonic() - started)
+            took = f'{s // 3600} h {s % 3600 // 60:02d} min' if s >= 3600 else f'{s // 60} min {s % 60:02d} s'
+            self.run_badge.setText(f'Simulation of {study_name} running: {took}')
+
+        def read_stderr():                      # the start notice, which names the run
+            said['stderr'] += bytes(process.readAllStandardError()).decode('utf-8', errors='replace')
+            self.run_number = started_run(said['stderr'])
+
+        def release() -> bool:
+            if self.run_process is not process:
+                return False
+            ticker.stop()
+            self.run_process = self.run_number = None
+            self.run_badge.hide()
+            process.deleteLater()
+            return True
+
+        def finished(code, status):
+            read_stderr()
+            stdout = bytes(process.readAllStandardOutput()).decode('utf-8', errors='replace').strip()
+            stderr, run = said['stderr'].strip(), started_run(said['stderr'])
+            if not release():
+                return
+            here = self.connection is connection    # else another workspace was opened meanwhile
+            if status == QProcess.NormalExit and code == 0:
+                self._log_info(f'{description}: {stdout or "completed."}')
+                self.statusBar().showMessage(f'Simulation of {study_name} finished')
+            else:
+                self._log_info(f'{description} failed:\n{core_output_for_log(stdout, stderr, code)}')
+                state, note = StudyReader(connection).run_state(run) if run else ('', '')
+                title, text = simulation_failure(stdout, stderr, code, crashed=status != QProcess.NormalExit,
+                                                 status=state, note=note)
+                QMessageBox.warning(self, title, f'{description}: {text}')
+            if here and self.connection is connection:
+                self.refresh()
+
+        def failed_to_start(error):
+            if error == QProcess.FailedToStart and release():
+                msg = f'ARSNT could not start: {process.errorString()}'
+                self._log_info(msg)
+                QMessageBox.warning(self, 'Workflow action refused', msg)
+
+        ticker = QTimer(process)
+        ticker.timeout.connect(show_elapsed)
+        ticker.start(1000)
+        show_elapsed()
+        self.run_badge.show()
+        self._log_info(f'Running ARSNT command in the background: {description}…')
+        process.setWorkingDirectory(str(connection.working_dir))
+        process.setProgram(program)
+        process.setArguments(args)
+        process.readyReadStandardError.connect(read_stderr)
+        process.finished.connect(finished)
+        process.errorOccurred.connect(failed_to_start)
         process.start()
 
     def _release_review_cli(self, process):
@@ -3051,11 +3145,19 @@ class Studio(QMainWindow):
         if action is None:
             return
         description, on_success, failure_title = action[:3]
+        gave_up = process.property('gave_up_after')
         stdout = bytes(process.readAllStandardOutput()).decode('utf-8', errors='replace').strip()
         stderr = bytes(process.readAllStandardError()).decode('utf-8', errors='replace').strip()
         if len(action) == 4:
             self._log_info(f'{description}: {core_output_for_log(stdout, stderr, code)}')
             action[3](stdout, stderr, code, status == QProcess.NormalExit)
+            return
+        if gave_up:                             # Studio ended it: Core refused nothing, and may have recorded it
+            text = (f'{description}: no answer after {gave_up} seconds, so Studio closed the command. Studio can\'t '
+                    'tell whether ARSNT Core recorded it: check the refreshed board before trying again.')
+            self._log_info(f'{text}\n{core_output_for_log(stdout, stderr, code)}')
+            QMessageBox.warning(self, 'No answer from ARSNT', text)
+            self.refresh()
             return
         if status != QProcess.NormalExit or code != 0:
             self._log_info(f'{description} failed:\n{core_output_for_log(stdout, stderr, code)}')   # all of it
@@ -3739,6 +3841,20 @@ class Studio(QMainWindow):
         self.statusBar().showMessage(msg)
 
     def closeEvent(self, event):
+        if self.run_process is not None:
+            n = self.run_number
+            if QMessageBox.question(
+                self, 'A simulation is running',
+                f'{self.run_badge.text()}.\n\nIf you close Studio, Flow goes on, but nobody stores its results or '
+                'completes the run task. Afterwards you would do that in a terminal, with arsnt runs store '
+                f'{n or "<run>"} and arsnt study task … run complete.\n\nClose Studio anyway?',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) != QMessageBox.Yes:
+                event.ignore()
+                return
+            process, self.run_process = self.run_process, None
+            process.kill()                      # the ARSNT command that waits; Flow is its own process
+            process.waitForFinished(3000)
         self.workbench_page.stop_workbench()
         self.stop_ai_turn()
         super().closeEvent(event)

@@ -72,7 +72,7 @@ def test_the_log_keeps_both_streams(qtbot, workspace, monkeypatch):
     script = (f"import sys; sys.stderr.write('Flow started: run 7\\n'); print({NO_MESSAGE!r}); sys.exit(2)")
     monkeypatch.setattr(window.reader, 'workflow_action_command', lambda *a: (sys.executable, ['-c', script]))
     window.run_workflow_action('run', 'run', 'Run the simulation')
-    qtbot.waitUntil(lambda: window.process is None, timeout=5000)
+    qtbot.waitUntil(lambda: window.run_process is None, timeout=5000)
     name = window.current['study']['name']
     assert warnings == [('Workflow action refused',
                          f"Run the simulation ({name}): Study SPE1 has no deck yet: the deck task isn't done.")]

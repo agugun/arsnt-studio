@@ -258,12 +258,15 @@ class Connection:
         if action == 'build' and task in (*MODEL_KINDS, 'deck'):
             return [*base, 'study', 'build', task, study, '--complete']
         if action == 'run' and task == 'run':
-            return [*base, 'study', 'run', study]
+            return [*base, 'study', 'run', study, '--timeout', str(RUN_WAIT_S)]
         if action == 'report' and task == 'view':
             return [*base, 'study', 'report', study]
         if action == 'reopen':
             return [*base, 'study', 'task', study, task, 'reopen']
         raise ValueError(f'Unsupported workflow action {action!r} for task {task!r}.')
+
+RUN_WAIT_S = 30 * 24 * 3600      # how long Core waits for Flow: its own default, an hour, ends a longer run's task
+
 
 def check_remaster(data: dict, name: str, home: Path) -> None:
     """Core's Remaster record in the form docs/studio-contract.md gives (agugun/arsnt#386, #388), or ValueError."""
@@ -380,6 +383,18 @@ class StudyReader:
         with readonly(self.connection.database) as con:
             check_schema(con)
             return rows(con, 'SELECT id, name, status, folder FROM studies ORDER BY id DESC')
+
+    def run_state(self, run_id: int) -> tuple[str, str]:
+        """A run's recorded status and note, the note without the study's name it always has; '' when unreadable."""
+        try:
+            with readonly(self.connection.database) as con:
+                row = con.execute('SELECT status, note FROM runs WHERE id = ?', (run_id,)).fetchone()
+        except Exception:
+            return '', ''
+        if row is None:
+            return '', ''
+        return row['status'] or '', '; '.join(part for part in (row['note'] or '').split('; ')
+                                              if part and not part.startswith('study '))
 
     # ------------------------------------------------------------ Remasters (#75, agugun/arsnt#355)
     def _remaster_home(self) -> Path:
@@ -1302,6 +1317,32 @@ def core_failure_message(stdout: str, stderr: str, code: int) -> str:
                     if isinstance(answer.get(key), str) and answer[key].strip():
                         return answer[key].strip()
     return stderr.strip() or stdout.strip() or f'ARSNT exited with {code}.'
+
+
+def started_run(stderr: str) -> int | None:
+    """The run that `arsnt study run` says it started, or None."""
+    m = re.search(r'^run (\d+) started\b', stderr, re.MULTILINE)
+    return int(m.group(1)) if m else None
+
+
+def simulation_failure(stdout: str, stderr: str, code: int, *, crashed: bool = False, status: str = '',
+                       note: str = '') -> tuple[str, str]:
+    """The title and text for `arsnt study run` that failed (#343). Core writes a start notice on stderr and its answer on
+    stdout. Without the notice the run never started: Core refused it. status and note are what Core recorded about
+    the run."""
+    run = started_run(stderr)
+    if run is None:
+        return 'Workflow action refused', core_failure_message(stdout, stderr, code)
+    log = f"Flow's log is in Artifacts: Run log of Run #{run}."
+    if crashed or status == 'running':
+        return 'Simulation: outcome unknown', (
+            f'the ARSNT command that waited for run {run} ended before it. Flow may still be running: '
+            f'see arsnt runs list in a terminal. {log}')
+    rest = '\n'.join(line for line in stderr.splitlines() if not re.match(r'run \d+ started\b', line)).strip()
+    said = core_failure_message(stdout, rest, code) if stdout.strip().startswith('{') else stdout.strip() or rest
+    return 'Simulation failed', '\n\n'.join(filter(None, [
+        said or f'run {run} did not finish.', f'ARSNT Core recorded: {note}.' if note else '',
+        f'{log} When the cause is settled, start the simulation again from the run task.']))
 
 
 def config_not_found_message(path: str | Path) -> str:

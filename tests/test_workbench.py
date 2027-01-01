@@ -77,7 +77,8 @@ def test_workflow_action_args_validation(workspace):
     assert conn.workflow_action_args('SPE1', 'data', 'data_load') == ['--config', cfg, 'data', 'load', 'SPE1', '--complete']
     assert conn.workflow_action_args('SPE1', 'geo', 'build') == ['--config', cfg, 'study', 'build', 'geo', 'SPE1', '--complete']
     assert conn.workflow_action_args('SPE1', 'deck', 'build') == ['--config', cfg, 'study', 'build', 'deck', 'SPE1', '--complete']
-    assert conn.workflow_action_args('SPE1', 'run', 'run') == ['--config', cfg, 'study', 'run', 'SPE1']
+    assert conn.workflow_action_args('SPE1', 'run', 'run') == [
+        '--config', cfg, 'study', 'run', 'SPE1', '--timeout', '2592000']
     assert conn.workflow_action_args('SPE1', 'view', 'report') == ['--config', cfg, 'study', 'report', 'SPE1']
     assert conn.workflow_action_args('SPE1', 'fluid', 'reopen') == ['--config', cfg, 'study', 'task', 'SPE1', 'fluid', 'reopen']
     with pytest.raises(ValueError, match='Unsupported workflow action'):
