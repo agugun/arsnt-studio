@@ -1901,6 +1901,21 @@ class Studio(QMainWindow):
     def _workflow_candidates(self, task):
         """Use the pending projection available on every page, including Workflow."""
         pending = self.current.get('pending_reviews') or {}
+        if task in MODEL_KINDS:
+            versions = {v['version_id']: v for v in self.current.get('model_versions', [])
+                        if v['kind'] == task and v['status'] == 'qc_ready'}
+            choices = {}
+            for row in pending.get('models', []):
+                if row['kind'] != task:
+                    continue
+                vid = row['version_id']
+                version = versions.get(vid)
+                if version is None:
+                    continue
+                label = f"{row['model_name']} v{row['version']} (ID {vid})"
+                choices[label] = (vid, version.get('qc_report_file_id'), version.get('qc_report_sha256'),
+                                  version.get('qc_ready_at'))
+            return choices
         return {f"Deck #{d['id']} — {d['name']}": (d['id'], d.get('init_view_sha256'))
                 for d in pending.get('decks', [])}
 
@@ -1939,7 +1954,14 @@ class Studio(QMainWindow):
                 self._overview_target_gone('Pending evidence changed. Refresh Workflow')
                 return
             ident = candidates[choice][0]
-            self.launch_stored_init(ident)
+            if task == 'deck':
+                self.launch_stored_init(ident)
+            elif not self.workbench_page.select_model_version(task, ident):
+                self._overview_target_gone('Model revision is no longer in this study')
+            elif task == 'fluid':
+                self.launch_stored_fluid(ident)
+            else:
+                self.launch_embedded_workbench(task, ident, choice)
 
         return [(label + ('…' if len(candidates) > 1 else ''), 'review', open_evidence, enabled)]
 
@@ -1975,6 +1997,9 @@ class Studio(QMainWindow):
             if state in ('ready', 'in_progress', 'blocked', 'failed'):
                 actions.append((f'Build {task.capitalize()} (Core)', 'workflow',
                                 lambda t=task: self.run_workflow_action(t, 'build', f'Build {t} model'), cli_idle))
+            if active:
+                name = dict(ov.ENGINEERING_COMPONENTS)[task]
+                actions.extend(self._pending_evidence_action(task, f'Open {name} QA/QC', cli_idle))
             if vid is not None:
                 actions.append(('Open QC & Visualization', 'grid',
                                 lambda t=task, v=vid: self._from_task(lambda: self.launch_embedded_workbench(t, v, f'{t} version #{v}')),
