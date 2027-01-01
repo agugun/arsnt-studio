@@ -179,3 +179,60 @@ part of this count.
 - **Wall-clock time and the engineer's feedback:** the maintainer's (D5), on both pairs.
 - **The ≥30% target:** no claim is made from counts alone (D6). On counts, administrative actions without `setup` and
   `operate` fall by 10% (48 → 43), and context switches by 93% (15 → 1).
+
+## Direct Workflow evidence (#338)
+
+Studio 23dfdf6 (#336 and #337) with Core ab908cd. The [direct ledger](spe1-actions-direct.csv)
+uses the same no-AI protocol and the same five individual decisions. From Workflow after each build,
+open the one pending revision directly. For ambiguous revisions, a choice is required and this clean
+path no longer applies. Existing Reviews and adopted evidence remain available.
+
+| Step | Actions | Context switches | Engineering | Administrative |
+|---|---:|---:|---:|---:|
+| setup | 4 | 0 | 0 | 4 |
+| data | 1 | 0 | 0 | 1 |
+| fluid | 9 | 1 | 2 | 7 |
+| geo | 16 | 0 | 10 | 6 |
+| res | 8 | 0 | 2 | 6 |
+| well | 10 | 0 | 4 | 6 |
+| deck | 9 | 0 | 2 | 7 |
+| run | 4 | 0 | 0 | 4 |
+| **Total** | 61 | 1 | 20 | 41 |
+
+Administrative actions by reason:
+- confirmation: 13
+- navigation: 17
+- operate: 7
+- setup: 4
+
+Excluding setup and operate, the administrative actions on the path are 30, against 20 engineering
+actions. Compared with tagged 1.2, this is 48 → 30 (37.5% fewer). Including setup and operate,
+59 → 41 (30.5% fewer). Application switches fall from 15 to 1. Clicks including explicit row selections
+fall from 49 to 36. The ledger still includes all 15 evidence looks and five decisions. These are
+modeled action counts. Neither administrative time savings nor human UAT have been established.
+
+The earlier ledger above used Inspect Init directly on an automatically accepted deck. On 47f41f8
+a pending deck instead needed Open Reviews → Back to deck in Workflow → Inspect Init. Contextual
+approval in Fluid and Initialization removed four other actions, bringing that intermediate route to
+41 excluding setup and operate. Direct access now saves three actions in Fluid and two each in
+Geological, Rock, Well and Initialization relative to that intermediate route.
+
+### Check the navigation
+
+Use a disposable command-line study with the sample in the protocol. With the matching Core on PATH,
+run from the Studio checkout using the components pending in each workspace:
+
+```sh
+export QT_QPA_PLATFORM=offscreen
+python tools/productivity/check_workflow.py "$COUNT_CONFIG" MyFirstStudy fluid geo
+python tools/productivity/check_workflow.py "$MODEL_CONFIG" Evidence res well
+python tools/productivity/check_workflow.py "$DECK_CONFIG" Pending deck
+python tools/productivity/tally.py docs/productivity/spe1-actions-direct.csv
+```
+
+The first study leaves Fluid and Geo waiting. For the second use automatic geological setup in a
+separate test workspace, disable it before building Rock and Well. In the third disable automation
+after the component builds and before deck build. The probe checks a single click from the selected
+row to the correct loaded evidence. It never submits decisions. The standard automatic verification
+study checks downstream build and run actions separately. The engineering looks and confirmations
+are modeled from the controls and available views. No person is assumed to have reviewed them.

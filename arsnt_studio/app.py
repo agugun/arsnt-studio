@@ -1909,6 +1909,73 @@ class Studio(QMainWindow):
         self.update_evidence_controls()
         self._inspect_table_row('Workflow Task', self.workflow)
 
+    def _workflow_candidates(self, task):
+        """Use the pending projection available on every page, including Workflow."""
+        pending = self.current.get('pending_reviews') or {}
+        if task in MODEL_KINDS:
+            versions = {v['version_id']: v for v in self.current.get('model_versions', [])
+                        if v['kind'] == task and v['status'] == 'qc_ready'}
+            choices = {}
+            for row in pending.get('models', []):
+                if row['kind'] != task:
+                    continue
+                vid = row['version_id']
+                version = versions.get(vid)
+                if version is None:
+                    continue
+                label = f"{row['model_name']} v{row['version']} (ID {vid})"
+                choices[label] = (vid, version.get('qc_report_file_id'), version.get('qc_report_sha256'),
+                                  version.get('qc_ready_at'))
+            return choices
+        return {f"Deck #{d['id']} — {d['name']}": (d['id'], d.get('init_view_sha256'))
+                for d in pending.get('decks', [])}
+
+    def _pending_evidence_action(self, task, label, enabled):
+        from PySide6.QtWidgets import QInputDialog
+
+        study_id = self.current['study']['id']
+        connection = self.connection
+        candidates = self._workflow_candidates(task)
+        if not candidates:
+            return []
+
+        def current():
+            return (self.board_fresh and self.process is None and connection is not None
+                    and self.connection is connection and self.selector.currentData() == study_id
+                    and self.current is not None and self.current['study']['id'] == study_id
+                    and self._workflow_candidates(task) == candidates)
+
+        def open_evidence():
+            if not current():
+                self._overview_target_gone('Refresh Workflow and select the current evidence')
+                return
+            choice = next(iter(candidates))
+            if len(candidates) > 1:
+                choice, ok = QInputDialog.getItem(self, label, 'Choose pending evidence', list(candidates), 0, False)
+                if not ok or choice not in candidates:
+                    return
+            self.refresh()
+            if not current():
+                self._overview_target_gone('Pending evidence changed. Refresh Workflow')
+                return
+            self._set_review_origin()
+            self.tabs.setCurrentWidget(self.workbench_page)
+            # Entering QC loads the full review projection and can invalidate the selection.
+            if not current():
+                self._overview_target_gone('Pending evidence changed. Refresh Workflow')
+                return
+            ident = candidates[choice][0]
+            if task == 'deck':
+                self.launch_stored_init(ident)
+            elif not self.workbench_page.select_model_version(task, ident):
+                self._overview_target_gone('Model revision is no longer in this study')
+            elif task == 'fluid':
+                self.launch_stored_fluid(ident)
+            else:
+                self.launch_embedded_workbench(task, ident, choice)
+
+        return [(label + ('…' if len(candidates) > 1 else ''), 'review', open_evidence, enabled)]
+
     def workflow_actions_for(self, task_row: dict) -> list[tuple[str, str, object, bool]]:
         """Return context-sensitive (label, icon, callback, enabled) actions for a workflow item."""
         active = bool(self.board_fresh and self.current is not None)
@@ -1941,6 +2008,9 @@ class Studio(QMainWindow):
             if state in ('ready', 'in_progress', 'blocked', 'failed'):
                 actions.append((f'Build {task.capitalize()} (Core)', 'workflow',
                                 lambda t=task: self.run_workflow_action(t, 'build', f'Build {t} model'), cli_idle))
+            if active:
+                name = dict(ov.ENGINEERING_COMPONENTS)[task]
+                actions.extend(self._pending_evidence_action(task, f'Open {name} QA/QC', cli_idle))
             if vid is not None:
                 actions.append(('Open QC & Visualization', 'grid',
                                 lambda t=task, v=vid: self._from_task(lambda: self.launch_embedded_workbench(t, v, f'{t} version #{v}')),
@@ -1957,13 +2027,19 @@ class Studio(QMainWindow):
                                 lambda t=task: self.run_workflow_action(t, 'reopen', f'Reopen {t} task'), cli_idle))
 
         elif task == 'deck':
-            did = res.get('deck_id') if type(res.get('deck_id')) is int else targets.get('deck_id')
+            did = res.get('deck_id') if type(res.get('deck_id')) is int else None
+            pending = self._pending_evidence_action(task, 'Inspect Init & FIP QA/QC', cli_idle) if active else []
+            pending_ids = {v[0] for v in self._workflow_candidates(task).values()} if pending else set()
             if state in ('ready', 'in_progress', 'blocked', 'failed'):
                 actions.append(('Build Deck (Core)', 'workflow',
                                 lambda: self.run_workflow_action('deck', 'build', 'Build simulation deck'), cli_idle))
+            actions.extend(pending)
+            if did is not None and did not in pending_ids:
+                label = f'Inspect adopted deck #{did}' if pending else 'Inspect Init & FIP QA/QC'
+                actions.append((label, 'review', lambda d=did: self.launch_stored_init(d), cli_idle))
+            if did is None and len(pending_ids) == 1:
+                did = next(iter(pending_ids))
             if did is not None:
-                actions.append(('Inspect Init & FIP QA/QC', 'review',
-                                lambda d=did: self.launch_stored_init(d), cli_idle))
                 actions.append(('Initial State in ResInsight', 'grid',
                                 lambda d=did: self.open_in_resinsight(deck_id=d, label=f'initial state of deck #{d}',
                                                                        from_board=True),
