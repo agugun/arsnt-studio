@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a separate live SPE1 regression for native presentation interactions preserving adopted models, initialization acceptance and historical simulation evidence (#332)
+
 - Re-pin SPE1/SPE9 Flow qualification after guarded adoption; check the live contract against its fixture and exercise paired fresh/upgrade and failed-run reads (#330)
 
 - Update an adopted model revision explicitly from Readiness, with confirmation and Core’s guarded baseline check; refresh on refusal and report affected tasks without erasing historical runs (#328)
