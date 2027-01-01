@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Re-pin the SPE1/SPE9 Flow pair qualification to Core `81cc7c3` after the QC provenance and run fixes; evidence remains revision-specific (#324)
+
 - Rechecked with Core `541eb81`, which has the 1.3.0 approval rules: the contract fixture, the pinned Core of the SPE1 and SPE9 job and `docs/COMPATIBILITY.md` name it; no change to the app (#322)
 
 - Approve stays locked, and says why, when Core marks a finding as blocking approval (a failed mandatory check, agugun/arsnt#818): in the decision dialog, Approve together and the QC workbench. Rejecting stays possible (#320)
