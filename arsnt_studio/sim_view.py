@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from .backend import Connection, StudyReader
+from .export_menu import ExportMenuButton
 from .fluid_view import _Signals
 from . import sim_data as sd
 from .plot_canvas import NativePlotCanvas
@@ -109,41 +110,26 @@ class NativeSimQCView(QWidget):
         self.clear_overlays_btn.setEnabled(False)
         ctrl.addWidget(self.clear_overlays_btn)
 
-        self.export_csv_btn = QPushButton('Export CSV…')
-        self.export_csv_btn.setToolTip('Export the plotted summary vector(s) as CSV without interpolation')
-        self.export_csv_btn.clicked.connect(self._export_csv_dialog)
-        self.export_csv_btn.setEnabled(False)
-        ctrl.addWidget(self.export_csv_btn)
-
-        self.export_numerical_btn = QPushButton('Export Numerical CSV…')
-        self.export_numerical_btn.setToolTip('Export Core numerical convergence diagnostics as CSV')
-        self.export_numerical_btn.clicked.connect(self._export_numerical_dialog)
-        self.export_numerical_btn.setEnabled(False)
-        ctrl.addWidget(self.export_numerical_btn)
-
-        self.export_checks_btn = QPushButton('Export Checks CSV…')
-        self.export_checks_btn.setToolTip('Export Core simulation summary consistency checks as CSV')
-        self.export_checks_btn.clicked.connect(self._export_checks_dialog)
-        self.export_checks_btn.setEnabled(False)
-        ctrl.addWidget(self.export_checks_btn)
-
-        self.export_mb_btn = QPushButton('Export Material Balance CSV…')
-        self.export_mb_btn.setToolTip('Export Core independent material balance reconciliation as CSV')
-        self.export_mb_btn.clicked.connect(self._export_mb_dialog)
-        self.export_mb_btn.setEnabled(False)
-        ctrl.addWidget(self.export_mb_btn)
-
-        self.export_controls_btn = QPushButton('Export Controls CSV…')
-        self.export_controls_btn.setToolTip('Export Core operational controls comparison as CSV')
-        self.export_controls_btn.clicked.connect(self._export_controls_dialog)
-        self.export_controls_btn.setEnabled(False)
-        ctrl.addWidget(self.export_controls_btn)
-
-        self.export_history_btn = QPushButton('Export History CSV…')
-        self.export_history_btn.setToolTip('Export Core observed-vs-simulated history alignment metrics as CSV')
-        self.export_history_btn.clicked.connect(self._export_history_dialog)
-        self.export_history_btn.setEnabled(False)
-        ctrl.addWidget(self.export_history_btn)
+        self.export_menu_btn = ExportMenuButton()
+        self.export_csv_btn = self.export_menu_btn.add(
+            'Export CSV…', 'Export the plotted summary vector(s) as CSV without interpolation',
+            self._export_csv_dialog)
+        self.export_numerical_btn = self.export_menu_btn.add(
+            'Export Numerical CSV…', 'Export Core numerical convergence diagnostics as CSV',
+            self._export_numerical_dialog)
+        self.export_checks_btn = self.export_menu_btn.add(
+            'Export Checks CSV…', 'Export Core simulation summary consistency checks as CSV',
+            self._export_checks_dialog)
+        self.export_mb_btn = self.export_menu_btn.add(
+            'Export Material Balance CSV…', 'Export Core independent material balance reconciliation as CSV',
+            self._export_mb_dialog)
+        self.export_controls_btn = self.export_menu_btn.add(
+            'Export Controls CSV…', 'Export Core operational controls comparison as CSV',
+            self._export_controls_dialog)
+        self.export_history_btn = self.export_menu_btn.add(
+            'Export History CSV…', 'Export Core observed-vs-simulated history alignment metrics as CSV',
+            self._export_history_dialog)
+        ctrl.addWidget(self.export_menu_btn)
 
         self.resinsight_btn = QPushButton('Open Run in ResInsight')
         self.resinsight_btn.setToolTip('Open this simulation run in ResInsight via ARSNT Core (arsnt results open)')
