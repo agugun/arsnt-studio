@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check five direct Workflow evidence routes and track SPE1 action counts (#338)
+
 - Open pending Fluid, Geological, Rock and Well QA/QC from Workflow (#337)
 
 - Open pending initialization evidence directly from Workflow (#336)
