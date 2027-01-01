@@ -1162,6 +1162,15 @@ class StudyReader:
             study=study, run_id=run_id, deck_id=deck_id, geo_version_id=geo_version_id,
         )
 
+    def guarded_adoption_command(self, target) -> tuple[str, list[str]]:
+        """No unguarded fallback: verify the installed Core and workspace just before the write."""
+        from .adoption import OPTIONS
+        args = target.args(self.connection.config)
+        executable = self._verified_cli()
+        if not all(declared(self.contract, 'study adopt', option) for option in OPTIONS):
+            raise ValueError('This ARSNT Core does not declare guarded adoption. Update Core and refresh Readiness.')
+        return executable, args
+
     def workflow_action_command(self, study: str, task: str, action: str) -> tuple[str, list[str]]:
         executable = self._verified_cli()
         return executable, self.connection.workflow_action_args(study, task, action)

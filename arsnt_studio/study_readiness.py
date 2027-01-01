@@ -1,7 +1,7 @@
 """A study's readiness by engineering component (#284, M0A), as Core gives it (agugun/arsnt#660).
 
 Core decides each component's status (Geological, Fluid, Rock, Well and the Reservoir case) from the states it
-keeps; Studio shows it and adds no rule of its own (D1). Nothing here runs an action: the next action is Core's text,
+keeps; Studio shows it and adds no rule of its own (D1). The next action is Core's text,
 to copy, and *Show evidence* opens a page that already holds the evidence (D3-D4). "In use" is the version, deck and
 run the study has adopted, as Core reports it (#288, agugun/arsnt#680); an older Core doesn't report it.
 """
@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .backend import Connection, StudyReader
+from .backend import Connection, StudyReader, declared as option_declared
+from . import adoption
 from .theme import make_icon
 
 COMMAND = 'study readiness'
@@ -164,6 +165,7 @@ def evidence_target(row: dict) -> tuple | None:
 
 class _Signals(QObject):
     finished = Signal(int, object, str)
+    guarded_adoption = Signal(int, bool)
 
 
 class ReadStudyReadiness(QRunnable):
@@ -176,10 +178,13 @@ class ReadStudyReadiness(QRunnable):
 
     def run(self):
         try:
-            data = StudyReader(self.connection).read_study_readiness(self.study)
+            reader = StudyReader(self.connection)
+            data = reader.read_study_readiness(self.study)
         except Exception as exc:
             self.signals.finished.emit(self.generation, None, str(exc))
         else:
+            self.signals.guarded_adoption.emit(self.generation, all(
+                option_declared(reader.contract, 'study adopt', option) for option in adoption.OPTIONS))
             self.signals.finished.emit(self.generation, data, '')
 
 
@@ -191,11 +196,15 @@ class StudyReadinessPage(QWidget):
     """The Readiness page: one row per component, Core's status, reason and next action (#284)."""
 
     evidence_requested = Signal(object)          # evidence_target(row)
+    adoption_requested = Signal()
     joint_review_requested = Signal()            # opens the same human review dialog as Reviews
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._data: dict | None = None
+        self._loading = False
+        self._guarded_adoption = False
+        self._adoption_active = False
         box = QVBoxLayout(self)
         box.setContentsMargins(8, 8, 8, 8)
         box.setSpacing(6)
@@ -228,6 +237,10 @@ class StudyReadinessPage(QWidget):
         self.joint_review_btn.setToolTip('Choose waiting model revisions for one human, all-or-none Core approval')
         self.joint_review_btn.clicked.connect(self.joint_review_requested.emit)
         bar.addWidget(self.joint_review_btn)
+        self.adopt_btn = QPushButton('Update study baseline…')
+        self.adopt_btn.setToolTip('Explicitly replace the adopted revision using guarded Core adoption')
+        self.adopt_btn.clicked.connect(self.adoption_requested.emit)
+        bar.addWidget(self.adopt_btn)
         bar.addStretch(1)
         box.addLayout(bar)
         self.note_label = QLabel('')
@@ -238,6 +251,8 @@ class StudyReadinessPage(QWidget):
 
     def clear(self, message: str = 'Select a study to see its readiness.') -> None:
         self._data = None
+        self._loading = False
+        self._guarded_adoption = False
         self.tree.clear()
         self.counts_label.setText('')
         self.note_label.setText('')
@@ -245,6 +260,9 @@ class StudyReadinessPage(QWidget):
         self._update_buttons()
 
     def set_loading(self, study: str) -> None:
+        self._loading = True
+        self._guarded_adoption = False
+        self._update_buttons()
         self.state_label.setText(f'{study}: reading readiness from Core…')
 
     def set_error(self, message: str) -> None:
@@ -255,6 +273,7 @@ class StudyReadinessPage(QWidget):
 
     def set_data(self, data: dict) -> None:
         self._data = data
+        self._loading = False
         self.tree.clear()
         for row in rows(data):
             latest, approved = latest_text(row)
@@ -287,6 +306,25 @@ class StudyReadinessPage(QWidget):
         row = self.selected_row()
         self.copy_btn.setEnabled(bool(row and row.get('next_action')))
         self.evidence_btn.setEnabled(bool(row and evidence_target(row)))
+        self.adopt_btn.setEnabled(bool(self.adoption_observation()))
+        self.adopt_btn.setToolTip('Explicitly replace the adopted revision using guarded Core adoption'
+                                  if self._guarded_adoption else
+                                  'Guarded adoption requires a compatible Core and refreshed Readiness.')
+
+    def set_adoption_capability(self, supported: bool) -> None:
+        self._guarded_adoption = supported
+        self._update_buttons()
+
+    def set_adoption_active(self, active: bool) -> None:
+        self._adoption_active = active
+        self._update_buttons()
+
+    def adoption_observation(self):
+        row = self.selected_row()
+        if (self._adoption_active and self._guarded_adoption and not self._loading
+                and self._data is not None and adoption.candidate(row)):
+            return self._data, row
+        return None
 
     def copy_command(self) -> None:
         row = self.selected_row()
