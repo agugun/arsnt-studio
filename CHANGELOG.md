@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Leaving a large run's page with a row of its table selected no longer freezes Studio (14 to 20 s on Norne) (#344)
+
 - Add a separate live SPE1 regression for native presentation interactions preserving adopted models, initialization acceptance and historical simulation evidence (#332)
 
 - Re-pin SPE1/SPE9 Flow qualification after guarded adoption; check the live contract against its fixture and exercise paired fresh/upgrade and failed-run reads (#330)

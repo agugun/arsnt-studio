@@ -13,6 +13,7 @@ from .backend import Connection, StudyReader
 from .fluid_view import _Signals
 from . import well_data as wd
 from .plot_canvas import NativePlotCanvas
+from .tree_table import clear_tree
 
 
 def _fmt(val) -> str:
@@ -286,7 +287,7 @@ class NativeWellQCView(QWidget):
             self.trajectory_table, self.groups_table, self.econ_table,
             self.checks_table, self.findings_table,
         ):
-            tbl.clear()
+            clear_tree(tbl)
         self._update_export_controls()
 
     def set_dataset(self, dataset: dict) -> None:
@@ -362,7 +363,7 @@ class NativeWellQCView(QWidget):
     def _populate_tables(self, dataset: dict) -> None:
         tables = dataset['tables']
 
-        self.wells_table.clear()
+        clear_tree(self.wells_table)
         for s in dataset.get('well_summaries') or []:
             QTreeWidgetItem(self.wells_table, [
                 _fmt(s.get('well_name')),
@@ -377,7 +378,7 @@ class NativeWellQCView(QWidget):
                 _fmt(s.get('has_econ_limits')),
             ])
 
-        self.completions_table.clear()
+        clear_tree(self.completions_table)
         for c in tables['well_completions']:
             QTreeWidgetItem(self.completions_table, [
                 _fmt(c.get('well_name')), _fmt(c.get('event_date')), _fmt(c.get('state')),
@@ -386,7 +387,7 @@ class NativeWellQCView(QWidget):
                 _fmt(c.get('skin')), _fmt(c.get('conn_factor')), _fmt(c.get('kh')),
             ])
 
-        self.events_table.clear()
+        clear_tree(self.events_table)
         for e in tables['well_events']:
             QTreeWidgetItem(self.events_table, [
                 _fmt(e.get('well_name')), _fmt(e.get('event_date')), _fmt(e.get('mode')),
@@ -395,18 +396,18 @@ class NativeWellQCView(QWidget):
                 _fmt(e.get('inj_rate')), _fmt(e.get('bhp')), _fmt(e.get('thp')),
             ])
 
-        self.trajectory_table.clear()
+        clear_tree(self.trajectory_table)
         for t in tables['well_trajectory']:
             QTreeWidgetItem(self.trajectory_table, [
                 _fmt(t.get('well_name')), _fmt(t.get('md')), _fmt(t.get('x')),
                 _fmt(t.get('y')), _fmt(t.get('tvd')),
             ])
 
-        self.groups_table.clear()
+        clear_tree(self.groups_table)
         for g in tables['well_groups']:
             QTreeWidgetItem(self.groups_table, [_fmt(g.get('group_name')), _fmt(g.get('parent_group'))])
 
-        self.econ_table.clear()
+        clear_tree(self.econ_table)
         for ec in tables['well_econ_limits']:
             QTreeWidgetItem(self.econ_table, [
                 _fmt(ec.get('well_name')), _fmt(ec.get('min_oil_rate')), _fmt(ec.get('min_gas_rate')),
@@ -414,7 +415,7 @@ class NativeWellQCView(QWidget):
                 _fmt(ec.get('workover')), _fmt(bool(ec.get('end_run'))),
             ])
 
-        self.checks_table.clear()
+        clear_tree(self.checks_table)
         wc = dataset.get('well_checks')
         if not isinstance(wc, dict):
             QTreeWidgetItem(self.checks_table, [
@@ -437,7 +438,7 @@ class NativeWellQCView(QWidget):
                         _fmt(chk.get('detail')),
                     ])
 
-        self.findings_table.clear()
+        clear_tree(self.findings_table)
         qc = dataset['qc_summary']
         if qc['status'] != 'available':
             it = QTreeWidgetItem(self.findings_table, [

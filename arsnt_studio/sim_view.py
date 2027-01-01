@@ -14,6 +14,7 @@ from .export_menu import ExportMenuButton
 from .fluid_view import _Signals
 from . import sim_data as sd
 from .plot_canvas import NativePlotCanvas
+from .tree_table import clear_tree
 
 
 def _fmt(val) -> str:
@@ -256,7 +257,7 @@ class NativeSimQCView(QWidget):
             self.controls_table, self.history_table,
             self.log_table, self.numerical_table, self.artifacts_table,
         ):
-            tbl.clear()
+            clear_tree(tbl)
         self._update_overlay_controls()
 
     def set_dataset(self, dataset: dict) -> None:
@@ -343,7 +344,7 @@ class NativeSimQCView(QWidget):
         self._refresh_vector_combo()
 
     def _populate_tables(self, dataset: dict) -> None:
-        self.vectors_table.clear()
+        clear_tree(self.vectors_table)
         for v in dataset.get('summary_vectors') or []:
             QTreeWidgetItem(self.vectors_table, [
                 _fmt(v.get('vector')), _fmt(v.get('scope')), _fmt(v.get('quantity')),
@@ -352,7 +353,7 @@ class NativeSimQCView(QWidget):
                 _fmt(v.get('value_min')), _fmt(v.get('value_max')), _fmt(v.get('value_last')),
             ])
 
-        self.checks_table.clear()
+        clear_tree(self.checks_table)
         sc = dataset.get('summary_checks')
         if not isinstance(sc, dict):
             QTreeWidgetItem(self.checks_table, [
@@ -374,7 +375,7 @@ class NativeSimQCView(QWidget):
                         _fmt(chk.get('detail')),
                     ])
 
-        self.material_balance_table.clear()
+        clear_tree(self.material_balance_table)
         mb = dataset.get('material_balance')
         if not isinstance(mb, dict):
             QTreeWidgetItem(self.material_balance_table, [
@@ -407,7 +408,7 @@ class NativeSimQCView(QWidget):
                         str(detail),
                     ])
 
-        self.controls_table.clear()
+        clear_tree(self.controls_table)
         oc = dataset.get('operational_controls')
         if not isinstance(oc, dict):
             QTreeWidgetItem(self.controls_table, [
@@ -439,7 +440,7 @@ class NativeSimQCView(QWidget):
                         _fmt(w.get('detail')),
                     ])
 
-        self.history_table.clear()
+        clear_tree(self.history_table)
         ha = dataset.get('history_alignment')
         if not isinstance(ha, dict):
             QTreeWidgetItem(self.history_table, [
@@ -467,7 +468,7 @@ class NativeSimQCView(QWidget):
                         _fmt(p.get('bias')),
                     ])
 
-        self.log_table.clear()
+        clear_tree(self.log_table)
         log_diag = dataset['log_diagnostics']
         if log_diag['status'] != 'available':
             QTreeWidgetItem(self.log_table, ['Status', f"{log_diag['status']} ({log_diag.get('reason') or 'unavailable'})"])
@@ -485,7 +486,7 @@ class NativeSimQCView(QWidget):
             else:
                 QTreeWidgetItem(self.log_table, ['Errors', 'none recorded'])
 
-        self.numerical_table.clear()
+        clear_tree(self.numerical_table)
         num_diag = dataset.get('numerical_diagnostics')
         if not isinstance(num_diag, dict):
             QTreeWidgetItem(self.numerical_table, ['Status', 'not provided by this Core version'])
@@ -523,7 +524,7 @@ class NativeSimQCView(QWidget):
                 else:
                     QTreeWidgetItem(self.numerical_table, ['Convergence warnings', 'none recorded'])
 
-        self.artifacts_table.clear()
+        clear_tree(self.artifacts_table)
         art = dataset['output_artifacts']
         if art['status'] != 'available':
             QTreeWidgetItem(self.artifacts_table, ['—', art['status'], str(art.get('reason') or 'unavailable')])
