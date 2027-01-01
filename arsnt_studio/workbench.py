@@ -348,7 +348,8 @@ class NativeQCWorkbench(QWidget):
     open_requested = Signal(str, int, str)   # kind, version_id, label
     stored_rock_requested = Signal(int)
     stored_fluid_requested = Signal(int)     # exact selected fluid revision, read only
-    stored_well_requested = Signal(int)      # exact selected well revision, read only
+    stored_well_requested = Signal(int)
+    stored_decision_requested = Signal(bool)  # reject?; exact loaded target checked by Studio      # exact selected well revision, read only
     resinsight_requested = Signal(str, int)  # kind, version_id
     status_message = Signal(str)
     decision_recorded = Signal()             # emitted after Core approves/rejects or posts comment
@@ -359,6 +360,7 @@ class NativeQCWorkbench(QWidget):
         super().__init__(parent)
         self._theme = 'light'
         self._stored_visible = False
+        self.stored_review_guard = None
         self._active = False
         self._model_versions: list[dict] = []
         self._client: ReviewClient | None = None
@@ -483,6 +485,18 @@ class NativeQCWorkbench(QWidget):
         self.status_label.setObjectName('sectionHint')
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
+        self.stored_decision_bar = QWidget()
+        stored_actions = QHBoxLayout(self.stored_decision_bar)
+        stored_actions.setContentsMargins(0, 0, 0, 0)
+        self.stored_approve_btn = QPushButton('Approve…')
+        self.stored_reject_btn = QPushButton('Reject…')
+        self.stored_approve_btn.clicked.connect(lambda: self.stored_decision_requested.emit(False))
+        self.stored_reject_btn.clicked.connect(lambda: self.stored_decision_requested.emit(True))
+        stored_actions.addWidget(self.stored_approve_btn)
+        stored_actions.addWidget(self.stored_reject_btn)
+        stored_actions.addStretch()
+        root.addWidget(self.stored_decision_bar)
+        self.stored_decision_bar.hide()
 
         # Main horizontal splitter: Left = Visualization + QC Findings, Right = Native Approval & Review Panel
         main_split = QSplitter(Qt.Horizontal)
@@ -948,6 +962,20 @@ class NativeQCWorkbench(QWidget):
 
     def _active_stored(self):
         return self.session_stack.currentWidget()
+
+    def stored_decision_identity(self):
+        """Read-only view identity, independent of the model combo and the previous review session."""
+        if not self._active or not self._stored_visible:
+            return None
+        view = self._active_stored()
+        if view is self.stored_fluid:
+            kind = 'fluid'
+        elif view is self.stored_init:
+            kind = 'deck'
+        else:
+            return None
+        identity = view.decision_identity()
+        return (kind, *identity) if identity is not None else None
 
     def _emit_stored_rock(self):
         row = self.selected_model_version()
@@ -3714,6 +3742,16 @@ class NativeQCWorkbench(QWidget):
         else:
             self.refresh_btn.setEnabled(connected)
             self.reset_zoom_btn.setEnabled(connected and self.viz_stack.currentWidget() is self.canvas)
+        contextual = self._stored_visible and self._active_stored() in (self.stored_fluid, self.stored_init)
+        self.stored_decision_bar.setVisible(contextual)
+        self.stored_approve_btn.setText('Accept initial state…' if contextual and
+                                       self._active_stored() is self.stored_init else 'Approve…')
+        loaded = self.stored_decision_identity() is not None
+        for button, reject in ((self.stored_approve_btn, False), (self.stored_reject_btn, True)):
+            why = (self.stored_review_guard(reject) if loaded and self.stored_review_guard is not None
+                   else 'Load current engineering evidence for a waiting human decision.')
+            button.setEnabled(loaded and not why)
+            button.setToolTip(why or 'Open the exact-target human decision dialog; nothing is recorded yet.')
         self.stop_btn.setEnabled(self._stored_visible or connected or self.server.is_running)
         self.post_comment_btn.setEnabled(connected and bool(self.comment_input.text().strip()))
         self.comment_input.setEnabled(connected)

@@ -21,7 +21,7 @@ from .ai_dispatch import (
 )
 from .artifacts import MODEL_KINDS, inspect_artifact
 from .backend import (Connection, StudyReader, REVIEW_SEVERITIES, study_folder, parse_inventory,
-                      config_file_exists, config_not_found_message, core_failure_message, core_output_for_log,
+                      config_file_exists, config_not_found_message, core_failure_message, core_output_for_log, declared,
                       parse_resinsight_launch, viewer_recovery, VIEWER_TASKS)
 from .artifacts import task_result_id
 from .collaboration import continuation_prompt, task_handover_prompt
@@ -203,6 +203,7 @@ class Studio(QMainWindow):
         self.pending_review_action = None
         self.review_thread_id = None
         self.pending_review_rows = []
+        self._stored_review_context = None
         self.config = config
         self.catalog = []
         self._syncing_nav = False
@@ -584,6 +585,9 @@ class Studio(QMainWindow):
         self.workbench_page = NativeQCWorkbench(self)
         self.workbench_page.open_requested.connect(self.launch_embedded_workbench)
         self.workbench_page.stored_fluid_requested.connect(self.launch_stored_fluid)
+        self.workbench_page.stored_decision_requested.connect(self.open_stored_decision)
+        self.workbench_page.stored_review_guard = lambda reject: self._stored_review_problem(
+            self._stored_review_context, reject)
         self.workbench_page.stored_rock_requested.connect(self.launch_stored_rock)
         self.workbench_page.stored_well_requested.connect(self.launch_stored_well)
         self.workbench_page.resinsight_requested.connect(
@@ -612,6 +616,7 @@ class Studio(QMainWindow):
         # 10: Readiness (#284): each engineering component as Core gives it; a study opens on it
         self.readiness_page = sr.StudyReadinessPage(self)
         self.readiness_page.evidence_requested.connect(self.show_readiness_evidence)
+        self.readiness_page.joint_review_requested.connect(lambda: self.open_joint_approval(from_readiness=True))
         self.tabs.addTab(self.readiness_page, make_icon('status_ready_for_review'), 'Readiness')
 
         self.tabs.currentChanged.connect(self.refresh_detail_tab)
@@ -1629,7 +1634,13 @@ class Studio(QMainWindow):
         self.approve_review_btn.setEnabled(active and e is not None and e.approve)
         self.reject_review_btn.setEnabled(active and e is not None and e.reject)
         self._show_review_decision(e)
-        self.approve_together_btn.setEnabled(active and len(self._joint_candidates()) >= 2)
+        joint = active and len(self._joint_candidates()) >= 2
+        self.approve_together_btn.setEnabled(joint)
+        if hasattr(self, 'readiness_page'):
+            self.readiness_page.joint_review_btn.setEnabled(
+                joint and self.reader is not None and
+                declared(self.reader.contract, 'review approve-together', '--model') and
+                len(self._contextual_joint_candidates()) >= 2)
         self.open_workbench_btn.setEnabled(active and is_model)
         can_ri = active and pending is not None and (
             pending['review'] == 'Initial state' or (is_model and pending['kind'] == 'geo')
@@ -1651,6 +1662,10 @@ class Studio(QMainWindow):
 
     def _joint_candidates(self):
         return ja.candidates(self.current, fresh=self.board_fresh, connected=self.reader is not None)
+
+    def _contextual_joint_candidates(self):
+        return [e for e in self._joint_candidates()
+                if rd.shown(e).get('qc_report') and rd.shown(e).get('submitted')]
 
     def _core_findings(self, e) -> tuple[list[dict], str]:
         """What QC found for the version e shows, as Core lists it, and why it couldn't be read ('' when it was).
@@ -2949,8 +2964,65 @@ class Studio(QMainWindow):
         self._run_review_cli(program, args, f'Reply on feedback #{feedback_id}', on_success=self.reply_input.clear,
                              failure_title='Reply not recorded')
 
-    def open_decision_dialog(self, *, reject: bool):
-        pending = self.selected_pending_review()
+    def _remember_stored_review(self, kind, ident):
+        """Snapshot the exact waiting decision before loading the independent stored evidence."""
+        self._stored_review_context = None
+        if not self.board_fresh or self.current is None or self.reader is None:
+            return
+        target = (rd.DECK, 'deck', ident) if kind == 'deck' else (rd.MODEL, kind, ident)
+        pending = next((r for r in self.pending_review_rows
+                        if (r['review'], r['kind'], r['core_id']) == target), None)
+        if pending is not None:
+            before = self.review_eligibility(pending)
+            self._stored_review_context = (self.connection, self.current['study']['id'], dict(pending), before)
+
+    def _stored_review_problem(self, context, reject, expected_loaded=None):
+        """Do not allow a context switch, failed read or a new submission to inherit an older view."""
+        if (context is None or self._stored_review_context is not context or not self.board_fresh
+                or self.reader is None or self.current is None or self.process is not None
+                or self.tabs.currentWidget() is not self.workbench_page):
+            return 'Reopen the current engineering evidence before deciding.'
+        connection, study_id, pending, before = context
+        if self.connection != connection or self.current['study']['id'] != study_id:
+            return 'The workspace or study changed. Reopen its engineering evidence.'
+        loaded = self.workbench_page.stored_decision_identity()
+        if loaded is None or loaded[:3] != (pending['kind'], connection, pending['core_id']):
+            return 'The displayed engineering evidence is not the original loaded decision target.'
+        if expected_loaded is not None and loaded != expected_loaded:
+            return 'The loaded evidence changed while you were reviewing it. Reopen the decision.'
+        shown = rd.shown(before)
+        if pending['review'] == rd.DECK:
+            if not shown.get('view_sha256') or loaded[3] != shown['view_sha256']:
+                return 'The displayed initialization view does not match the decision digest. Reload it.'
+        elif not shown.get('qc_report') or not shown.get('submitted'):
+            return 'The exact QC report and submission are unavailable. Refresh and reopen the evidence.'
+        action = ('reject-init' if reject else 'accept-init') if pending['review'] == rd.DECK else (
+            'reject' if reject else 'approve')
+        options = ('--view-sha256',) if pending['review'] == rd.DECK else ('--qc-report', '--submitted')
+        if not all(declared(self.reader.contract, f'review {action}', opt) for opt in options):
+            return 'This Core does not declare exact decision binding. Update Core before deciding from this view.'
+        current = self.review_eligibility(pending)
+        return rd.changed(before, current, 'reject' if reject else 'approve')
+
+    def open_stored_decision(self, reject: bool):
+        context = self._stored_review_context
+        why = self._stored_review_problem(context, reject)
+        if why:
+            QMessageBox.information(self, 'No decision possible', why)
+            return
+        _, _, pending, before = context
+        loaded = self.workbench_page.stored_decision_identity()
+        why = self._recheck_decision(before.target, 'reject' if reject else 'approve', before)
+        if why:
+            QMessageBox.information(self, 'No decision possible', why)
+            self.refresh()
+            return
+        self.open_decision_dialog(reject=reject, pending=pending, before=before,
+                                  context_check=lambda: self._stored_review_problem(context, reject, loaded))
+
+    def open_decision_dialog(self, *, reject: bool, pending=None, before=None, context_check=None):
+        if pending is None:
+            pending = self.selected_pending_review()
         if not self.board_fresh or pending is None or self.reader is None:
             return
         is_model = pending['review'] == 'Model QC'
@@ -2958,7 +3030,7 @@ class Studio(QMainWindow):
         verb = 'Reject' if reject else ('Approve' if is_model else 'Accept Initial State')
         confirm_word = 'reject' if reject else ('approve' if is_model else 'accept')
 
-        before = self.review_eligibility(pending)
+        before = before or self.review_eligibility(pending)
         if not (before.reject if reject else before.approve):
             QMessageBox.information(self, 'No decision possible', '\n'.join([before.summary(), *before.blockers]))
             return
@@ -2974,7 +3046,8 @@ class Studio(QMainWindow):
             + f" (Core ID {pending['core_id']})\n\n"
             f"Decides on: {rd.shown_text(before)}\n\n"
             f"Type '{confirm_word}' below to record this human decision directly through ARSNT Core, "
-            'or copy the verified CLI command to run in your terminal.'
+            + ('The decision is bound to the displayed evidence.' if context_check is not None
+               else 'or copy the verified CLI command to run in your terminal.')
         )
         info.setWordWrap(True)
         layout.addWidget(info)
@@ -2986,8 +3059,10 @@ class Studio(QMainWindow):
             layout.addWidget(warn)
 
         justify = wj.JustificationForm(dialog)               # why each material warning is acceptable (#318)
+        findings_error = ''
         if is_model and not reject:
             rows, why = self._core_findings(before)
+            findings_error = why
             justify.show_findings(rows)
             layout.addWidget(justify)
             if why:
@@ -3022,6 +3097,10 @@ class Studio(QMainWindow):
                 )
             )
         copy_btn = buttons.addButton('Copy terminal command', QDialogButtonBox.ActionRole)
+        # Contextual actions must retain the exact loaded evidence. The legacy Reviews page still offers its
+        # terminal handoff (including older Core fallback); do not offer that fallback from a stored view.
+        if context_check is not None:
+            copy_btn.hide()
         buttons.addButton(QDialogButtonBox.Close)
         layout.addWidget(buttons)
 
@@ -3038,7 +3117,9 @@ class Studio(QMainWindow):
                 cmd_view.setPlainText(str(exc))
                 valid_cmd = False
             valid_cmd = valid_cmd and justify.complete()
-            copy_btn.setEnabled(valid_cmd)
+            if context_check is not None and (context_check() or findings_error):
+                valid_cmd = False
+            copy_btn.setEnabled(valid_cmd and context_check is None)
             typed = confirm_edit.text().strip().lower()
             run_btn.setEnabled(valid_cmd and typed == confirm_word)
 
@@ -3049,6 +3130,11 @@ class Studio(QMainWindow):
 
         def do_execute():
             if not run_btn.isEnabled():
+                return
+            why = context_check() if context_check is not None else None
+            if why:
+                QMessageBox.warning(self, 'Not recorded', why)
+                dialog.reject()
                 return
             ok = self.execute_review_decision(
                 pending['review'], pending['kind'], pending['core_id'], action,
@@ -3153,12 +3239,20 @@ class Studio(QMainWindow):
         self.refresh()
         return True
 
-    def open_joint_approval(self):
-        versions = self._joint_candidates()
-        if not self.board_fresh or self.reader is None or self.process is not None or len(versions) < 2:
+    def open_joint_approval(self, *, from_readiness=False):
+        versions = self._contextual_joint_candidates() if from_readiness else self._joint_candidates()
+        if (not self.board_fresh or self.reader is None or self.current is None
+                or self.process is not None or len(versions) < 2):
             return
+        if from_readiness and not declared(self.reader.contract, 'review approve-together', '--model'):
+            return
+        connection, study_id = self.connection, self.current['study']['id']
         dialog = ja.JointApprovalDialog(versions, self._core_findings, self)
         if dialog.exec() == QDialog.Accepted:
+            if (self.connection != connection or self.current is None or self.current['study']['id'] != study_id
+                    or not self.board_fresh or self.process is not None):
+                QMessageBox.warning(self, 'Not recorded', 'The workspace or study changed. Review again.')
+                return
             self.execute_joint_approval(dialog.chosen(), comment=dialog.comment.text(),
                                         justifications=dialog.justifications())
 
@@ -3200,6 +3294,7 @@ class Studio(QMainWindow):
     def launch_stored_fluid(self, version_id: int):
         if not self.board_fresh or self.reader is None or self.connection is None or self.process is not None:
             return
+        self._remember_stored_review('fluid', version_id)
         self.workbench_page.open_stored_fluid(self.connection, version_id)
 
     def launch_stored_well(self, version_id: int):
@@ -3217,6 +3312,7 @@ class Studio(QMainWindow):
         if not self.board_fresh or self.reader is None or self.connection is None or self.process is not None:
             return
         self.tabs.setCurrentWidget(self.workbench_page)
+        self._remember_stored_review('deck', deck_id)
         self.workbench_page.open_stored_init(self.connection, deck_id)
 
     def launch_embedded_workbench(self, kind: str, version_id: int, label: str):
