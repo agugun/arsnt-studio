@@ -334,3 +334,104 @@ def test_the_page_s_in_use_column_and_copying_the_adopt_command(qtbot):
     page.select_component('fluid')
     page.copy_command()
     assert QApplication.clipboard().text() == adopt               # copied as given; Studio runs nothing
+
+
+# --- #328: explicit, guarded adoption ---
+def _replacement():
+    data = _adopted(payload())
+    row = data['components'][1]
+    row.update(status='accepted', label='Accepted',
+               latest={'version_id': 102, 'version': 2, 'status': 'approved'},
+               latest_approved={'version_id': 102, 'version': 2, 'status': 'approved'})
+    return data
+
+
+def test_guarded_action_only_enabled_for_compatible_current_replacement(qtbot):
+    page = sr.StudyReadinessPage()
+    qtbot.addWidget(page)
+    page.set_data(_replacement())
+    page.select_component('fluid')
+    page.set_adoption_active(True)
+    assert not page.adopt_btn.isEnabled()  # older Core
+    page.set_adoption_capability(True)
+    assert page.adopt_btn.isEnabled()
+    with qtbot.waitSignal(page.adoption_requested):
+        page.adopt_btn.click()
+    page.select_component('geo')
+    assert not page.adopt_btn.isEnabled()
+    page.select_component('fluid')
+    page.set_loading('SPE1')
+    assert not page.adopt_btn.isEnabled()
+    page.set_adoption_capability(True)
+    assert not page.adopt_btn.isEnabled()
+    page.set_data(_replacement())
+    page.select_component('fluid')
+    page.set_adoption_active(False)
+    assert not page.adopt_btn.isEnabled()
+
+
+def test_adoption_adapter_requires_all_guard_flags(monkeypatch, tmp_path):
+    from arsnt_studio.adoption import Target, OPTIONS
+    conn = backend.Connection(tmp_path / 'c.toml', tmp_path / 'db', tmp_path, tmp_path)
+    reader = StudyReader(conn)
+    target = Target(5, 'SPE1', 'fluid', 101, 102, 'done')
+    monkeypatch.setattr(reader, '_verified_cli', lambda: '/bin/arsnt')
+    for missing in OPTIONS:
+        reader.contract = {'commands': {'study adopt': {'args': ' '.join(o for o in OPTIONS if o != missing)}}}
+        with pytest.raises(ValueError, match='does not declare guarded adoption'):
+            reader.guarded_adoption_command(target)
+    reader.contract = {'commands': {'study adopt': {'args': ' '.join(OPTIONS)}}}
+    assert reader.guarded_adoption_command(target) == ('/bin/arsnt', target.args(conn.config))
+
+
+def test_explicit_adoption_cancel_stale_and_confirmed(qtbot, studio, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from arsnt_studio.adoption import Target
+    connect(studio)
+    w = studio.w
+    qtbot.waitUntil(lambda: w.readiness_page.tree.topLevelItemCount() == 5)
+    target = Target(5, 'SPE1', 'fluid', 101, 102, 'done')
+    context = (w.connection, 7, target)
+    current = [context]
+    calls, refreshes = [], []
+    monkeypatch.setattr(w, '_adoption_context', lambda: current[0])
+    monkeypatch.setattr(w, '_refresh_after_adoption', lambda: refreshes.append(True))
+    monkeypatch.setattr(w.reader, 'guarded_adoption_command', lambda target: ('/bin/arsnt', target.args(w.connection.config)))
+    monkeypatch.setattr(w, '_run_review_cli', lambda *args, **kwargs: calls.append((args, kwargs)))
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: None)
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.No)
+    w.update_study_baseline()
+    assert not calls and not refreshes
+
+    def change(*args):
+        current[0] = None
+        return QMessageBox.Yes
+    monkeypatch.setattr(QMessageBox, 'question', change)
+    w.update_study_baseline()
+    assert not calls and len(refreshes) == 1
+    current[0] = context
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.Yes)
+    w.update_study_baseline()
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args[:2] == ('/bin/arsnt', target.args(w.connection.config))
+    assert callable(kwargs['on_result'])
+
+
+def test_adoption_result_never_retries_and_always_refreshes(qtbot, studio, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from arsnt_studio.adoption import Target
+    w = studio.w
+    target = Target(5, 'SPE1', 'fluid', 101, 102, 'done')
+    warnings, infos, refreshes = [], [], []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: warnings.append(args))
+    monkeypatch.setattr(QMessageBox, 'information', lambda *args: infos.append(args))
+    monkeypatch.setattr(w, '_refresh_after_adoption', lambda: refreshes.append(True))
+    w._adoption_finished(target, '', 'baseline changed', 1, True)
+    w._adoption_finished(target, '', '', -1, False)
+    w._adoption_finished(target, '{}', '', 0, True)
+    assert len(warnings) == len(refreshes) == 3 and not infos
+    data = dict(schema=dict(name='arsnt.study_adoption', version=1), study='SPE1', kind='fluid',
+                adopted=dict(version_id=102), waiting_again=['deck', 'run'])
+    w._adoption_finished(target, json.dumps(data), '', 0, True)
+    assert len(infos) == 1 and 'deck, run' in infos[0][2] and len(refreshes) == 4

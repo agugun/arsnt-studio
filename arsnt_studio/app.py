@@ -31,6 +31,7 @@ from . import overview as ov
 from . import readiness as readiness
 from .readiness_worker import ReadReadiness
 from . import study_readiness as sr
+from . import adoption
 from . import remaster_view as rv
 from .graph_view import WorkflowGraphPage
 from . import review_decision as rd
@@ -199,7 +200,7 @@ class Studio(QMainWindow):
         self.ai_clients: list[AIClientInfo] = []
         self.pending_observation = None
         self.study_readiness_generation = 0     # #284: Core's study readiness, read on a worker
-        self.study_readiness_key = None         # (study id, board fingerprint) the page last asked Core for
+        self.study_readiness_key = None         # (connection, study id, board fingerprint) the page last asked Core for
         self.pending_review_action = None
         self.review_thread_id = None
         self.pending_review_rows = []
@@ -616,6 +617,7 @@ class Studio(QMainWindow):
         # 10: Readiness (#284): each engineering component as Core gives it; a study opens on it
         self.readiness_page = sr.StudyReadinessPage(self)
         self.readiness_page.evidence_requested.connect(self.show_readiness_evidence)
+        self.readiness_page.adoption_requested.connect(self.update_study_baseline)
         self.readiness_page.joint_review_requested.connect(lambda: self.open_joint_approval(from_readiness=True))
         self.tabs.addTab(self.readiness_page, make_icon('status_ready_for_review'), 'Readiness')
 
@@ -1531,7 +1533,7 @@ class Studio(QMainWindow):
             self.readiness_page.clear('Select a study to see its readiness.' if self.reader else
                                       'Connect a workspace to see a study\'s readiness.')
             return
-        key = (self.current['study']['id'], self._board_fingerprint())
+        key = (self.connection, self.current['study']['id'], self._board_fingerprint())
         if key == self.study_readiness_key:
             return
         self.study_readiness_key = key
@@ -1539,11 +1541,17 @@ class Studio(QMainWindow):
         name = self.current['study']['name']
         self.readiness_page.set_loading(name)
         job = sr.ReadStudyReadiness(self.study_readiness_generation, self.connection, name)
+        job.signals.guarded_adoption.connect(self._study_adoption_capability, Qt.QueuedConnection)
         job.signals.finished.connect(self._study_readiness_finished, Qt.QueuedConnection)
         QThreadPool.globalInstance().start(job)
 
+    def _study_adoption_capability(self, generation, supported):
+        if generation == self.study_readiness_generation and self.board_fresh:
+            self.readiness_page.set_adoption_capability(supported)
+
     def _study_readiness_finished(self, generation, data, error):
-        if generation != self.study_readiness_generation or self.current is None:
+        if (generation != self.study_readiness_generation or self.current is None or not self.board_fresh
+                or self.study_readiness_key != (self.connection, self.current['study']['id'], self._board_fingerprint())):
             return
         if data is not None and data.get('study') != self.current['study']['name']:
             return                                      # another study is shown now
@@ -1554,6 +1562,76 @@ class Studio(QMainWindow):
             self.readiness_page.set_error(error)
         else:
             self.readiness_page.set_data(data)
+
+    def _adoption_context(self):
+        if (not self.board_fresh or self.current is None or self.reader is None or self.connection is None
+                or self.process is not None or self.tabs.currentWidget() is not self.readiness_page
+                or self.study_readiness_key != (self.connection, self.current['study']['id'], self._board_fingerprint())):
+            return None
+        observation = self.readiness_page.adoption_observation()
+        target = adoption.bind(*observation, self.current) if observation else None
+        if target is not None:
+            return self.connection, self.study_readiness_generation, target
+        return None
+
+    def _refresh_after_adoption(self):
+        self.study_readiness_generation += 1
+        self.study_readiness_key = None
+        self.readiness_page.clear('Refresh Readiness to see the current study baseline.')
+        self.refresh()
+
+    def update_study_baseline(self):
+        context = self._adoption_context()
+        if context is None:
+            QMessageBox.warning(self, 'Cannot update baseline', 'The selection changed. Refresh Readiness first.')
+            self._refresh_after_adoption()
+            return
+        _, _, target = context
+        if QMessageBox.question(self, 'Update study baseline', target.confirmation(),
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        # The modal dialog can process board refreshes, study switches or other actions.
+        if self._adoption_context() != context:
+            QMessageBox.warning(self, 'Cannot update baseline', 'The displayed study or revision changed. Review it again.')
+            self._refresh_after_adoption()
+            return
+        try:
+            program, args = self.reader.guarded_adoption_command(target)
+        except Exception as exc:
+            QMessageBox.warning(self, 'Cannot update baseline', str(exc))
+            self._refresh_after_adoption()
+            return
+        if self._adoption_context() != context:
+            QMessageBox.warning(self, 'Cannot update baseline', 'The displayed study or revision changed. Review it again.')
+            self._refresh_after_adoption()
+            return
+        self.study_readiness_generation += 1
+        self.readiness_page.set_loading(target.study)
+        self._run_review_cli(program, args, f'Update {target.kind} baseline in {target.study}',
+                             on_result=lambda stdout, stderr, code, normal:
+                             self._adoption_finished(target, stdout, stderr, code, normal))
+
+    def _adoption_finished(self, target, stdout, stderr, code, normal):
+        try:
+            if not normal or code != 0:
+                title = 'Baseline update not confirmed'
+                message = (core_failure_message(stdout, stderr, code) +
+                           '\n\nRefresh and check the actual adopted revision before trying again.')
+                QMessageBox.warning(self, title, message)
+                return
+            try:
+                affected = adoption.parse_result(stdout, target)
+            except ValueError as exc:
+                QMessageBox.warning(self, 'Baseline update: outcome unknown', str(exc) +
+                                    '\nRefresh and check the actual adopted revision before trying again.')
+                return
+            waiting = ', '.join(affected) if affected else 'None newly reset by this operation'
+            QMessageBox.information(self, 'Study baseline updated',
+                                    f'{target.study}: {target.kind} now uses version ID {target.after}.\n'
+                                    f'Core reports tasks waiting again: {waiting}.\n'
+                                    'Check refreshed Readiness for the next build or run. Historical cases and runs are retained.')
+        finally:
+            self._refresh_after_adoption()
 
     def show_readiness_evidence(self, target):
         """D4: open the page that already holds the evidence; nothing new is drawn, no action is run."""
@@ -1637,6 +1715,7 @@ class Studio(QMainWindow):
         joint = active and len(self._joint_candidates()) >= 2
         self.approve_together_btn.setEnabled(joint)
         if hasattr(self, 'readiness_page'):
+            self.readiness_page.set_adoption_active(active)
             self.readiness_page.joint_review_btn.setEnabled(
                 joint and self.reader is not None and
                 declared(self.reader.contract, 'review approve-together', '--model') and
@@ -2060,6 +2139,9 @@ class Studio(QMainWindow):
             QMessageBox.warning(self, 'Connection failed', str(exc))
             return
         self.connection, self.reader = conn, reader
+        self.study_readiness_generation += 1
+        self.study_readiness_key = None
+        self.readiness_page.clear('Loading the selected study…')
         self.clear_evidence()          # evidence from another workspace never carries over
         self.evidence_question.clear()  # nor does the question asked about it (#59)
         self._show_sign_in(None)       # nor does an offer to sign in
@@ -2850,12 +2932,14 @@ class Studio(QMainWindow):
         return observation
 
     def _run_review_cli(self, program: str, args: list[str], description: str, on_success=None, *,
-                        failure_title: str = 'ARSNT action not recorded'):
+                        failure_title: str = 'ARSNT action not recorded', on_result=None):
         if not self.board_fresh or self.process is not None:
             return
         process = QProcess(self)
         self.process = process
         self.pending_review_action = (description, on_success, failure_title)
+        if on_result is not None:
+            self.pending_review_action += (on_result,)
         self.set_actions(True)
         self._log_info(f'Running ARSNT review command: {description}…')
         process.setWorkingDirectory(str(self.connection.working_dir))
@@ -2881,15 +2965,22 @@ class Studio(QMainWindow):
             if action is not None:
                 msg = f'ARSNT could not start: {process.errorString()}'
                 self._log_info(msg)
-                QMessageBox.warning(self, action[2], msg)
+                if len(action) == 4:
+                    action[3]('', msg, -1, False)
+                else:
+                    QMessageBox.warning(self, action[2], msg)
 
     def _review_cli_finished(self, process, code, status):
         action = self._release_review_cli(process)
         if action is None:
             return
-        description, on_success, failure_title = action
+        description, on_success, failure_title = action[:3]
         stdout = bytes(process.readAllStandardOutput()).decode('utf-8', errors='replace').strip()
         stderr = bytes(process.readAllStandardError()).decode('utf-8', errors='replace').strip()
+        if len(action) == 4:
+            self._log_info(f'{description}: {core_output_for_log(stdout, stderr, code)}')
+            action[3](stdout, stderr, code, status == QProcess.NormalExit)
+            return
         if status != QProcess.NormalExit or code != 0:
             self._log_info(f'{description} failed:\n{core_output_for_log(stdout, stderr, code)}')   # all of it
             QMessageBox.warning(self, failure_title, f'{description}: {core_failure_message(stdout, stderr, code)}')
