@@ -78,7 +78,7 @@ def fill_table(table, values, *, status_columns=(), theme='light'):
 
 
 COMMAND_LIMIT_S = 30       # a command that only reads or records: longer means it hangs
-BUILD_LIMIT_S = 600        # building a model version or a deck, with its QC
+BUILD_LIMIT_S = 600        # loading data, building a version or a deck with its QC, a report
 VIEWER_CHECK_MS = 5000     # how long after a ResInsight launch Studio checks that it is still running
 
 
@@ -2077,7 +2077,7 @@ class Studio(QMainWindow):
             self._start_simulation(program, args, f'{description} ({study_name})', study_name)
             return
         self._run_review_cli(program, args, f'{description} ({study_name})', failure_title='Workflow action refused',
-                             limit_s=BUILD_LIMIT_S if action == 'build' else None)
+                             limit_s=None if action == 'reopen' else BUILD_LIMIT_S)
 
     def copy_task_ai_prompt(self, task_row: dict):
         if not self.board_fresh or not self.current:
@@ -3017,8 +3017,9 @@ class Studio(QMainWindow):
                 self.statusBar().showMessage(f'Simulation of {study_name} finished')
             else:
                 self._log_info(f'{description} failed:\n{core_output_for_log(stdout, stderr, code)}')
+                state, note = StudyReader(connection).run_state(run) if run else ('', '')
                 title, text = simulation_failure(stdout, stderr, code, crashed=status != QProcess.NormalExit,
-                                                 note=StudyReader(connection).run_note(run) if run else '')
+                                                 status=state, note=note)
                 QMessageBox.warning(self, title, f'{description}: {text}')
             if here and self.connection is connection:
                 self.refresh()

@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- A simulation started from Studio runs in the background for as long as it takes: its results are stored and its task completed, the pages stay usable, and the status bar shows its time. Studio used to give up after 30 seconds and call it refused. Closing Studio meanwhile asks first; builds get 10 minutes, and a command Studio gives up on is called that (#342)
-
-- A simulation that failed or was stopped is explained: what Core recorded, where Flow's log is, and how to go on (#343)
-
 - Add a separate live SPE1 regression for native presentation interactions preserving adopted models, initialization acceptance and historical simulation evidence (#332)
 
 - Re-pin SPE1/SPE9 Flow qualification after guarded adoption; check the live contract against its fixture and exercise paired fresh/upgrade and failed-run reads (#330)
@@ -13,6 +9,10 @@
 - Update an adopted model revision explicitly from Readiness, with confirmation and Core’s guarded baseline check; refresh on refusal and report affected tasks without erasing historical runs (#328)
 
 - QC pages fit the default window: the run's and the initial state's exports are in one Export menu, where a row of buttons cut off the plots and hid "Open Run in ResInsight" (#333)
+
+- A simulation started from Studio runs in the background for as long as it takes: its results are stored and its task completed, the pages stay usable, and the status bar shows its time. Studio used to give up after 30 seconds and call it refused. Closing Studio meanwhile asks first; loading data, builds and reports get 10 minutes, and a command Studio gives up on is called that (#342)
+
+- A simulation that failed or was stopped is explained: what Core recorded, where Flow's log is, and how to go on (#343)
 
 - Open exact-target human decisions from stored Fluid and Initialization QA/QC, and the existing joint approval dialog from study Readiness, without a separate Reviews-page visit (#326)
 

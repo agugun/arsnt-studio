@@ -54,7 +54,7 @@ def test_studio_runs_one_simulation_at_a_time(qtbot, workspace, monkeypatch, box
 
 def test_a_failed_run_says_so_with_cores_record_and_what_to_do(qtbot, workspace, monkeypatch, boxes):
     window = open_studio(qtbot, workspace)
-    monkeypatch.setattr(app_module.StudyReader, 'run_note', lambda _self, run: f'stopped by someone, run {run}')
+    monkeypatch.setattr(app_module.StudyReader, 'run_state', lambda _self, run: ('failed', f'stopped by someone, run {run}'))
     start(window, monkeypatch, running(0, 'Run 18 is failed.', 2))
     qtbot.waitUntil(lambda: window.run_process is None and bool(boxes), timeout=8000)
     title, text = boxes[0]
@@ -88,17 +88,18 @@ def test_simulation_failure_texts():
         'Workflow action refused', "run can't start: it waits for deck [X]")
     title, text = simulation_failure('', NOTICE, 9, crashed=True)
     assert title == 'Simulation: outcome unknown' and 'arsnt runs list' in text
+    assert simulation_failure('{}', NOTICE, 2, status='running')[0] == 'Simulation: outcome unknown'     # Core gave up waiting
     assert 'disk full' in simulation_failure('', NOTICE + '\ndisk full', 2)[1]
 
 
-def test_run_note_leaves_out_the_study(workspace):
+def test_run_state_leaves_out_the_study(workspace):
     from arsnt_studio.backend import StudyReader
     reader = StudyReader(workspace)
-    assert reader.run_note(1) == ''                     # a database without notes: nothing to say
+    assert reader.run_state(1) == ('', '')                     # a database without notes: nothing to say
     with sqlite3.connect(workspace.database) as con:
         con.execute('ALTER TABLE runs ADD COLUMN note TEXT')
         con.execute("INSERT INTO runs(id, deck_id, status, note) VALUES (41, 7, 'failed', 'study SPE1; stopped by "
                     "someone on Monday, at day 4 of 9')")
     con.close()
-    assert reader.run_note(41) == 'stopped by someone on Monday, at day 4 of 9'
-    assert reader.run_note(987654) == ''
+    assert reader.run_state(41) == ('failed', 'stopped by someone on Monday, at day 4 of 9')
+    assert reader.run_state(987654) == ('', '')
