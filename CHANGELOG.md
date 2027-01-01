@@ -2,11 +2,11 @@
 
 ## Unreleased
 
-- QC pages fit the default window: the run's and the initial state's exports are in one Export menu, where a row of buttons cut off the plots and hid "Open Run in ResInsight" (#333)
-
 - Re-pin SPE1/SPE9 Flow qualification after guarded adoption; check the live contract against its fixture and exercise paired fresh/upgrade and failed-run reads (#330)
 
 - Update an adopted model revision explicitly from Readiness, with confirmation and Core’s guarded baseline check; refresh on refusal and report affected tasks without erasing historical runs (#328)
+
+- QC pages fit the default window: the run's and the initial state's exports are in one Export menu, where a row of buttons cut off the plots and hid "Open Run in ResInsight" (#333)
 
 - Open exact-target human decisions from stored Fluid and Initialization QA/QC, and the existing joint approval dialog from study Readiness, without a separate Reviews-page visit (#326)
 
