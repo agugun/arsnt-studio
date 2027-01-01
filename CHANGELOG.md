@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open pending Fluid, Geological, Rock and Well QA/QC from Workflow (#337)
+
 - Open pending initialization evidence directly from Workflow (#336)
 
 - Add a separate live SPE1 regression for native presentation interactions preserving adopted models, initialization acceptance and historical simulation evidence (#332)
