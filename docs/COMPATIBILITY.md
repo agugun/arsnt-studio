@@ -22,6 +22,11 @@ See the [M5.23 bounded checkpoint (#310)](handover/issue-310.md) for newer pinne
 - **Full Studio offscreen suite:** 1,386 passed, 0 failed.
 - The earlier results in this section are for the revisions they name. See [the handover](handover/issue-322.md).
 
+**Post-#329 qualification checkpoint (#330, 2027-01-01; new Flow run pending).** Studio main `84ab4300e41e15254f9bd7d6fd62a05ea6bceafb` and Core main `ab908cd0f07fcaa818951ea5da1e577746b2e837` (#833). [Studio #329 CI](https://github.com/agugun/arsnt-studio/actions/runs/53086878890) tested merge `0a69e2d9b84d4ed98bbfabd3ad7167218af67dd9`, with the same tree as Studio main, and passed 1,410 tests (31 skipped, 26 subtests passed). The APT build log confirms exact Core `ab908cd0`; fresh Ubuntu 24.04 offscreen installation passed using development package versions 1.2.1/1.2.0 and a disposable signing key. [Core main CI](https://github.com/agugun/arsnt/actions/runs/53086207841) passed 3,008 tests (55 skipped, 644 subtests passed), 11 workspace upgrade tests, 110 installed-wheel tests and pipx. The separate UID lab passed. These results are historical evidence for the named tree, not results from the new Flow workflow.
+
+- #330 pins the existing Flow job to Core `ab908cd0` and adds exact live contract and targeted fresh/upgrade/failed-run read-only tests. The canonical fixture's adoption declaration is source-aligned to #833; its historical `version_line` and sanitized example workspace paths are retained. The new job checks live stable fields, current workspace, guard flags and unchanged database bytes, not that historical metadata.
+- New paired SPE1/SPE9 Flow and live paired test results have not yet been obtained. See [#330 handover](handover/issue-330.md). No human engineer acceptance, productivity, native display, ResInsight, production signing or guide publication claim.
+
 **Known limitations / remaining release gates before tagging v1.3.0** (tracked in `#108` and `#190`):
 - Automated tests use synthetic/recorded fixtures and disposable SQLite workspaces; the SPE1 and SPE9 runs with real OPM Flow (`#314`, `#316`, `#322`) use stand-in QC reports and test-only approvals, so they are not an engineering acceptance.
 - Native desktop Wayland/X11 GUI session verification and signed `.deb` / wheel packaging UAT remain separate release-candidate gates.

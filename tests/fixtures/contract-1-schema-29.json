@@ -101,7 +101,7 @@
       }
     },
     "study adopt": {
-      "args": "<study> <fluid|geo|res|well> <version_id> --json",
+      "args": "<study> <fluid|geo|res|well> <version_id> --json [--expected-study-id ID --expected-adopted-version ID --expected-task-status STATUS]",
       "json": [
         "schema",
         "study",
@@ -115,7 +115,7 @@
       },
       "exit": {
         "0": "adopted: the study uses the version; its deck and run wait for it again",
-        "1": "not adopted (not approved, already adopted, or its task can't take it now); the reason on stderr, nothing changed"
+        "1": "not adopted (not approved, already adopted, its task can't take it now, or expected values conflict); the reason on stderr, nothing changed"
       }
     },
     "review comment": {

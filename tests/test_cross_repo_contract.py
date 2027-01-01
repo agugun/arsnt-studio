@@ -21,7 +21,7 @@ from arsnt_studio.backend import Connection, StudyReader
 
 
 def _canonical_core_v1_contract() -> dict:
-    """Exact CLI recording from Core main (schema 29, 46 declared commands)."""
+    """Schema-29 CLI fixture (49 commands), source-aligned to Core #833; live parity in paired CI."""
     return json.loads((Path(__file__).parent / 'fixtures' / 'contract-1-schema-29.json').read_text())
 
 
