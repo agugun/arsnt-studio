@@ -40,11 +40,11 @@ Episodes 01–07 use [SPE1 Case 1](https://github.com/OPM/opm-tests/tree/master/
 
 ### Core and Studio on Ubuntu 24.04 or newer
 
-For a new workspace, download and inspect the Core 1.2.0 installer. Press `q` to leave the viewer.
+For a new workspace, download and inspect the Core 1.3.0 installer. Press `q` to leave the viewer.
 Installation may request elevated privileges.
 
 ```bash
-curl -fL https://github.com/agugun/arsnt/releases/download/v1.2.0/get.sh -o get.sh
+curl -fL https://github.com/agugun/arsnt/releases/download/v1.3.0/get.sh -o get.sh
 less get.sh
 WITH_STUDIO=1 bash get.sh
 arsnt --version
@@ -53,8 +53,8 @@ arsnt-studio --version
 
 | Component | Compatible setup for this walkthrough |
 | --- | --- |
-| Released pair | [Core 1.2.0](https://github.com/agugun/arsnt/releases/tag/v1.2.0) and [Studio 1.2.0](https://github.com/agugun/arsnt-studio/releases/tag/v1.2.0) |
-| Core workspace | Contract **1**, schema **25**, workspace state **current** |
+| Released pair | [Core 1.3.0](https://github.com/agugun/arsnt/releases/tag/v1.3.0) and [Studio 1.3.0](https://github.com/agugun/arsnt-studio/releases/tag/v1.3.0) |
+| Core workspace | Contract **1**, schema **29**, workspace state **current** |
 | Optional AI clients verified with Core | Claude Code, Codex CLI and Antigravity CLI |
 
 Core 1.1.1 and earlier lack `arsnt contract`. Back up the workspace and [upgrade Core](https://github.com/agugun/arsnt#upgrading) before connecting Studio. Studio does not migrate databases.
@@ -87,7 +87,7 @@ If you already have a compatible Core on PATH, skip the Core installation block.
 For a source installation, start with Git, Python 3.11+ with venv support, Java 17 and OPM Flow.
 
 ```bash
-git clone --branch v1.2.0 https://github.com/agugun/arsnt.git
+git clone --branch v1.3.0 https://github.com/agugun/arsnt.git
 python3 -m venv core-venv
 core-venv/bin/python -m pip install './arsnt[geo,opm]'
 export PATH="$PWD/core-venv/bin:$PATH"
@@ -96,7 +96,7 @@ export PATH="$PWD/core-venv/bin:$PATH"
 Install Studio separately in the same shell. Keep the Core executable on PATH, including when you return in a new shell.
 
 ```bash
-git clone --branch v1.2.0 https://github.com/agugun/arsnt-studio.git
+git clone --branch v1.3.0 https://github.com/agugun/arsnt-studio.git
 python3 -m venv studio-venv
 studio-venv/bin/python -m pip install ./arsnt-studio
 export PATH="$PWD/studio-venv/bin:$PATH"
