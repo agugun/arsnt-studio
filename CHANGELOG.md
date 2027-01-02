@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0 (2027-01-02)
 
 - Check five direct Workflow evidence routes and track SPE1 action counts (#338)
 
